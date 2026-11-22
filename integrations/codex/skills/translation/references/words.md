@@ -181,9 +181,9 @@ draft that is accurate but flat or oddly coloured.
 Ordinary vocabulary and terms follow opposite rules. For terms see `names-terms-quotations.md`.
 For ordinary words, do not eliminate synonyms for a recurring idea: vary as original writing
 in the target does, and harmonise only where a reader could reasonably think two different
-things are meant. Tolerance for repetition differs by language (German and Italian prose
-avoid it; English keeps functional repetition), so match the target's norm without
-out-varying native writers.
+things are meant. Tolerance for repetition differs by language and genre, and translators
+overestimate the difference: a corpus comparison found translations into German more varied
+than German originals. Match the target's norm without out-varying native writers.
 
 ## 8. Residue checks
 

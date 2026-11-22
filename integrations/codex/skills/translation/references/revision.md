@@ -98,9 +98,10 @@ terms, names, numbers and abbreviations. Surface fixes made before content fixes
 While attending to one concern, note problems of another kind without fixing them, and never
 let one correction grow into restyling the sentence.
 
-**Start where drafting was hardest.** Passages where you hesitated, weighed alternatives or
-settled for something vaguer or more generic than its surroundings are where the first
-solution is least reliable.
+**Start where drafting was hardest.** Passages you parked or flagged, where you chose between
+readings, or where the target is vaguer or more generic than its surroundings are where the
+first solution is least reliable. For someone else's draft, the last of these is the only
+sign you have.
 
 ## 3. What to check that fluent reading hides
 

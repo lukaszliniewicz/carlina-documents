@@ -104,9 +104,10 @@ General rules are in `names-terms-quotations.md`. Specific to technical work:
 - **Escaping and encoding** follow the file format (entities in markup-based resource
   files, the encoding the format requires). A raw ampersand or quotation mark can break the
   build.
-- **Units.** Localisation normally includes converting to the audience's system. Where the
-  number is supplied at run time and only the unit is fixed text, you cannot convert: flag
-  it.
+- **Units.** Converting to the audience's system is a localisation decision, not a default:
+  do it when the brief or the product's locale calls for it, recompute the value, and leave
+  a figure quoted from a specification or standard as it is. Where the number is supplied at
+  run time and only the unit is fixed text, you cannot convert: flag it.
 - **A lead-in and its list items stay grammatically parallel,** punctuated by item type
   according to the target's rules.
 - **Web content has peripheral text:** page title, descriptions and keywords, menus, link

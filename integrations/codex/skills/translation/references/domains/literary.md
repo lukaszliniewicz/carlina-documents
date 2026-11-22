@@ -198,7 +198,8 @@ Distinct words for one referent, and pairs of near-synonyms used for intensity, 
   before you strain the diction. In a constrained line, swap the key word for a near
   relation that satisfies the constraint.
 - **Generate candidates on form first** for sound-patterned text, and judge meaning second.
-- **Read every version aloud.** A rendering that sounds bad is wrong.
+- **Test every version for sound.** Scan the stresses, count the syllables, mark where the
+  breath falls. A rendering that cannot be spoken comfortably is wrong.
 - **Not everything survives.** A coherent poem with a life of its own outranks exhaustive
   transfer. A prose rendering of verse is a transformation; say so.
 - **Drama for performance** is constrained by breath, movement and timing as much as by the

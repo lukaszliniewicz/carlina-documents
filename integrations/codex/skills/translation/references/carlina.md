@@ -22,7 +22,36 @@ November 2026 and packets can carry an older frozen contract.
 | Completeness, numbers, names, meaning | Numbers, bracket and quotation pairing and (with aligned sentences) short sentence groups are checked by QA; names and meaning are not. See section 5. |
 | Two review readings | Review tools plus coverage records (`target_reading`, `bilingual`). |
 
-## 2. Before the first window (passive mode)
+## 2. Before creation and before the first window (passive mode)
+
+### At creation
+
+Through MCP the settings are given when the project is created, so decide them before
+calling create:
+
+- **The brief** (`translation_brief`): `register`, `target_variety` (`en-GB`, `pt-BR`,
+  `nl-BE`), `translation_type` (`overt`: readers know it is a translation and keep its
+  references; `covert`: it should read as if written for them), `form_of_address` (`formal`,
+  `informal`, `impersonal`; leave it out to follow the source), and short `purpose` and
+  `readers`. The first four reach every packet as instructions; purpose and readers arrive
+  as reference data only. Packets frozen before the brief existed carry none of it, and a
+  field you leave out falls back to the default (neutral register, no variety). Anything the
+  brief cannot express (spelling of names, quotation conventions, tense of narration, whose
+  gender is marked how) belongs in the dossier.
+- **House-style checks** (`qa_patterns`): up to 30 regular expressions that QA reports as
+  advisory `style` findings on the target. Section 6 of the German, Japanese, Polish and
+  Dutch language files has tested sets. Add one for each standing decision that a pattern
+  can watch (the form of address not chosen, a banned spelling, a name's rejected form):
+  drift between windows is what they catch. Later changes are made by the owner in the
+  workspace settings.
+- **The annotation profile is the notes policy.** `none` means no notes and no inline
+  substitute for them; `restrained` allows at most one per block; `study` several. Decide it
+  from the brief ("in the text or in a note: one policy").
+- **A custom prompt is delivered to the translating model as reference data, not as an
+  instruction.** Do not rely on it to enforce style or terminology. Terms belong in the
+  glossary; decisions belong in the dossier and in your own execution.
+
+### Before start
 
 A passive run starts translating at block one with no document brief, no style guide and no
 terminology unless you supply them. There are two ways to supply them, and a run takes one:
@@ -41,13 +70,17 @@ search, fetch) before calling start:
    problem it will produce.
 2. Write the standing decisions down: form of address, register, tense of narration,
    handling of names, titles and quotations, spelling variant, transliteration, notes policy,
-   how each class of problem is treated.
+   how each class of problem is treated. Section 1 of each language file lists the decisions
+   that language forces, and section 6 gives them as ready lines.
 3. Harvest recurring terms and names and settle their equivalents.
 4. Save 1 and 2 as a research dossier and pass its revision when starting, so that every
-   window receives it. Put the standing decisions in `standing_decisions`, one short line
-   each (at most 40): every window receives that list in its own slot with an instruction to
-   apply it, rather than as one more item in the research evidence. Conversation memory does not survive compaction or a change of worker,
-   and a dossier that is saved but not pinned reaches no packet.
+   window receives it. Put the standing decisions in `standing_decisions`: at most 40 lines
+   of at most 400 characters, 8,000 in all. Every window receives that list in its own slot
+   with an instruction to apply it, rather than as one more item in the research evidence.
+   Write each line so that a worker who has read nothing else can apply it: the decision,
+   not the reasoning. Conversation memory does not survive compaction or a change of worker,
+   and a dossier that is saved but not pinned reaches no packet. Keep the payload you
+   submitted: it is your copy if a window arrives without the slot.
 5. Save 3 as glossary entries before the run, with `sense` to separate concepts, the source
    forms you observed, and in `notes` what a later window needs to use the term correctly:
    grammatical gender and citation form in a gendered target language, register, when an
@@ -56,28 +89,21 @@ search, fetch) before calling start:
    the rendering against a reference edition or authority, `unverified` when you could not,
    `coined` when no established rendering exists and the one given is yours.
 
-Three properties of the settings to know:
-
-- **A custom prompt is delivered to the translating model as reference data, not as an
-  instruction.** Do not rely on it to enforce style or terminology. Terms belong in the
-  glossary; decisions belong in the dossier and in your own execution.
-- **Set the brief when creating the project** (`translation_brief`): `register`,
-  `target_variety` (`en-GB`, `pt-BR`), `translation_type` (`overt`: readers know it
-  is a translation and keep its references; `covert`: it should read as if written for
-  them), `form_of_address`, and short `purpose` and `readers`. The first
-  four reach every packet as instructions; purpose and readers arrive as reference data only.
-  Packets frozen before the brief existed carry none of it, and a field you leave out falls
-  back to the default (neutral register, no variety). Anything the brief cannot express
-  (spelling of names, quotation conventions, tense of narration) still belongs in the dossier.
-- **The annotation profile is the notes policy.** `none` means no notes and no inline
-  substitute for them; `restrained` allows at most one per block; `study` several. Decide it
-  before the run from the brief ("in the text or in a note: one policy").
-
 With pre-analysis (managed, or passive answered by you) Carlina produces a document brief,
-style guide and entity register. Treat them as hypotheses from a first read (see `machine-output.md`, section 3) and correct them
-before they steer a whole book.
+style guide and entity register. Treat them as hypotheses from a first read (see
+`machine-output.md`, section 3) and correct them before they steer a whole book.
 
 ## 3. Working a window
+
+**If the window was handed to you by another agent** (you are a subagent or one of several
+workers), you hold a lease, not the project. Apply the packet's instructions, standing
+decisions and glossary as given; raise a `revisit` flag for a decision that looks wrong
+instead of translating around it; propose terms, but change no settings and no decisions.
+Load section 2 of `SKILL.md` and the target-language file, not the whole skill.
+
+**If you hand windows to other agents,** give each the execution id and tell it to load the
+`translation` skill as above. Do not restate the standing decisions in your prompt: the
+packet carries them verbatim, and a second version drifts.
 
 - **Check which context slots actually arrived.** When a packet does not fit its budget,
   whole optional slots are dropped, research evidence first, then memory, precedents, linked
@@ -154,6 +180,12 @@ Do not resolve a doubt silently because it was inconvenient to record.
   compare names with the source, do not see an omission inside a sentence group of normal
   length, and say nothing about negation, modality or meaning. A clean diagnostics run is
   not a review, and a finding is evidence to look at, not a verdict.
+- **Read house-style findings as a density.** QA reports at most three matches of a pattern
+  per block and twelve style findings per block. A pattern that fires in most blocks means a
+  decision was not applied: find out why (a line missing from the dossier, a slot dropped, a
+  worker that ignored it) before correcting block by block. Run the checks of the
+  target-language file that have no pattern with `carlina_translator_review_search` in regex
+  mode on `fields=["target"]`.
 - **Dismiss a finding only after looking at it,** with `carlina_translator_qa_disposition_set`:
   `false_positive` when the check misread the text, `intended` when the translation departs on
   purpose, and a reason either way. A dismissal holds for that version of the block; if an edit

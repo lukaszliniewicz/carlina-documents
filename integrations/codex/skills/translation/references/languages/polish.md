@@ -1,141 +1,168 @@
-# Polish notes
+# Polish
 
-Writing in Polish, mostly from English, with two points on translating out of Polish. Many of
-the conventions come from software and documentation localisation; the typographic ones hold
-for any text. A client's style guide overrides them.
+For Polish on either side of the pair. Sections 1 and 4 apply to every job; read 2 when Polish
+is the source and 3 when it is the target. English is the other language in the examples, but
+only the points marked "from English" depend on it.
 
-## Punctuation and typography
+Unmarked points come from the literature listed in `sources.md`. `[house]` marks a vendor
+house rule (Microsoft, Netflix): a default where the client has no guide, not a norm of Polish.
+`[seen]` marks an error observed in unaided model output in November 2026. The literature on
+Polish prose in the corpus is thin: this file is short because the evidence is, and what
+strong models already do unprompted (declining foreign names, number formats, false friends,
+numeral government) is left out on purpose.
 
-- **Quote in „ ” and nest inner quotes in » «.** Leave no spaces inside, put the full stop
-  outside the closing mark even when the quoted material is a sentence, and open the quote
-  once across several subtitles. Example: „Powiedział: »Nie teraz«”.
-- **Choose the dash by function.** Unspaced hyphen in compounds and between a numeral and a
-  word, spaced en dash for a minus sign or emphasis, unspaced en dash for ranges. Example:
-  'Opis ten podano na ss. 236–238', '30-procentowy', 'ZAROBKI – WYDATKI = 2 000 000'.
-- **Punctuate bulleted lists by grammar.** Items that continue the introductory sentence
-  start lowercase and end with commas, only the last with a full stop; use semicolons if any
-  item contains a comma; complete-sentence items take a capital and a full stop.
-- **Keep the two ellipsis functions apart.** A bare '...' (no spaces inside, no space before,
-  space after) marks a pause; an ellipsis for omitted quoted material goes in brackets, e.g.
-  (...). Never use four dots. Example: 'Nie rób tego... To może być niebezpieczne.'
-- **Put the full stop outside a parenthesis.** This holds even when the parenthesis is a
-  whole sentence; only the bracketed material is bracketed. Example: 'W przypadku utraty
-  hasła nie będzie można odzyskać danych. (Pamiętaj, że w hasłach jest rozróżniana wielkość
-  liter).'
+## 1. Settle and record before drafting
 
-## Numbers, dates and units
+Each of these is a document-wide choice that gets made without noticing and made differently
+three chapters later. Write each choice into the style sheet; on delivery state only those
+the client might have wanted otherwise.
 
-- **Set a hard non-breaking space (U+00A0).** Use it wherever a break would be wrong: as the
-  thousands separator (20 000, not 20,000 or 20.000), between a number and its unit (60 ml)
-  and after one-letter words such as w, z, i. Example: w witrynie; 100 km/h.
+Into Polish:
 
-## Capitalisation, spelling and word formation
+- **The gender of everyone the source leaves open.** Past-tense verbs, adjectives and
+  participles mark it in nearly every sentence: the first-person author (urodziłem się or
+  urodziłam się), the reader addressed as "you", the minister, the secretary. Decide each
+  from the whole text and keep the chain consistent. Where the text does not say: ask,
+  recast to avoid the marked forms (present tense, impersonal and nominal turns: workable
+  for a paragraph, stilted over a book), or choose and report. `[seen]` A secretary became
+  sekretarka "as the common default"; "the minister" was masculine in one sentence and
+  pastorka Jane Carter "again" in the next.
+- **Feminine forms of titles and professions.** pastorka, profesorka, psycholożka, or the
+  masculine form with a feminine verb (pastor Carter wygłosiła, pani profesor). Usage is
+  divided and readers notice either choice, so it is the client's decision; apply one.
+- **Address.** ty, wy, or Pan, Pani and Państwo with third-person verbs; whether Ty, Ci and
+  Twój take the courtesy capital (usual in letters, optional elsewhere). Copy addressed to an
+  unknown reader avoids gendered forms: Jeśli jesteś z nami od niedawna, not nowy or nowa.
+- **Quoted scripture and liturgy.** Quote an existing Polish version, chosen by the readers'
+  church (Biblia Tysiąclecia, Biblia warszawska, Biblia ekumeniczna), name it, and report a
+  quotation given from memory as unverified.
+- **Pivot.** If the Polish is made from an English version of another original, gender,
+  aspect and forms of address must be taken from the original: English has erased them.
 
-- **Reduce English title case to Polish sentence case.** Capitalise only the first word of a
-  title or of the name of a program, dialog box or check box, and write days, months, seasons
-  and language names in lowercase. Example: 'Try Again' becomes 'Spróbuj ponownie'.
-- **Continue in lowercase after a colon.** This covers a colon introducing a list, an
-  explanation or a procedure; Polish capitalises only before a quoted sentence or similar.
-  Example: 'W programie można zmienić następujące elementy: motyw, czcionkę, rozmiar
-  czcionki, tło i obramowanie okna.'
-- **Form abbreviations so they end in a consonant.** Use the hard consonant where the full
-  form writes a soft one with 'i', and add a full stop unless the last letter also ends the
-  full word. Example: zobacz → zob.; według → wg; między innymi → m.in.; godzina → godz.
-  (not godź.).
+Out of Polish:
 
-## Grammar carried over from the source
+- **Names.** One person appears as Jan, Janek and Jaś, as Aleksandra and Ola: keep the forms
+  with a gloss at the first, or normalise. Polonised foreign names (Karol Marks, Jerzy
+  Waszyngton) are restored. Place names with several historical forms (Lwów, Lviv, Lemberg;
+  Cieszyn, Teschen) follow one rule tied to period and readers.
+- **Chains of titles.** ks. prof. dr hab. is reduced by the target's conventions; decide once
+  what happens to dr hab., mgr and inż.
+- **Administrative and historical terms.** zabór, województwo, powiat, gmina, Kresy: one
+  rendering each, with the Polish at first mention in a scholarly text.
 
-- **Delete possessive pronouns and adjectives Polish does not need.** Drop your, my, their
-  before body parts, files or settings, and keep them only where ownership is ambiguous or
-  contrastive. Example: 'We recommend that you back up your files' becomes 'Zalecamy
-  regularne tworzenie kopii zapasowych plików'.
-- **Avoid endings that expose the reader's gender.** Use the present tense, an impersonal or
-  passive construction, or a rephrasing without a gendered subject, and never third-person
-  'Użytkownik'. Example: 'Zapomniałeś hasła?' becomes 'Nie pamiętasz hasła?'; 'który mógł
-  być uprzednio zainstalowany', not 'który mogłeś uprzednio zainstalować'.
-- **Put the noun first in a fixed two-word technical term.** The adjective follows, although
-  ordinary Polish adjectives precede the noun. Example: hard drive → dysk twardy; personal
-  computer → komputer osobisty; nonvolatile memory → pamięć trwała.
+## 2. Polish as the source
 
-## Words and phrases
+- **Pan or Pani with a first name is not "Mr Jan".** Panie Janie marks polite familiarity.
+  English has the first name alone ("Do sit down, Jan"), the surname where distance matters,
+  or, in an overt translation, the Polish form kept (Pan Jan). Titles used in address (panie
+  dyrektorze, pani profesor) become the name, "Professor", or nothing; never "Mr Director".
+  `[seen]` Three of four models, one of the strongest among them, wrote "Mr Jan".
+- **Church words differ by denomination.** ewangelicki is Protestant (Lutheran or Reformed),
+  not "evangelical", which is ewangelikalny. In the Lutheran church of Poland the clergy are
+  styled ks. and a parish has a proboszcz, so ks. before a name does not make a Catholic
+  priest or a "Father". zbór is a Protestant congregation or its building. `[seen]` Two
+  models wrote "an Evangelical family" and "Faculty of Evangelical Theology".
+- **Advice in the imperative is not brusque.** Polish gives advice and offers with a bare
+  imperative where English hedges. Rendered literally it reads as an order: restore the
+  indirection the English situation needs. A Polish directive phrased as a question is, by
+  contrast, markedly careful.
+- **The article depends on facts Polish does not state.** Before choosing "a" or "the" for an
+  office or a relative, find out how many there are: "the nephew" claims there is one. zeszły
+  and ubiegły are "last", ostatni is "the last"; przyszły is "next", następny "the next".
+- **A name can hide in a common noun and a common noun in a name.** Check every capitalised
+  word and every adjective formed from a name against the context before accepting it:
+  machine output has turned a breed of dog into a surname and a regional culture into an
+  invented people.
 
-- **Replace nominalised, bureaucratic Polish with the plain verb or preposition.** Write
-  można, not istnieje możliwość; przez or za pomocą, not za pośrednictwem; jednak or ale,
-  not jednakże. These phrases turn concise English into Polish officialese.
-- **Use person-first disability wording.** Write osoba z niepełnosprawnością, osoba bez
-  niepełnosprawności, and avoid pity-marked terms (dotknięty chorobą, cierpiący na, kaleka)
-  and 'normalna osoba'. Mention a disability only where needed. Example: 'handicapped'
-  becomes 'osoba z niepełnosprawnością'.
+## 3. Polish as the target
 
-## Address, politeness and tone
+- **Where machine Polish breaks.** In annotated literary output the errors were grammatical
+  far more often than in English: case after a preposition or a verb that governs one,
+  adjective and participle agreement at a distance, the gender of pronouns, aspect. Read for
+  these on the target-alone pass.
+- **Pronouns follow the Polish noun.** A thing takes the gender of the Polish word chosen for
+  it, whatever "it" or the source noun was. When revision replaces a noun (książka by tom),
+  every later pronoun, adjective and past-tense verb that refers to it changes with it.
+- **A loanword's gender is a fact to look up.** Models give a borrowed noun a plausible gender
+  and then agree with it consistently, which hides the error.
+- **Speech needs spoken syntax.** Slang and colloquial words set in bookish grammar are the
+  usual failure of dubbed and subtitled Polish: no iż, bowiem, gdyż or aczkolwiek and no
+  chains of -ąc participles in a casual speaker's mouth.
+- **nigdy and nikt need a negated verb, not a negative adjective.** "Never on time" is nigdy
+  nie przychodziła na czas or wiecznie spóźniona. `[seen]` It became nigdy niepunktualna,
+  which says the opposite.
+- **Possessives (from English).** Drop "your" and "my" where Polish needs none (umyj ręce),
+  and use swój when the owner is the subject.
 
-- **Choose the person from the text's function.** Use second singular for instructions to the
-  user, first singular when the user speaks ('Pamiętaj moje hasło'), first plural when the
-  product speaks ('Zalecamy...'), never third-person 'użytkownik'. Omit the pronoun where
-  the verb carries the person; where a pronoun addressing the reader is written, capitalise
-  it (Ty, Twój, Twojego).
-- **Write 'Pan(i)' or 'Państwo' where formal register needs it.** Give both past-tense endings
-  (kupił(a)) rather than silently choosing masculine. Example: 'Gdzie Pan(i) kupił(a) tę
-  książkę?'; informal 'Gdzie kupiłeś(-łaś) tę książkę?'.
-- **Check the force of a request phrased as a question.** English uses the interrogative form
-  for directives of every temper, including angry and sarcastic ones. In Polish an
-  interrogative directive reads as cautious and very polite, so the same shape can reverse
-  the tone.
-- **Into English, hedge Polish advice; into Polish, add no force.** Render Polish advice by
-  imperative as indirect English ('If I were you I would ...', 'Why don't you ...'), and keep
-  English indirect advice indirect in Polish, without adding imperative force: politeness is
-  tied to avoiding the imperative in English but not in Polish.
+## 4. Checkable surface
 
-## Names, terms and abbreviations
+Search the finished target for these; the patterns in section 6 automate most of them.
 
-- **Do not attach Polish case endings to English product names.** Insert a category noun in
-  the required case before the name (system Windows, funkcja BitLocker) and leave the name
-  uninflected. Never turn a trademark into a verb. Wrong: 'Wszystkie polecenia Worda',
-  'Zamknij Windows'.
-- **Expand a retained English acronym at first use.** Give the full English term and, where
-  one exists, a Polish translation in parentheses; use established Polish acronyms (DW, UDW,
-  NIP) only where they exist. Example: FDA (Food and Drug Administration, Agencja ds.
-  Żywności i Leków); BCC → UDW.
-- **Inflect acronyms only when they end in a consonant sound.** Otherwise leave them
-  uninflected or add the lowercase ending after a hyphen (SMS-a); never inflect one
-  pronounced with a final vowel (GUI, SAA). Example: 'po otrzymaniu wiadomości SMS'.
-- **Leave trademarked product names in English.** Translate the prepositions linking them
-  and localise feature names unless the feature is itself trademarked; fix each rendering
-  once and apply it throughout.
+| Convention | Typical error |
+|---|---|
+| Quotation marks „…” (U+201E, U+201D), inner »…«. The full stop follows the closing mark. | `[seen]` „…" with a straight closing mark; “…” |
+| Dialogue in fiction is set with dashes, not quotation marks: — Wychodzę — powiedziała. | English quotation marks kept |
+| The dash is spaced, an en or em dash by house choice, one kind throughout; ranges take an unspaced en dash (236–238). | spaced hyphen; both kinds mixed |
+| Numbers 12 480 and 1250,50; dates 4 marca 2025 r.; time 17.30 or 17:30; a year takes roku or r. | 12,480; "w 2019" with nothing after it |
+| dr, mgr, nr take no full stop when the abbreviation ends in the word's last letter; prof., ks., godz. do. | dr. Kowalski |
+| Titles, days, months and names of languages in lowercase; only the first word of a title capitalised. | English title case |
 
-## Software and technical texts
+## 5. Software, interface text and subtitles
 
-- **Check what fills a placeholder before placing it.** Establish whether it is %s (a string
-  or name) or %d/%u (a number) and arrange the words around it so the sentence stays
-  grammatical in the right case. Do not translate tag contents unless a comment marks them
-  display text. Example: %u groups → 'Grupy: %u'.
-- **Render English error formulas in the present tense.** Even when the source is past:
-  Failed to, Cannot, Could not, Unable to become 'Nie można' plus an infinitive; Cannot find,
-  Unable to locate become 'Nie można odnaleźć'. End with a full stop and use 'niestety', not
-  'przepraszamy'.
-- **Keep English key names untranslated.** Introduce them with 'klawisz' in the required case
-  (naciśnij klawisz CTRL), except spacja, klawisz systemu Windows and the arrow keys
-  (strzałka w górę), lowercase in generic references. The keyboard legend stays English.
-- **Keep every meaning-bearing element when condensing a confirmation.** 'Are you sure you
-  want...' becomes 'Czy na pewno chcesz...', not 'Czy chcesz...'. Treat a source question as
-  a question in Polish, and phrase instructions in the imperative.
+All `[house]` unless the client's guide says otherwise.
 
-## Subtitles and dubbing
+- Second person singular for instructions, never użytkownik; wording that does not expose
+  the user's gender (Nie pamiętasz hasła?, not Zapomniałeś hasła?); Ty and Twój capitalised.
+- Product names stay uninflected behind a category noun (system Windows, funkcja BitLocker).
+  This is trademark policy: ordinary Polish inflects them.
+- Check what fills a placeholder (a name, a number) and build the sentence so that its case
+  and number do not matter (Grupy: %u). Error formulas in the present: Nie można …
+- A fixed two-word technical term puts the noun first (dysk twardy, pamięć trwała).
+- Subtitles: the dialogue dash is followed by a space. With a single voice-over reader
+  (lektor) the audience hears one flat voice for all speakers, so a change of speaker has to
+  be clear from the wording.
 
-- **Set the dialogue dash with a space after it.** It stands on its own before the spoken line
-  ('- I co?'); English and German use a hyphen with no following space. Example: '- Poczekaj.
-  Daj mi chwilę.'
-- **Choose the SDH base text from the kind of dubbing.** With lip-sync dubbing, build it from
-  the dubbed audio and follow its wording; with voice-over (lector) dubbing, build it from
-  the existing non-SDH subtitles, keep that translation, add speaker IDs and sound labels,
-  and fix errors. The SDH must match what the audience hears.
+## 6. In Carlina
 
-## Translating out of Polish
+Templates for `standing_decisions` lines in the pinned dossier (`carlina.md`, section 2).
+They are not defaults: choose inside each bracket and write the line out. A line with a
+bracket left in it is not a decision.
 
-- **Distrust machine output for older or specialised Polish.** Verify every segment instead
-  of spot-checking; fluent output can pass isolated checks, so the failure stays invisible.
-- **Re-read names and cultural references in context first.** Check every proper name,
-  adjective derived from a name, and local cultural reference before accepting machine or LLM
-  output. Engines resolve them by association and produce fluent nonsense: a surname from an
-  adjective, an invented people from a regional culture. Example: 'kultura kociewska'
-  rendered as 'Kittian culture'.
+```text
+The narrator is a [woman | man]: first-person past forms are [feminine | masculine] throughout.
+Readers are addressed as [ty | wy | Państwo], [lower case | with a capital], in forms that do not mark gender.
+Women's titles: [feminine noun (pastorka) | masculine noun with feminine verb (pastor Carter wygłosiła)].
+Bible quotations from [Biblia Tysiąclecia | Biblia warszawska | Biblia ekumeniczna]; any quoted from memory is reported.
+Quotation marks „…”, inner »…«; dialogue with spaced [em | en] dashes.
+Foreign names are declined (Luke'a, George'owi); women's surnames are not.
+```
+
+```text
+Panie Janie and the like: [first name alone | kept as "Pan Jan"]; never "Mr Jan".
+ewangelicki is Protestant, [Lutheran | Reformed] only where the text shows which; ks. is "the Rev." unless the text shows a Catholic priest.
+Place names in [their Polish form | the form of the period], the other at first mention.
+```
+
+`qa_patterns` for a Polish target, passed in `settings` when the project is created. Carlina
+already reports straight double quotation marks in Polish targets.
+
+```json
+[
+  {"pattern": "“", "message": "Mark “ is English: Polish opens with „ (U+201E) and closes with ” (U+201D)."},
+  {"pattern": "(?<=\\S) - (?=\\S)", "message": "Spaced hyphen used as a dash: set a dash."},
+  {"pattern": "\\b[Ww] (?:1\\d|20)\\d\\d\\b(?! ?r\\b| roku)", "message": "A year without roku or r.: Polish writes w 2019 roku."},
+  {"pattern": "\\d,\\d{3}\\b(?!,)", "message": "Possible English thousands separator: Polish sets 12 480."},
+  {"pattern": "\\b[Dd]r\\. (?=\\p{Lu})", "message": "dr takes no full stop in the nominative."}
+]
+```
+
+For an English target from Polish, two patterns find the errors of section 2:
+
+```json
+[
+  {"pattern": "\\bM(?:r|rs|s)\\.? (?:Jan|Adam|Piotr|Andrzej|Stanisław|Józef|Maria|Anna|Zofia|Ewa)\\b", "message": "Title with a first name: English uses the first name alone or the surname."},
+  {"pattern": "\\b[Ee]vangelical\\b", "message": "Check against the source: ewangelicki is Protestant, not evangelical."}
+]
+```
+
+Extend the first pattern with the first names that occur in your text.

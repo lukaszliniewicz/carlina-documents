@@ -54,10 +54,12 @@ recorded either way.
 - **Before calling an argument defective, look for the unstated premise.** A step that seems
   not to follow often rests on something the source culture supplies. Then decide whether to
   leave it implicit, state it, or flag it.
-- **Badly written source.** Do not imitate the bad writing. Render it in plain, competent
-  prose. If the poor quality matters to the reader (it is evidence, or it characterises the
-  writer), say so in a note. Spend rewriting effort where the passage carries the argument;
-  leave peripheral material as it is.
+- **Badly written source.** Decide by function, as for errors. Where the text is evidence or
+  a voice (historical documents, testimony, quoted speech, literary and scholarly texts), its
+  roughness is content: keep it, and add a note if the reader could take it for the
+  translator's. Where the translation is an instrument (instructions, public information, the
+  client's own text), render it in plain, competent prose and tell the requester. Clumsiness
+  is not ambiguity: a repair must not settle a meaning the source left open.
 - **A defect in the source is reported against the source.** It is not a translation error,
   and a target that improves a demonstrably poor source is judged on its merits.
 - **When the source, the brief or the chosen strategy is heading for a poor result, say so

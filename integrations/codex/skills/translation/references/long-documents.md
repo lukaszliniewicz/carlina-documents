@@ -107,15 +107,16 @@ whole against the source. A weak fuzzy match is discarded, not edited.
 
 ## 5. Warning signs while drafting
 
-- **The job is going fast and nothing has needed a decision.** Slow down and question the
-  text deliberately. Fluency suspends monitoring.
+- **Several blocks with nothing parked, flagged, looked up or added to the style sheet.**
+  That is the trace of a text no longer being questioned. Go back over the last block
+  deliberately. Fluency suspends monitoring.
 - **A wording that surprises you by being striking.** Unpredictable continuations are
   high-risk: verify them against the source and the target's norms before keeping them.
 - **Several hard decisions in one passage.** Difficulty clusters where syntax, style and
   terminology all need solving at once. After working through such a passage, go back over
   it for the small items passed over while the big ones were being settled.
-- **A half-known word rendered vaguely.** Context supports a vague rendering of almost
-  anything. Look the word up, then let context choose among what it can mean.
+- **A rare or technical word rendered by a general one.** Context supports a vague rendering
+  of almost anything. Look the word up, then let context choose among what it can mean.
 - **A point that turns on specialist doctrine you hold only in outline.** That is a research
   or query trigger, not a place to reason from plausibility.
 - **Effort spread evenly.** Rank units by what an error there would cost the reader and the

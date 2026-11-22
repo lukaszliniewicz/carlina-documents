@@ -1,172 +1,183 @@
-# German notes
+# German
 
-Writing in German, mostly from English, with a final section on translating out of German. Many of the conventions come from software and documentation localisation; the typographic ones hold for any text. A client's style guide overrides them.
+For German on either side of the pair. Sections 1 and 4 apply to every job; read 2 when German
+is the source and 3 when it is the target. English is the other language in the examples, but
+only the points marked "from English" depend on it.
 
-## Punctuation and typography
+Unmarked points come from the literature listed in `sources.md`. `[house]` marks a vendor
+house rule (Microsoft, Netflix): a default where the client has no guide, not a norm of German.
+`[seen]` marks an error observed in unaided model output in November 2026. What strong models
+already do unprompted (capitals, commas, compounds, case) is left out on purpose.
 
-- **Use the en dash, never the em dash.** Set parenthetical breaks with a spaced en dash,
-  number and page ranges without spaces, and use it as a minus sign. Example: 12–18;
-  – 2.375,99 EUR.
-- **Set quotations with „…“.** Put the opening mark low and the closing mark high, never with
-  straight or English curly quotes. Example: „Anführungszeichen“.
-- **Put no colon after a heading.** German procedural headings take no final punctuation; in
-  lists, captions and callouts use a period only where the item is a full sentence.
-  Example: So installieren Sie das Programm ABC.
-- **Set a comma before an introduced zu-infinitive.** It is mandatory after um, ohne, statt,
-  außer and als, after a noun, and where es, dazu or daran points forward. Example: Er ging,
-  ohne sich zu verabschieden.
+## 1. Settle and record before drafting
 
-## Numbers, dates and units
+Each of these is a document-wide choice that gets made without noticing and made differently
+three chapters later. Write each choice into the style sheet; on delivery state only those
+the client might have wanted otherwise.
 
-- **Format numbers for the German market.** German takes a comma decimal and a period
-  thousands separator (1.250.254,99); Swiss and Liechtenstein German reverses this with an
-  apostrophe (1'250'254.99). Example: 199,95 €.
-- **Put the currency symbol after the amount.** Use it with digits only, so a spelled-out
-  number takes the currency word instead. Example: 300 $, but 3 Millionen Dollar.
+- **Address.** Sie, du or ihr for the reader. In fiction and drama one choice per pair of
+  speakers, changed only where the relationship changes, and then the change is an event the
+  target must show (someone offers the du). A generic "you" is not address: see section 3.
+- **People whose gender the source hides.** German has to mark the minister, the secretary,
+  the first-person author. Decide each from the whole text, keep noun, pronoun and agreement
+  consistent, and report the assumption. `[seen]` One draft had "Der Pfarrer" lead the service
+  and "Pfarrerin Jane Carter" preach "ein zweites Mal".
+- **Groups.** One policy, never mixed: pair forms (Kolleginnen und Kollegen), neutral nouns
+  and participles (Lehrkräfte, Teilnehmende), or a sign (Genderstern, Doppelpunkt). The sign
+  is the client's decision: it is outside the official spelling rules, expected in some
+  sectors and rejected in others. Without instructions use neutral nouns and pair forms.
+- **Variety.** de-DE, de-AT or de-CH. Swiss German has no ß, writes 1'250.50 and sets «…»;
+  Austria has its own vocabulary (Jänner, heuer).
+- **Overt or covert.** It decides whether hedges, address and evaluation follow German habits
+  (section 3) or stay as the source has them. In an overt translation they stay.
+- **Out of German: the policy for load-bearing terms.** For philosophy, theology and
+  psychoanalysis, decide for each term whether it gets one fixed equivalent, a rendering that
+  varies with the German in brackets, or stays German; and which English tradition of the
+  author you follow (Freud's Ich and Es are "ego" and "id" in the Standard Edition, "the I"
+  and "the it" in later translations). Record the sense with the choice. A model re-derives
+  such terms correctly each time and differently each time.
 
-## Capitalisation, spelling and word formation
+## 2. German as the source
 
-- **Join short compounds, hyphenate the rest.** Write compounds of up to three components as
-  one word; hyphenate longer ones, mixed German-English ones and any whose letters collide
-  (Back-End). Hyphenate every element of an English term (Social-Media-Konto) but leave a
-  product name intact (Unreal Engine Blueprints-Verweise).
-- **Prefer the joined spelling.** Write sodass, mithilfe, aufgrund, infrage, fertigstellen,
-  and separate only in a real consecutive clause (er arbeitete so, dass er krank wurde).
-- **Inflect loan-verb participles with German endings.** Write der gelikte Beitrag, eine
-  gefakte Nachricht, not gelikede or gefakede; the English form survives only uninflected
-  (gelikt, relaxt).
+- **Reported speech runs on with no reporting verb.** Konjunktiv I (sei, habe, werde, gebe)
+  keeps a passage attributed for as long as it lasts. English backshift alone reads as the
+  narrator's own statement, so renew the attribution every few sentences ("he held", "in his
+  view"). When a block opens inside such a stretch the mood is the only sign: check the end of
+  the previous block before taking the first sentence as the author's claim.
+- **grundsätzlich announces a rule that has exceptions.** In statutes, contracts and bylaws it
+  means "as a rule" or "generally", and the exception usually follows. "In principle" suggests
+  mere theory and "fundamentally" reverses the sense. `[seen]` Models explained this correctly
+  in a note and still wrote "in principle"; one asserted the wrong reading.
+- **Small words with legal weight.** bzw. is "or", "or, as the case may be", and "respectively"
+  only where two lists pair off. dürfen grants permission ("may", "is authorised to"), nicht
+  dürfen forbids ("must not"), dürfte estimates ("is likely to"). sollen is an obligation in a
+  statute, hearsay in a report (er soll gesagt haben: "he is said to have said") and a plan in
+  an author's announcement (darauf soll später eingegangen werden: "we return to this below").
+- **Impersonal modal passives organise the text.** Es muss angenommen werden, es sei darauf
+  hingewiesen, es bleibt festzuhalten state the author's position or announce the next step.
+  They are neither doubt nor an instruction to a third party. The author's wir is "we, the
+  authors", not "you and I".
+- **Particles are not words to translate.** ja, doch, eben, halt, schon, eigentlich mark shared
+  knowledge or attitude. Render the effect once in the sentence (word order, "after all", a
+  tag) or leave it out. wohl and dürfte are different: they are estimates, and content.
+- **Scholarly German defines late and returns.** Terms may be used before they are defined and
+  an argument may digress and resume. In an overt or scholarly translation keep the order of
+  the argument and unpack only the grammar (nominal chains into clauses, the framed verb
+  brought forward). Reordering the argument is adaptation and needs the brief to ask for it.
+- **Keep one root for a family of terms.** Where a morpheme is the term (Zwang,
+  Zwangshandlung, Zwangsneurose), the English needs one recognisable root across the family.
+- **Show a word that does double duty.** Geist is mind and spirit, Grund is ground and reason,
+  aufheben cancels, keeps and raises, Wissenschaft covers all systematic scholarship. Where
+  the argument turns on the doubling, give the German in brackets at that point instead of
+  forcing one English word throughout. The same for wordplay on parts of a word
+  (Er-innerung, Ur-teil): gloss it, do not flatten it.
+- **Grammatical gender can be an image.** der Tod, die Sonne, der Mond, die Weisheit: when the
+  text builds a figure, a pronoun chain or an allegory on the gender, "it" removes the figure
+  and the English habit (the sun as he) inverts it. Keep the sex of the figure and say so.
 
-## Grammar carried over from the source
+## 3. German as the target
 
-- **Recast a non-agentive English subject.** A thing that holds or allows something rarely
-  stands as the German subject; use a prepositional phrase with a können passive.
-  Example: In Fach 1 können bis zu 125 Blatt eingelegt werden.
-- **Resolve German gender from the text, not the stereotype.** Fix it from earlier sentences
-  and keep it consistent; where nothing marks gender, do not default to masculine, and move
-  the information rather than inventing it.
-- **Repeat a shared element in coordination.** German marks case and agreement on each
-  element, so do not copy an English ellipsis of a verb or article. Example: Das Laufwerk
-  %1 ist kein Diskettenlaufwerk oder ist einem Netzlaufwerk zugeordnet.
+- **Sort the hedges before translating them (from English).** English expository and
+  corporate prose marks epistemic stance about twice as often as comparable German, which uses
+  the plain indicative or one strong marker (dürfte, wohl, vermutlich). In a covert
+  translation a hedge that only softens a present or past fact follows German habit. A hedge
+  on a forecast, a finding or a liability is content and stays. Hedges are never thinned in
+  legal, medical or financial text.
+- **"We believe" is not wir glauben in institutional prose.** German states expectation or
+  intent: wir gehen davon aus, wir erwarten, wir sind zuversichtlich, wir wollen. `[seen]`
+  Strong and weak models alike wrote Wir glauben, dass unsere Gemeinden wieder wachsen. Where
+  the brief allows adaptation, weaken a superlative together with its hedge; do not delete
+  either.
+- **Generic "you" is not address.** "You" meaning anyone becomes man, a passive or an
+  infinitive in expository German. "You" meaning this reader (an appeal, an invitation,
+  instructions, advertising) stays Sie or du, and so do the possessives and contact phrases
+  around it (Ihre Spende, wie Sie wissen): making those impersonal removes the appeal.
+- **Name the reader where sie and Sie collide.** At the start of a sentence, and always in
+  speech and text-to-speech, Sie (you) and sie (she, they), Ihre and ihre are the same. Where
+  both readings are live, repeat the noun or the name (Margaret Hales Geschichte).
+- **Add a link only if you can name the relation.** German prose states logical links English
+  leaves to inference, typically with dabei, damit, dazu, deshalb, allerdings. Add one where
+  the reader would otherwise have to guess the relation. Explicitness added without that test
+  is the translator protecting themselves, and a link the source did not make is a claim:
+  `[seen]` "and" between two unrelated statements became denn. Never add ja, doch or eben for
+  naturalness: they assert shared knowledge the source did not.
+- **Count sentence-initial Und.** Translated German has about twice as many sentences opening
+  with Und as original German (6.3 against 3.1 per 10,000 words). Attach the clause to the
+  previous sentence, move the link inside it (auch, zudem, außerdem), or drop it.
+- **Do not vary what the source repeats.** Translators into German vary their vocabulary more
+  than German authors do (type-token ratio 0.42 against 0.33 in comparable originals). A term
+  repeated in the source stays one word in German.
+- **Instruments, containers and periods do not act.** "The tray holds", "this setting lets
+  you", "2019 saw": use a prepositional opening with a passive or an impersonal subject (In
+  Fach 1 können bis zu 125 Blatt eingelegt werden). This is not a ban on inanimate subjects:
+  Die Studie zeigt is ordinary German.
+- **Speech takes the Perfekt.** In dialogue, letters, subtitles and posts, past events are in
+  the Perfekt, with the Präteritum for sein, haben and the modals. Präteritum throughout,
+  obschon, jedoch, welcher and Konjunktiv I make a casual speaker sound like print. Do not
+  shorten a subtitle by switching tense.
+- **Fewer dashes.** German sets a dash where the sentence really breaks. Many English dashes
+  become a comma, a colon or brackets.
+- **A wish is not an imperative of haben (from English).** "Have a great time at the
+  conference" is Viel Freude bei der Tagung or Ich wünsche Ihnen …; `[seen]` Haben Sie eine
+  schöne Zeit.
 
-## Words and phrases
+## 4. Checkable surface
 
-- **Check a cognate's target range, but do not ban it.** The danger runs from the target
-  into the source: Holidays is Feiertage, not Urlaub. Desillusionierung, however, was the
-  right word in an academic text.
-- **Check whose perspective a formula serves.** German Macht nichts is self-oriented and
-  dismissive where 'never mind' comforts the other person.
-- **Prefer the everyday German word.** Write Handy, benötigen, teilweise, einen Anruf
-  tätigen; and be specific: 'a phone' beside PCs is Smartphone, not Telefon.
-- **From Spanish: spell out an elliptical referent.** Where the German word is ambiguous,
-  name what the ellipsis points at: caída del Imperio becomes Zusammenbruch des
-  Napoleonischen Reiches, not Untergang des Empire.
+Search the finished target for these; the patterns in section 6 automate most of them.
 
-## Address, politeness and tone
+| Convention | Typical error |
+|---|---|
+| Quotation marks „…“ (U+201E, U+201C), inner ‚…‘. Books also »…«; Switzerland «…». | `[seen]` „…" and „…” (straight or English closing mark); “…” throughout |
+| Reporting clause after a quotation: „Wir kommen“, sagte sie. | comma inside the marks, or a full stop before the closing mark |
+| Parenthetical dash: spaced en dash ( – ). Ranges: unspaced en dash (12–18, S. 4–7). | `[seen]` em dash carried over; spaced hyphen |
+| Numbers 1.250,50; dates 4. März 2025 or 04.03.2025; time 17:30 Uhr or 17.30 Uhr. | English separators; "March 4" order; a.m./p.m. |
+| Space before % and units, currency after the amount: 2,5 %, 300 €. | 2,5%, €300 |
+| Multi-word loans are hyphenated through the compound: Social-Media-Konto. | Social Media Konto |
 
-- **Do not let a possessive or contact signal go impersonal.** 'Your dividend certificates'
-  must not become die Aktienzertifikate, nor 'as you know' bekanntlich.
-- **Choose Sie or du by audience.** Address adults with Sie instead of third-person Benutzer;
-  address children, teenagers and an AI assistant in prompts with du. Example: Sie
-  bestimmen, wann neue Updates installiert werden sollen.
-- **Neutralise gendered nouns by a fixed ladder.** Prefer an existing neutral noun, then a
-  plural, then a pluralised present participle, then a Person construction, then rephrasing.
-  Never use the gender star or similar characters.
-- **Stop neutralising where it damages the German.** Keep Benutzer, Kunde, Partner; do not
-  build neutral forms into compounds, use -schaft for one person, or give a generic referent
-  a gendered pronoun.
-- **Keep promotional copy addressed to the reader.** A shift to nominal constructions,
-  third-person reference and impersonal endings drains the persuasive force. Example:
-  'Find out for yourself' must not become Wohl bekomm's.
+## 5. Software, interface text and subtitles
 
-## Sentences and text organisation
+All `[house]` unless the client's guide says otherwise.
 
-- **Prefer the verbal clause to the nominal one.** Write Wenn Sie das Dokument öffnen,
-  können Sie eventuelle Co-Autoren sehen rather than Beim Öffnen des Dokuments werden
-  Ihnen … angezeigt.
-- **Balance explicitness by direction.** Into German, make connections explicit that English
-  leaves to inference; out of German, drop links that have become redundant.
-- **Do not import stance the source does not mark.** Extra connectives, direct address and
-  modal particles (doch, ja, eben, schon) shift the interpersonal stance; the explicitness
-  rule covers information links, not attitude.
-- **Vary lexis into German, keep repetition into English.** German stigmatises repetition, so
-  do not out-vary native norms.
-- **Keep the reason attached to an instruction.** German procedural texts give reasons and
-  define terms: do not delete them out of German, and do not add them into German unless the
-  brief asks.
-- **From German: restructure academic prose for English.** German runs non-linearly, with
-  digressions and recapitulation after each return to the main line; give the English a
-  single signposted line of argument.
-- **Do not reproduce indirect directives in instructional text.** 'Could you' and 'I must ask
-  you to' do not occur in manuals, where politeness would put the reader in an inferior role.
+- Commands and menu items in the infinitive (XYZ anzeigen); Sie where a person must be
+  addressed. Error messages end with a full stop, never an exclamation mark.
+- Let no article or adjective agree with a placeholder (Möchten Sie "%s" (ungültig)
+  ersetzen?), and no separable verb leave its prefix after a protected token.
+- Untranslated product names take no article and no genitive: die Vorteile von Active Desktop.
+- "Select" by object: auswählen as the default, aktivieren for a check box, markieren for text
+  or cells. "Click" is klicken auf.
+- Subtitles: write ist and nicht in full even where is and nich are spoken; other reductions
+  as heard (hab, ne).
 
-## Names, terms and abbreviations
+## 6. In Carlina
 
-- **Leave untranslated product names uninflected.** Use no article and avoid the genitive by
-  writing von plus dative; German-language feature names behave as ordinary nouns.
-  Example: Die Vorteile von Active Desktop; Öffnen Sie den Task-Manager.
-- **Do not repeat an acronym's last word.** Write PIN, TCP/IP, HTML; give the German full form
-  first on first mention and never invent a German abbreviation.
-- **Keep French, Italian and Spanish honorifics that carry the setting.** Verify the form
-  (Signor Rossi, not Signore Rossi) and keep the name order, so Son Heung-min becomes Herr Son.
+Templates for `standing_decisions` lines in the pinned dossier (`carlina.md`, section 2).
+They are not defaults: choose inside each bracket and write the line out. A line with a
+bracket left in it is not a decision.
 
-## Software and technical texts
+```text
+Address: [Sie | du | ihr] for the reader throughout; other forms only inside quoted speech.
+Groups: [pair forms | neutral nouns and participles | Genderstern], one form throughout.
+[Name or role] is a [woman | man]: [Pfarrerin | Pfarrer], with matching pronouns.
+Variety: [de-DE | de-AT | de-CH]. Numbers [1.250,50 | 1'250.50]; dates 4. März 2025.
+Quotation marks [„…“ with ‚…‘ | »…« | «…»]; spaced en dash for a break; no em dash.
+Hedges on findings and forecasts are kept; no added ja, doch, eben.
+A term repeated in the source is repeated in German.
+```
 
-- **Use the infinitive for commands.** Write XYZ anzeigen, not Zeige XYZ, and avoid direct
-  address; use Sie where address is needed and Du in social media. Keep umlauts and ß as real
-  characters, never ae/oe/ue/ss.
-- **Close a message with a period.** Add one where the English string has none, leave a
-  one-word message bare (Druckerfehler), and replace exclamation marks: Zu viele Dateien.
-- **Write so no article agrees with a placeholder.** Rephrase or use a fixed form: Möchten Sie
-  "%s" (ungültig) ersetzen?, not den ungültigen %s.
-- **Avoid separable verbs before a token.** Their prefix would land after an untouchable tag;
-  choose Empfiehl or Erstelle, or restructure.
-- **Let German usage select the preposition.** Write migrieren zu, kompatibel mit,
-  aktualisieren auf, dem Konto hinzugefügt, im Internet, auf einer Website, and never strand a
-  preposition.
-- **Translate 'select' by what is selected.** Use auswählen by default, aktivieren for a check
-  box, markieren for text or cells; 'click' is klicken auf with an object.
-- **Start a negative statement with the object.** Write Die Datei kann nicht geöffnet werden,
-  and compress 'an error occurred while trying to X' to Fehler beim X-en.
+`qa_patterns` for a German target, passed in `settings` when the project is created. The last
+two are alternatives: keep the one that matches the address you chose.
 
-## Legal and official texts
+```json
+[
+  {"pattern": "—", "message": "Em dash: German sets a spaced en dash ( – )."},
+  {"pattern": "(?<=\\S) - (?=\\S)", "message": "Spaced hyphen used as a dash: set an en dash."},
+  {"pattern": "”", "message": "Closing mark ” is English: German closes with “ (U+201C)."},
+  {"pattern": "“(?=[\\p{L}\\p{N}])", "message": "Opening mark “ is English: German opens with „ (U+201E)."},
+  {"pattern": "\\d%", "message": "No space before %: German sets 2,5 %."},
+  {"pattern": "\\b(?:du|dich|dir|dein(?:e[mnrs]?)?|euch|euer|eure[mnrs]?)\\b", "ignore_case": true, "message": "Informal address in a text set to Sie."},
+  {"pattern": "(?<=[\\p{Ll},;] )(?:Sie|Ihnen|Ihr(?:e[mnrs]?)?)\\b", "message": "Formal address in a text set to du."}
+]
+```
 
-- **From German: render dürfen as permission, not possibility.** Write 'is authorised to' or
-  'authorised for use', and negated dürfen as 'must not'. Example: food additives authorised
-  for use.
-
-## Subtitles and dubbing
-
-- **Do not translate film titles literally.** German release titles state the plot or the
-  emotional premise, so flag the change as a titling decision; but disclose nothing the source
-  title withholds. Example: 'Where are the Children?' became Grenzenloses Leid einer Mutter.
-- **Keep ist and nicht in colloquial transcription.** They are pronounced is and nich; write
-  them in full but reproduce other reductions as heard (hab, ne).
-- **Do not shorten a line by shifting perfect to preterite.** Where the action is ongoing or
-  has present effect, only the perfect is possible: keep Ich habe gelogen.
-
-## Literary and religious texts
-
-- **Build a du/Sie relationship map first.** One decision per pair of speakers, revised when
-  the relationship or the directorial reading of intimacy and power changes; English leaves
-  the choice invisible.
-- **Render marked dialect by its social function.** Choose the target variety for comparable
-  social geography, not proximity: Hiberno-English matched with Bavarian for shared provincial
-  distinctiveness.
-- **Expect German children's books to be more explicit and pedagogic.** German versions add
-  intent, sentimentalise and typecast adults. Example: 'It was cold in the car' became Es war
-  Schlafenszeit. Do not mirror that filter into English.
-- **Do not translate the animal in an insult or endearment.** Choose the target's conventional
-  expression with the same force: la vache! becomes Schwein!, 'duck' becomes Mäuschen.
-- **Look a compound up as a whole term.** Parsing Rosenkranz as rose plus garland produced
-  'rose garland' for a rosary.
-- **Keep a calque's strangeness.** Where the source made a name read as foreign, translate it
-  literally: Guerra de Brigantes becomes Brigantenkrieg, not Seeräuberkrieg.
-
-## Translating out of German
-
-- **Do not render bzw as 'respectively'.** It usually means 'or', in contracts 'and, if
-  applicable'; and do not reduce grundsätzlich to 'in principle' where it emphasises.
-- **Decide each particle's weight before dropping it.** Render the weight-bearing auch as
-  'too'; give the nuance case a null equivalent rather than losing all of them.
-- **Search the English for German words left standing.** Rare, archaic and compound words
-  survive: 'From this dream, the Heimgesuchte woke up'.
+For a text out of German, a first pass with review search for `grundsätzlich`, `bzw`, `soll`
+and `dürfte` in the source finds the places section 2 is about.

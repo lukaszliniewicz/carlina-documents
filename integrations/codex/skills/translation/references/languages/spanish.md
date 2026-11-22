@@ -18,8 +18,9 @@ Into Spanish and out of Spanish. The typographic conventions come from subtitlin
 
 ## Numbers, dates and units
 
-- **Choose number, currency and time formats by region, not language.** Spain writes '2,50',
-  '18:00' and '3000 €'; Latin America writes '2.50', '6:00 p. m.' and '$3000'.
+- **Choose number, currency and time formats by country, not language.** Spain writes '2,50',
+  '18:00' and '3000 €'; Mexico and most of Central America write '2.50', '6:00 p. m.' and
+  '$3000'; much of South America uses the decimal comma as Spain does. Check the country.
 
 ## Capitalisation, spelling and word formation
 
@@ -46,8 +47,9 @@ Into Spanish and out of Spanish. The typographic conventions come from subtitlin
   leaves the relation between the nouns ambiguous: 'las peticiones de becas de comida de parte
   de familias en la lista de espera' needs each relation spelled out.
 - **Resolve gender from the co-text, not from a stereotype.** Read back through the preceding
-  sentences before writing any agreeing form: 'Hasanova era la brigadiera capo'. If the marker
-  falls elsewhere, move the information, do not invent it.
+  sentences before writing any agreeing form: a brigade leader named Hasanova, shown to be a
+  woman two sentences earlier, is 'la jefa de brigada'. If the marker falls elsewhere, move
+  the information, do not invent it.
 
 ## Words and phrases
 

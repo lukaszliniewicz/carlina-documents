@@ -7,7 +7,8 @@ Into Russian from English, and out of Russian into English (bullets marked 'Into
 - **Match the dash to its function.** The sentence dash is spaced, a range takes an unspaced
   en dash, a compound a hyphen: «См. стр. 10–20.», «интернет-магазин».
 - **Use chevrons for quotations,** in print, software and web text alike. A quotation inside
-  one takes straight double quotes; single quotes are never used: «кнопка "Готово"».
+  one takes „…“ in print: «Он сказал: „Нет“». Straight double quotes inside chevrons are a
+  software-interface habit (a vendor rule); single quotes are never used.
 - **Replace the colon after attention words.** Write «Внимание!» for 'Caution:' and a full stop
   after Примечание; capitalise after a colon only before a list or direct speech.
 - **Do not comma both sides of например.** An unattached оборот takes no comma after it, and по

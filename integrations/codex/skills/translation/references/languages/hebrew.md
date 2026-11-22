@@ -97,12 +97,12 @@ Into Hebrew, mostly from English: conventions taken from software localisation a
   'surrounding villages'; 'son of wickedness' is a wicked person.
 - **Translate out of Hebrew: render 'called X' as 'is X'.** Do so where the context predicates
   identity or status rather than reporting a naming event: 'He is called the God of the whole
-  earth' becomes 'he is the God of the whole earth'; 'be called Son of the Most High' becomes
-  'is the Son'.
-- **Translate out of Hebrew: do not collapse alma into virgin** in a fresh translation from
-  the Hebrew. Render it 'young woman' and attribute the virgin reading to the interpretive
-  tradition it comes from. (Scripture quoted from an existing version keeps that version's
-  wording.)
+  earth' becomes 'he is the God of the whole earth'.
+- **Translate out of Hebrew: alma is a decision with a history.** The word means a young
+  woman; 'virgin' in Isaiah 7:14 comes through the Greek and the tradition that reads the
+  verse with Matthew. Which to print depends on whose translation it is: follow the brief or
+  the commissioning tradition and say which you followed. (Scripture quoted from an existing
+  version keeps that version's wording.)
 - **From Biblical Hebrew, treat same-spelling cognates as false friends.** Verify the period
   meaning: tohu vavohu is not 'disarray', khasar-lev is 'stupid' not 'cruel', mekatrot
   le'elohim is not 'complain to god'.

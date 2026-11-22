@@ -14,7 +14,8 @@ Into French, usually from English, and out of French. The typographic convention
 
 - **Write numbers the French way.** Use a comma decimal separator, a space before the unit
   or percent sign, and a space inside four-digit numbers except years; write time as '14 h'
-  but '14h10', and spell out currency (3 000 pesos) unless space forces the symbol. French:
+  and '14 h 10' (the compact '14h10' is a web and interface habit), and spell out currency
+  (3 000 pesos) unless space forces the symbol. French:
   'Il y avait 1 900 soldats en 1940.'
 
 ## Capitalisation, spelling and word formation
@@ -28,8 +29,9 @@ Into French, usually from English, and out of French. The typographic convention
   but 'le sida', 'les ovnis'.
 - **Give a woman the feminine job title.** Use the masculine only where the period setting
   needs it. -eur becomes -euse or -eure, -teur becomes -teuse or -trice, écrivain becomes
-  écrivaine, chef becomes cheffe; the -esse form is outdated. French: 'la réalisatrice', 'la
-  cheffe', 'une auteure/autrice'.
+  écrivaine, chef becomes cheffe. Where two forms compete (auteure, autrice), usage differs
+  between France and Québec: follow the readers' variety. French: 'la réalisatrice', 'la
+  cheffe'.
 
 ## Grammar carried over from the source
 
@@ -84,9 +86,11 @@ Into French, usually from English, and out of French. The typographic convention
 - **Keep the polarity of a provision.** A negative provision stays negative; change only the
   mode of negation, negating the verb in French where English negates the subject. Official
   Languages Act s. 20(4): 'No person shall...' / 'il ne peut...'.
-- **Collapse common-law doubling.** Coupled synonyms become one word or one fixed target
-  expression, and archaic referentials are dropped, made explicit or replaced by the
-  target's possessive. en>fr: 'full and equal access' → 'l'universalité d'accès'.
+- **Test a common-law doublet before keeping or collapsing it.** French drafting has no habit
+  of coupled synonyms. Where the members cannot be distinguished in law, one word or one fixed
+  expression is the French norm; where they can, both stay (`domains/legal.md`). Archaic
+  referentials are dropped, made explicit or replaced by the target's possessive. en>fr:
+  'full and equal access' → 'l'universalité d'accès'.
 - **Mark condition-list relations in the introductory line.** French drafting uses dans le
   cas suivant, selon le cas or dans l'un ou l'autre des cas suivants where English puts a
   connector before the last item. en>fr, Official Languages Act s. 58(4).

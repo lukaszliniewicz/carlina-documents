@@ -33,8 +33,9 @@ institutions, specialist vocabulary, a glossary, cited works or quoted speech.
 - **Contested names are a stance.** Where a place, event or people has competing names, the
   choice takes a side. Reproduce the source's own term or follow the brief, and record the
   alternative. Quietly choosing the more neutral name is also an intervention.
-- **A name whose meaning matters.** If it recurs, keep the name and gloss it once, in the text
-  or a note. If it occurs once, translate the meaning and drop the name.
+- **A name whose meaning matters.** Keep the name and gloss it once, in the text or a note.
+  Only where it occurs once and nothing else depends on it (no map, index, later reference or
+  reader who will check the original) may the meaning stand in its place.
 - **A nickname or allusive name that only works for source readers.** The literal equivalent
   says nothing. Either expand it with the minimum that makes it meaningful or replace it with
   the neutral official designation: expansion for readers who will study the text, the

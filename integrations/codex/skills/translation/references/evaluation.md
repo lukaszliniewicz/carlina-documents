@@ -57,8 +57,10 @@ evaluator.
    then give verdicts, each with the criterion it rests on.
 
 If you can check only part of a text, sample by risk and say what was not examined. Always
-include the title, the opening and the final sections: deadline pressure concentrates errors
-at the end. If only one pass is possible, compare with the source. Choose passages that
+include the title, the opening and the final sections: attention degrades towards the end of
+a long job, in people and in models. If only one pass is possible, compare with the source:
+in an assessment the translator is unknown, which is the high-risk case of `revision.md`,
+section 2. Choose passages that
 demand reformulation (no direct equivalent, sentences that must be split or merged, implied
 meaning, names, incomplete sentences); word-for-word handling there is the clearest signal of
 weak work.

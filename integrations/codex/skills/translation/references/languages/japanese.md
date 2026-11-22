@@ -1,138 +1,198 @@
-# Japanese notes
+# Japanese
 
-Into Japanese from English and out of Japanese into English (bullets marked 'Into English'). The points on reading Japanese come from studies of machine translation of Japanese public-information texts and from translation textbooks; the typographic ones from subtitling style guides, which a client's guide overrides. This is not a complete style guide for Japanese.
+For Japanese on either side of the pair. Sections 1 and 4 apply to every job; read 2 when
+Japanese is the source and 3 when it is the target. English is the other language in the
+examples, but only the points marked "from English" depend on it.
 
-## Punctuation and typography
+Unmarked points come from the literature listed in `sources.md`. `[house]` marks a vendor
+house rule (Microsoft, Netflix): a default where the client has no guide, not a norm of
+Japanese. `[seen]` marks an error observed in unaided model output in November 2026. Repairs
+for errors that current models no longer make (inverted bound negatives, noun stacks,
+"As for X") are left out on purpose.
 
-- **Into English: treat comma-separated Japanese nouns as ambiguous.** Settle it from the
-  predicate: the comma may enumerate or mark an apposition. Example: 建物の設計、施工に問題がある
-  is an enumeration, "a problem with the design and the construction of the building".
-- **Into English: complete every item in a coordinated list.** Where items share a head noun
-  written once, 新宿・渋谷・豊島区にお住まいの方 is "residents of Shinjuku City, Shibuya City
-  and Toshima City", not a list with the head noun on the last item only.
+## 1. Settle and record before drafting
 
-## Numbers, dates and units
+Each of these is a document-wide choice that gets made without noticing and made differently
+three chapters later. Write each choice into the style sheet; on delivery state only those
+the client might have wanted otherwise.
 
-- **Choose the calendar system by topic proximity.** Japanese history takes the Japanese era
-  (Meiji 2, not 1869); a text about a foreign culture may keep the Western date, as a leaflet
-  on a British car museum keeps 1986.
-- **Into English: make the "per" relation explicit in rates.** Japanese sets quantity and price
-  side by side and a bare rendering reads as a total. Example: 子ども1人1000円 is "1000 yen
-  per child".
+Out of Japanese:
 
-## Grammar carried over from the source
+- **Name order and romanisation.** Family name first or Western order; modified Hepburn with
+  macrons and the apostrophe (Shin'ichirō) or a plainer system; which place names keep their
+  English form (Tokyo). One system for names, terms and titles alike.
+- **Readings.** Kanji do not fix the reading of a personal name (東海林 is Shōji or
+  Tōkairin). A reading you cannot confirm is given once with the kanji and reported as
+  unverified, and the same reading is used everywhere. `[seen]` Models chose one silently.
+- **Titles of works and names of bodies.** Romanised original with a gloss in brackets,
+  unless a published translation or the body's own English name exists (帰一協会 is the
+  Association Concordia). `[seen]` Models wrote *The Essence of Religion* as if it were a
+  published title and coined "Association of Unity". If you cannot check, romanise, gloss and
+  flag; never coin a name that looks official.
+- **Dates and ages.** Era year, Western year, or both. Dates before 1873 are lunisolar: the
+  month and day do not carry over when the year is converted, so either keep "the fourteenth
+  day of the tenth month" or convert the whole date. Say whether an age is by traditional
+  count (数え年).
+- **Titles and honorifics.** 先生, 氏, 翁, 師, さん: translate by the person's role, keep in
+  romanisation, or drop, one policy per text. `[seen]` "Sensei" was left standing in one item
+  and translated in the next.
+- **神.** Japanese marks neither number nor capital, so "God", "a god", "the gods" and "kami"
+  are four theological claims. Fix the rendering by tradition and context, record it, and
+  flag the places where the text leaves it open.
+- **Supplied subjects.** A subject that follows from the grammar or the context is simply
+  supplied. Only a real guess, where two readings fit, is marked: in brackets in a scholarly
+  edition, in a note elsewhere. `[seen]` Given a looser rule, a model bracketed every pronoun
+  in a paragraph.
 
-- **Do not translate passive to passive.** Identify its function (suppressing the agent,
-  distancing the writer, marking adversity) and use the target's own device: active with a
-  generic subject, reflexive or impersonal. Japanese passive mainly marks adversity.
-- **Into English: check the named agent is still the subject.** Smooth output built on an
-  invented speaker or an unstated subject is plausible, wrong and hard to notice. Example:
-  地域住民が分かりやすく議題を説明しました rendered as "I explained the agenda in an
-  easy-to-understand local residents."
-- **Into English: give a copula nominalisation a real verb.** Do not render it as an equation
-  between nouns. Example: 入場券は4月22日（金）午前10時販売開始です becomes "Tickets go on sale
-  at 10 a.m. on 22 April".
-- **Into English: verify polarity in bound negative constructions.** Where the negation comes
-  from しか…ない, ほかならない or なければならない, copying the surface negation inverts the
-  meaning. Example: 指定ごみ袋しか使えません means "you can use only the specified garbage bags".
-- **Into English: restate a double-negative rule positively.** Say what must be done or what is
-  allowed (ないと…できない, ないわけではない, せざるを得ない). Example: 登録しないと使用できません
-  becomes "To use it, you need to register".
-- **Into English: resolve れる/られる before translating.** Decide whether it is passive,
-  potential or honorific and mark that reading overtly. Never carry an honorific form into
-  English.
-- **Into English: treat a continuing clause-final が as "and".** Use an adversative only where
-  the clauses genuinely contrast. Example: 市役所は平日に開いていますが、第二土曜日も
-  開いています。 becomes "The city hall is open on weekdays and on the second Saturday".
-- **Into English: decide one reading when attachment is ambiguous.** Where a relative clause or
-  の-linked expression can attach to more than one head, or が, の, で, と, に can carry more than
-  one relation, make it explicit.
+Into Japanese:
 
-## Words and phrases
+- **Sentence-ending style.** である for expository and academic prose, だ for narration,
+  です・ます for letters, essays, members' and children's texts. One style per document,
+  quoted speech apart.
+- **Reference to people.** Name, role noun or nothing; decide which role noun stands for each
+  recurring person (博士, 同氏, 牧師) and how the reader is named (皆さま, 会員の方).
+- **Foreign names and terms.** The established katakana form, verified, with ・ between parts
+  of a name; whether the Latin form follows at first mention; loanword or Sino-Japanese
+  equivalent by what the item is in Japanese usage, not by its English shape.
+- **Numerals and layout.** Arabic numerals in horizontal text where a number is a quantity,
+  kanji in fixed words (一度, 一部) and normally in vertical text. Era year, Western year or
+  both, by how close the subject is to Japan.
+- **Glosses.** A reader's gloss is given once, as ruby or in brackets: decide which, and test
+  what the gloss teaches.
 
-- **Into English: do not translate a fixed category label compositionally.** Where the parts
-  are not separately meaningful, look up the published equivalent. Example: 燃やすごみ
-  becomes "Combustibles", not "Burned trash".
-- **Into English: give a light verb one concrete meaning.** Where かかる, ある, する with a noun
-  or 〜てくる/〜ていく carries the main content, do not reproduce the vagueness. Example:
-  リサイクルのための費用がかかってきます becomes "You will have to pay the cost for recycling".
+## 2. Japanese as the source
 
-## Address, politeness and tone
+- **The subject is carried, not stated.** A topic holds across sentences until another
+  replaces it. Restore subjects from the last-mentioned participant, the participant in focus,
+  then logic, and return to the first person when the comment is the narrator's. When a block
+  opens on a subjectless sentence, its subject is in the previous block: read back to the last
+  は or が before translating the first line.
+- **A name or title can be "you" or "I".** 田中さんはどう思われますか said to Tanaka is "What
+  do you think, Mr Tanaka?". A speaker who names themselves by role (お母さんは…) is saying
+  "I".
+- **Vague numbers have ranges.** 十数年 is eleven to nineteen years ("more than ten years"),
+  数十年 several decades, 数年 a few years, 百余り a little over a hundred. `[seen]` 十数年
+  became "barely a decade or two", which is wrong on both counts.
+- **Equivocation is content.** 前向きに検討します, 善処します, 考えておきます and 難しいですね
+  commit to nothing, and the last usually declines. Keep the English as open as the Japanese;
+  in a scholarly text say so once in a note. A sentence that trails off (…が。 …けれど。) stays
+  unfinished.
+- **Markers of hearsay and explanation carry meaning.** という, とのこと, そうだ and らしい say
+  the writer has it from others. のだ and わけだ say the sentence explains the one before:
+  render the link (a colon, "because", "you see"), not "it is that".
+- **Discourse particles are not adverbs to translate.** やはり, とにかく, まあ, なんか, ね and よ
+  manage the exchange. Render the effect once or not at all.
+- **An essay may move by association.** A string of anecdotes with a turn before the
+  conclusion is a form, not incoherence. Adding connectives claims a logic the author did not
+  state; whether to bridge is the brief's decision.
+- **Know which Japanese you are reading.** A modern edition of a premodern text carries its
+  editor's punctuation, glosses and supplied subjects. A modern source may itself be written
+  in translation style, with explicit subjects and pronouns: that is the author's voice.
 
-- **Do not default to women's-language markers in female dialogue.** Calibrate politeness,
-  assertiveness and final particles to the character: drop polite verb forms and strongly
-  feminine particles, omit watashi unless needed, prefer plain forms. De-feminisation, not
-  emphasised femininity, is the corrective move in Japanese.
-- **Into English: make the reader the actor in a procedure.** Example: 外国人登録証明書を
-  紛失したとき becomes "When you lose a Certificate of Alien Registration", not the passive
-  "When a Certificate of Alien Registration is lost".
-- **Into English: render third-person self-reference as second or first person.** Where a
-  speaker names the addressee or themselves by name or title, use the person the exchange makes
-  clear. Example: 「古倉さんは毎日勤務なのに手を抜かないからねー！」 becomes "You work every day,
-  but you never slack off!"
-- **Into English: read a notice's volitional form as a directive.** 〜しよう (ごみは持ち帰ろう)
-  addresses the reader: use an imperative or "Please …", not a first-person-plural suggestion.
-  Example: ごみは持ち帰ろう becomes "Please take your garbage home".
+## 3. Japanese as the target
 
-## Sentences and text organisation
+- **彼 and 彼女 are the first mark of a translation.** Use the name, a role noun or nothing;
+  never あなた for the reader and never 彼 for a generic person. `[seen]` Drafts used 彼女
+  four times in six sentences and 彼は彼女の隣に in fiction; only the strongest models
+  avoided it. After removing pronouns, check that third-person narration has
+  not turned into a first-person voice (自分).
+- **Not a subject in every sentence, and not one ending.** A subject once set is dropped.
+  English pasts do not each become た: a run of 彼は…た。 sentences reads as translation.
+  Vary with る, ている, だった and のだ as Japanese narration does, and split long sentences
+  that were joined in English.
+- **English grammar that shows through (from English).** Inanimate subjects of transitive
+  verbs, have/make/let causatives, clefts, "it" as それ, plural たち and ら on every plural,
+  その and ある for the articles, stacked ている and た modifiers before a noun.
+- **Every added adverb adds a claim.** やはり, さすが, せっかく and まさか assert an
+  expectation. Do not add them for naturalness. Where they are right, give them their partner:
+  まさか with a negative or a question, どうやら with らしい or ようだ, 決して and なにも with a
+  negative.
+- **は in a negative sentence contrasts.** 会員は反対しなかった suggests that others did. Use が,
+  or わけではない and のではない, when no contrast is meant.
+- **Role language is a statement.** わし…じゃ for an old man reads as caricature; わ, かしら
+  and のよ for every woman is a convention of older translations (`[seen]` "Maybe he will come
+  tomorrow" became 来ると思うわ). Use them only where the source marks the speech. Do not mix contractions (ちゃう, って) with stiff Sino-Japanese
+  verbs in one voice.
+- **Formulae belong to a religion.** ご冥福をお祈りします, 成仏 and 供養 are Buddhist. A
+  Christian or secular source needs its own wording (安らかな眠り, 神のもとで).
+- **Models invent plausible Japanese.** Kanji compounds that do not exist, katakana forms no
+  one uses, a ministry with the wrong name. Verify every institution, title and coined
+  compound.
+- **Translation style can be the norm.** Translated philosophy and some fiction have a
+  register Japanese readers expect. In an overt translation of such a text a degree of it is
+  correct; the brief decides how much.
 
-- **Into English: close the sentence before an inserted enumeration.** Where a case particle
-  after a mid-sentence list governs a final predicate, state the predicate first and list
-  afterwards.
+## 4. Checkable surface
 
-## Software and technical texts
+Search the finished target for these; the patterns in section 6 automate most of them.
 
-- **Into English: expand three or more stacked Japanese nouns.** Leave two-noun compounds
-  alone; three or more are a compression whose relations (subject, object, purpose, origin)
-  must be explicit. Example: 記念品代相当分 is "the amount equivalent to the cost of the
-  commemorative gift".
+| Convention | Typical error |
+|---|---|
+| Full-width 、 。 ？ ！ in running text, no space after them. | half-width marks; a space between Japanese characters |
+| 「」 for speech and for titles of articles and chapters, 『』 for books and for a quotation inside 「」. No 。 before or after a closing 」 in dialogue. | `[seen]` 」。 after every line of speech; Western quotation marks |
+| A dash is doubled (――) and rare. | `[seen]` every English dash carried over |
+| ？ and ！ are marked in prose; a comma is not owed at every English comma. | question marks on every question in formal prose |
+| ・ between the parts of a foreign name: ジェーン・カーター. | a space |
+| One sentence-ending style per document. | です・ます and だ・である mixed outside quotations |
 
-## Legal and official texts
+## 5. Software, interface text and subtitles
 
-- **Into English: form each procedural slot by its function.** Titles as noun phrases,
-  conditions as conditional clauses with an explicit "you", steps as bare imperatives. Example:
-  以下の書類を持参します becomes "Bring the following documents".
-- **Into English: give ものとする and こととする no lexical content.** Render the obligation or
-  decision directly; the phrases are common in municipal documents and add length and
-  vagueness.
+All `[house]` unless the client's guide says otherwise.
 
-## Subtitles and dubbing
+- Interface text: a half-width space between full-width and half-width characters; UI labels
+  in [ ]; the long-vowel mark kept at the end of loanwords (コンピューター) with listed
+  exceptions (メモリ); plain questions (～しますか), not ～してもよろしいですか.
+- Subtitles: at most 13 full-width units per horizontal line and 11 per vertical line, a
+  half-width character counting as half. 、 and 。 are replaced by a half-width and a
+  full-width space. ？ and ！ are full-width, followed by a full-width space. A double dash
+  shows a sentence continuing into the next subtitle. Speaker and sound labels go in
+  full-width parentheses: （電話:大介）.
+- Subtitles for children: only kanji taught by the viewer's school year.
 
-- **Put speaker IDs and sound effects in full-width parentheses.** For a voice arriving through
-  a device, give the medium and speaker separated by a half-width colon （電話:大介）, and keep
-  source and sound in one label （マイクの泣き声）, not two.
-- **Count subtitle length in full-width units.** The limit is 13 per line horizontally and 11
-  vertically, each half-width character, space or punctuation mark counting as half. Example:
-  eight full-width characters plus four half-width ones make ten units.
-- **Replace 、 and 。 with spaces in subtitles.** A half-width space replaces the comma and a
-  full-width space the stop, keeping them only inside the translation of an official title. Set
-  ？ and ！ full-width, followed by a full-width space before the next sentence on the same line.
-  Example: 「まさか？　そんな！」
-- **Use the two-em dash for a continuing sentence.** The dash shows a sentence continuing into
-  the next subtitle, at most twice per sentence, so that no sentence runs past three events.
-- **Format numerals by digit count and layout.** Single digits full-width, two digits
-  half-width and horizontal as tate-chū-yoko, three or more full-width in vertical layout,
-  large numbers grouped by 万. Example: 12,345 becomes １万 2345 horizontally.
-- **Limit kanji to what the target age can read.** First-grade kanji for ages 0-6, sixth-grade
-  for ages 7-12, nothing outside the official school list; replace a rare kanji with its kana
-  spelling or a simpler synonym.
+## 6. In Carlina
 
-## Literary and religious texts
+Templates for `standing_decisions` lines in the pinned dossier (`carlina.md`, section 2).
+They are not defaults: choose inside each bracket and write the line out. A line with a
+bracket left in it is not a decision.
 
-- **Do not copy every "he" or "she" as kare/kanojo.** Omit them or substitute a name or status
-  noun such as seinen, reserving kare/kanojo for specific reference, and apply one strategy
-  throughout. Keeping nearly all of them reads as foreign.
-- **Check that pronoun reduction has not made narration a monologue.** Omission plus inserted
-  first-person forms such as jibun can turn third-person narration into a first-person voice.
+```text
+Names: [family name first | Western order], modified Hepburn [with | without] macrons.
+Unconfirmed name readings: reading given once with the kanji, unverified flag raised.
+Titles of works: romanised original, gloss in square brackets; no invented English title.
+Dates: [era year with the Western year in brackets | Western year only]; lunisolar dates are not converted by year alone.
+先生: [by role: teacher, professor, doctor | "Sensei"]. 氏: [dropped | "Mr"].
+神: [God | the kami | the gods] in [which context]; other occurrences flagged.
+A supplied subject is bracketed only where two readings fit.
+```
 
-## Translating out of Japanese
+```text
+Style: [です・ます | だ・である] throughout; quoted speech as the source has it.
+No 彼, 彼女 or あなた: name, role noun [which] or nothing. Readers are [皆さま | 会員の方].
+Foreign names in katakana with ・; Latin form [in brackets at first mention | not given].
+Numerals [Arabic | kanji]; years [Western | era with the Western year in brackets].
+```
 
-- **Treat long Japanese sentences as the place where drafts go wrong.** Beyond about 50
-  characters, with several verbs or with a list in the middle, split at clause boundaries
-  before translating and check each part against the source.
-- **Supply a subject in every English clause.** Choose by last-mentioned participant, then
-  participant in focus, then logic or context; where the source is indeterminate, mark the
-  guess in brackets, as with "[Your Majesty]", "he" and "the government".
-- **Do not report an omitted subject for a missing particle.** A noun phrase can be the subject
-  with no が or は. Example: 実行委員会一同努力しています means "The executive committee is working
-  hard as one".
+`qa_patterns` for a Japanese target, passed in `settings` when the project is created.
+Carlina's own typography checks do not cover Japanese. The last two are alternatives: keep
+the one that matches the style you chose.
+
+```json
+[
+  {"pattern": "彼女|彼(?![岸方我氏])", "message": "彼/彼女: use the name, a role noun or nothing; runs of these mark a translation."},
+  {"pattern": "あなた", "message": "あなた: use a name, a role noun or nothing unless the source marks intimacy or distance."},
+  {"pattern": "(?<=[\\p{Han}\\p{Hiragana}\\p{Katakana}ー])[,.!?]", "message": "Half-width punctuation after Japanese text: set 、 。 ？ ！."},
+  {"pattern": "[“”\"]", "message": "Western quotation marks: Japanese sets 「」 and 『』."},
+  {"pattern": "(?<![—―])[—―](?![—―])", "message": "Single dash: Japanese doubles the dash (――) and uses it rarely."},
+  {"pattern": "(?<=[\\p{Han}\\p{Hiragana}\\p{Katakana}]) (?=[\\p{Han}\\p{Hiragana}\\p{Katakana}])", "message": "Space inside Japanese text."},
+  {"pattern": "(?:だ|である|だった|であった)。", "message": "Plain ending in a text set to です・ます."},
+  {"pattern": "(?:です|ます|でした|ました|ません)。", "message": "Polite ending in a text set to plain style."}
+]
+```
+
+For an English target from Japanese, one pattern finds script left behind:
+
+```json
+[
+  {"pattern": "[\\p{Han}\\p{Hiragana}\\p{Katakana}]+", "message": "Japanese script in the English target: expected only where an original is quoted in brackets."}
+]
+```
