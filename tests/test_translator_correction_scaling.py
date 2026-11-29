@@ -5,9 +5,9 @@ glossary concept, one flag and one and a half reader notes per block) is
 corrected once. The statement count of the correction is pinned here; the
 wall-clock benchmark runs only when ``CARLINA_CORRECTION_BENCHMARK`` names the
 block counts to time, for example ``CARLINA_CORRECTION_BENCHMARK=100,300``.
-Both run on a WAL database, as the application does, so the correction reads
-the predecessor's records before it takes the writer, and the reported
-writer time covers only what remains under the lock.
+Every connection requests WAL, so the correction reads the predecessor's
+records before it takes the writer, and the reported writer time covers only
+what remains under the lock.
 """
 
 from __future__ import annotations
@@ -37,14 +37,6 @@ _scholarly = import_module(f"{_TRANSLATOR}.scholarly_review")
 _working_glossary = import_module(f"{_TRANSLATOR}.working_glossary")
 
 pytestmark = pytest.mark.usefixtures("fixture_app")
-
-
-@pytest.fixture(autouse=True)
-def _wal_journal(fixture_app: Flask) -> None:  # noqa: F811
-    """Correct on a WAL database, as the application does."""
-
-    with db.engine.connect() as connection:
-        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 
 
 @dataclass

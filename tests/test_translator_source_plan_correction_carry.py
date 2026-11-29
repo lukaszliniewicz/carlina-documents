@@ -3,6 +3,10 @@
 Every project here is synthetic and lives in the temporary root of the shared
 workspace fixture. A correction builds a successor plan over the same attested
 snapshot; these tests pin what the active project still shows afterwards.
+
+Every connection requests WAL, so a correction here reads the predecessor's
+records before it takes the writer. The lock-first path is covered by the
+tests that run outside WAL or have the upgrade refused.
 """
 
 from __future__ import annotations
@@ -48,19 +52,6 @@ ReviewActor = _scholarly.ReviewActor
 SourcePlanCorrectionError = _corrections.SourcePlanCorrectionError
 
 pytestmark = pytest.mark.usefixtures("fixture_app")
-
-
-@pytest.fixture(autouse=True)
-def _wal_journal(fixture_app: Flask) -> None:  # noqa: F811
-    """Correct on a WAL database, as the application does.
-
-    A correction reads the predecessor's records before taking the writer
-    only in WAL mode, so every test here takes that path; the other
-    Translator modules keep the default journal and the lock-first path.
-    """
-
-    with db.engine.connect() as connection:
-        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 
 
 _HTML = (
@@ -1085,6 +1076,51 @@ def test_previous_translations_verify_a_receipt_and_an_earlier_plan_once(
     ):
         read()
     assert calls == ["_verify_correction"]
+
+
+def test_a_receipt_changed_under_a_held_copy_is_verified_as_stored():
+    project, plan, _record = _translated(
+        "PreviousHeld",
+        _SPLIT_HTML,
+        {0: "Widżet się obraca", 1: "i potem czeka.", 2: "Gamma idzie dalej."},
+    )
+    _apply(
+        current_app,
+        project,
+        block_id=plan.blocks[0].id,
+        action="merge_next",
+        key="held",
+    )
+    successor_record, successor_plan = _active(project)
+    project_id, successor_id = str(project.id), str(successor_record.id)
+    merged_id, planner = successor_plan.blocks[0].id, successor_plan.planner_version
+
+    def read() -> dict[str, Any]:
+        return _corrections.previous_translations(
+            project_id, successor_id, [merged_id], planner_version=planner
+        )
+
+    # This session holds the receipt when another connection rewrites a
+    # column its receipt binds.
+    held = _creating_receipt(successor_record)
+    assert held.idempotency_key == "held"
+    remembered = _cache_keys_naming(successor_id)
+    with db.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE translation_source_plan_correction "
+            "SET idempotency_key = 'tampered' WHERE id = ?",
+            (held.id,),
+        )
+    with pytest.raises(
+        _block_contract.BlockContractError, match="source-plan-correction-corrupt"
+    ):
+        read()
+    assert _cache_keys_naming(successor_id) == remembered
+    db.session.remove()
+    with pytest.raises(
+        _block_contract.BlockContractError, match="source-plan-correction-corrupt"
+    ):
+        read()
 
 
 def test_merge_with_an_untranslated_part_keeps_the_other_for_reference():
