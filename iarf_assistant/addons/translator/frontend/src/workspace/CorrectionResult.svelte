@@ -8,7 +8,7 @@
   const MERGE_OUTCOMES = {
     joined: "Their translations were joined. Read across the join before approving it.",
     mid_sentence: "The first block ended mid-sentence, so the merged block will be translated again. The earlier translations are shown on it for reference.",
-    part_untranslated: "One or both parts had no translation, so the merged block will be translated again.",
+    part_untranslated: "One or both parts had no translation, so the merged block will be translated again. Any earlier translation is shown on it for reference.",
     validation_failed: "Their translations could not be joined safely, so the merged block will be translated again. The earlier translations are shown on it for reference."
   };
   const FLAG_STATES = { open: "open", resolved: "resolved", dismissed: "dismissed" };
@@ -43,14 +43,20 @@
     return `Carried over: ${parts.length ? `${parts.join(", ")} and ${last}` : last}.`;
   }
 
+  function knownOrder(order) {
+    return Number.isInteger(order) && order > 0;
+  }
+
+  // A record that can no longer be read keeps only its identity, so every
+  // display field is optional.
   function leftBehindLabel(item) {
-    const where = `block ${item.block_order}`;
+    const where = knownOrder(item.block_order) ? ` on block ${item.block_order}` : "";
     if (item.kind === "flag") {
-      const kind = REVIEW_FLAG_KIND_LABELS[item.flag_kind] || "Flag";
+      const kind = REVIEW_FLAG_KIND_LABELS[item.flag_kind];
       const state = FLAG_STATES[item.state] ? `, ${FLAG_STATES[item.state]}` : "";
-      return `${kind} flag on ${where}${state}`;
+      return `${kind ? `${kind} flag` : "Flag"}${where}${state}`;
     }
-    return `Reader note on ${where}`;
+    return `Reader note${where}`;
   }
 
   $: action = result?.action || "";
@@ -84,7 +90,7 @@
         <ul>
           {#each reanchored as note (note.successor_note_id)}
             <li>
-              <span>Block {note.block_order}{note.excerpt ? `: ${quoted(note.excerpt)}` : ""}</span>
+              <span>{knownOrder(note.block_order) ? `Block ${note.block_order}` : "Reader note"}{note.excerpt ? `: ${quoted(note.excerpt)}` : ""}</span>
               {#if note.block_id}
                 <button type="button" class="link" on:click={() => onNavigate({ block_id: note.block_id, order: note.block_order })}>Show</button>
               {/if}

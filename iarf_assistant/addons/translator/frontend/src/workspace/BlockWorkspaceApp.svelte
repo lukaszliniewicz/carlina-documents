@@ -837,7 +837,7 @@
     );
   }
 
-  const MERGE_DESCRIPTION = "The two blocks become one translation unit; the original source is unchanged. If both are translated and the first ends a sentence, their translations are joined for you to check. Otherwise the merged block will be translated again, with the earlier translations shown on it for reference. Notes, flags and glossary terms carry over.";
+  const MERGE_DESCRIPTION = "The two blocks become one translation unit; the original source is unchanged. If both are translated and the first ends a sentence, their translations are joined for you to check. Otherwise the merged block will be translated again, with any earlier translations shown on it for reference. Notes, flags and glossary terms carry over. Review approvals and QA decisions do not, so every block is reviewed again.";
 
   function countLabel(count, singular, plural = `${singular}s`) {
     return `${count} ${count === 1 ? singular : plural}`;
@@ -851,7 +851,7 @@
     if (block?.target) losses.push("its translation");
     if (notes) losses.push(countLabel(notes, "reader note"));
     if (flags) losses.push(countLabel(flags, "open flag"));
-    const base = "The original source stays in the retained plan, but this block will be left out of the active translation and its export. Other translations carry over.";
+    const base = "The original source stays in the retained plan, but this block will be left out of the active translation and its export. Other translations, notes, flags and glossary terms carry over. Review approvals and QA decisions do not, so every block is reviewed again.";
     if (!losses.length) return base;
     const last = losses.pop();
     const listed = losses.length ? `${losses.join(", ")} and ${last}` : last;

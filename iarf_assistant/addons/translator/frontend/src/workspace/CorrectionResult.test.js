@@ -89,6 +89,30 @@ describe("CorrectionResult", () => {
     expect(view.getByText("and 51 more.")).toBeTruthy();
   });
 
+  it("names records it can no longer read without inventing a block", () => {
+    const view = render(CorrectionResult, {
+      props: {
+        result: {
+          action: "exclude",
+          blockOrder: 3,
+          carried: {
+            counts,
+            reanchored_reader_notes: [{ predecessor_note_id: "n1", successor_note_id: "n2" }],
+            not_carried: [
+              { kind: "flag", predecessor_id: "f1", reason: "block-excluded" },
+              { kind: "reader_note", predecessor_id: "n5", reason: "block-excluded", block_order: null }
+            ],
+            not_carried_total: 2
+          }
+        }
+      }
+    });
+    expect(view.getByText("Flag")).toBeTruthy();
+    expect(view.getAllByText("Reader note")).toHaveLength(2);
+    expect(view.queryByText(/undefined|null/)).toBeNull();
+    expect(view.queryByRole("button", { name: "Show" })).toBeNull();
+  });
+
   it("can be dismissed", async () => {
     const onDismiss = vi.fn();
     const view = render(CorrectionResult, {
