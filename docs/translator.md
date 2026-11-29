@@ -704,6 +704,18 @@ description response channel; the
 [EPUB contract](epub-export.md#structure-and-accessibility) governs projection
 and human review.
 
+An inline image inside a prose block is not part of the writable block
+content: translators see only its alt text, so a target never records where
+the image belongs. Complete-document preview and every export restore each
+such image once, with its translated alt text. An image that touches
+protected inline markup in the source, such as the edge of a link or an
+emphasis, stays against that markup. Otherwise it is placed at the target
+word or clause boundary nearest its relative position in the source text
+between the same markup, and never inside a translator note's anchor. That
+placement is approximate when the translation reorders the sentence. The
+per-revision rendered fragment stored with each target revision does not
+contain these images, so existing revisions keep their exact witnesses.
+
 Strict-text output must be either the exact JSON object or one otherwise-empty
 JSON Markdown fence. The host first parses it as ordinary strict JSON. If that
 alone fails, it may escape only a bounded unescaped quote that cannot legally
