@@ -358,14 +358,43 @@ class _Boundaries:
         self.indices.append(index)
         self.offsets.append(offset)
 
-    def nearest(self, low: int, high: int, goal: float) -> tuple[int, int] | None:
-        """The boundary nearest ``goal`` in parts strictly between two parts.
+    def _entries(self, low: int, high: int) -> tuple[int, int]:
+        """The entry range for parts strictly between two parts."""
 
-        Ties take the earlier position, and then its earlier part.
+        return bisect_right(self.indices, low), bisect_left(self.indices, high)
+
+    def bracket(self, low: int, high: int, goal: float) -> tuple[int, int] | None:
+        """The nearest positions at or before and at or after ``goal``.
+
+        Either side falls back to the other when ``goal`` lies outside every
+        boundary between the two parts.
         """
 
-        first = bisect_right(self.indices, low)
-        last = bisect_left(self.indices, high)
+        first, last = self._entries(low, high)
+        if first >= last:
+            return None
+        found = bisect_left(self.positions, goal, first, last)
+        right = self.positions[min(found, last - 1)]
+        left = right if right == goal or found == first else self.positions[found - 1]
+        return left, right
+
+    def nearest(
+        self,
+        low: int,
+        high: int,
+        goal: float,
+        window: tuple[int, int] | None = None,
+    ) -> tuple[int, int] | None:
+        """The boundary nearest ``goal`` in parts strictly between two parts.
+
+        A ``window`` keeps the result between two positions, inclusive. Ties
+        take the earlier position, and then its earlier part.
+        """
+
+        first, last = self._entries(low, high)
+        if window is not None:
+            first = bisect_left(self.positions, window[0], first, last)
+            last = bisect_right(self.positions, window[1], first, last)
         if first >= last:
             return None
         found = bisect_left(self.positions, goal, first, last)
@@ -471,6 +500,19 @@ class _TargetText:
     def end_of(self, index: int) -> int:
         return self.starts[index] + len(self.values[index])
 
+    def gap_around(self, left: int, right: int) -> tuple[int, int]:
+        """Widen a span over the whitespace touching its two ends.
+
+        Every position in the result lies between the same two words, so a
+        spacing preference chosen inside it never passes a nearer word.
+        """
+
+        while left > 0 and self.text[left - 1].isspace():
+            left -= 1
+        while right < len(self.text) and self.text[right].isspace():
+            right += 1
+        return left, right
+
     def keeps_notes_after(self, index: int) -> bool:
         return self.end_of(index) not in self.forbidden
 
@@ -498,9 +540,11 @@ def _object_placement(
     literal) stays against it. When the target's visible text is the
     source's, the object keeps its exact source offset. Otherwise it goes to
     the allowed boundary nearest its relative position in the source text
-    between the same anchors: whitespace on both sides when the source had it
-    there, else on the same side as in the source, else any. No placement
-    splits a translator note's anchor, which must stay within one text node.
+    between the same anchors. The source's spacing (whitespace on both sides,
+    or on one) only chooses within the whitespace next to the nearest
+    boundaries on either side, so it never moves the object past a nearer
+    word. No placement splits a translator note's anchor, which must stay
+    within one text node.
     """
 
     index = bisect_left(source.starts, object_start)
@@ -543,8 +587,14 @@ def _object_placement(
         if space_after
         else "any"
     )
-    for name in (spacing, "any") if spacing != "any" else ("any",):
-        found = target.boundaries[name].nearest(low, high, goal)
+    bracket = target.boundaries["any"].bracket(low, high, goal)
+    if bracket is not None:
+        found = None
+        if spacing != "any":
+            found = target.boundaries[spacing].nearest(
+                low, high, goal, target.gap_around(*bracket)
+            )
+        found = found or target.boundaries["any"].nearest(low, high, goal)
         if found is not None:
             return found[0], _INSIDE_PART, found[1]
     # Every boundary between the anchors would split a translator note.
@@ -888,15 +938,18 @@ def _translated_opening_tag(
 def _inline_object_spans(nodes: Sequence[_Node]) -> tuple[tuple[int, int], ...]:
     """Source spans of inline images that a target core may have to restore.
 
-    An image inside content the planner leaves out (hidden, running
-    marginalia, ruby readings) stays out with it.
+    An image inside content the planner leaves out (a hidden container,
+    running marginalia, ruby readings) stays out with it. Only ancestors
+    count: an image's own ``hidden`` or ``aria-hidden`` travels with its
+    restored markup, and an ``aria-hidden`` image is still visible.
     """
 
     return tuple(
         sorted(
             (node.start, node.start_tag_end)
             for node in nodes
-            if node.tag in _INLINE_OBJECT_TAGS and _exclusion_reason(node) is None
+            if node.tag in _INLINE_OBJECT_TAGS
+            and _exclusion_reason(node.parent) is None
         )
     )
 
