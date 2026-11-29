@@ -2797,6 +2797,58 @@ def _anchor_fields(row: Any) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class LoadedReaderNotes:
+    """Reader notes of one plan with verified heads, read before a carry."""
+
+    project_id: str
+    source_plan_id: str
+    notes: tuple[Any, ...]
+    heads: Mapping[str, tuple[Any, Any]]
+
+
+def _reader_notes_of_plan(project: Any, source_plan_id: str) -> list[Any]:
+    note_model = _model("TranslationReaderNote")
+    return sorted(
+        _query_all(
+            note_model,
+            {"project_id": project.id, "source_plan_id": source_plan_id},
+        ),
+        key=lambda row: (_get(row, "created_at"), str(_get(row, "id"))),
+    )
+
+
+def _verify_carried_head(revision: Any) -> None:
+    _verify_revision_receipt(
+        revision,
+        purpose=_NOTE_RECEIPT_PURPOSE,
+        fields=_NOTE_REVISION_RECEIPT_FIELDS,
+        code="note-integrity",
+    )
+
+
+def load_reader_notes(project: Any, source_plan_id: str) -> LoadedReaderNotes:
+    """Read one plan's reader notes and verify each head for a carry.
+
+    The result is only as current as the transaction it was read in; a
+    caller that reads it before taking the active-plan lock must prove that
+    nothing was committed since, as an owner correction does.
+    """
+
+    notes = _reader_notes_of_plan(project, source_plan_id)
+    heads = _plan_note_heads(project.id, source_plan_id)
+    for note in notes:
+        _head, revision = heads.get(str(note.id), (None, None))
+        if revision is not None:
+            _verify_carried_head(revision)
+    return LoadedReaderNotes(
+        project_id=str(project.id),
+        source_plan_id=source_plan_id,
+        notes=tuple(notes),
+        heads=heads,
+    )
+
+
 def carry_reader_notes(
     project: Any,
     *,
@@ -2806,6 +2858,7 @@ def carry_reader_notes(
     carry: PlanCarryMap,
     targets: Mapping[str, tuple[Any, Any, Any]],
     translator_notes: Mapping[str, str],
+    loaded: LoadedReaderNotes | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Copy each reader note of the predecessor plan onto its successor.
 
@@ -2828,20 +2881,24 @@ def carry_reader_notes(
 
     Heads, revisions and the successor's mirrored notes are each read once
     for the whole plan, and the copies are written in one flush per table.
+    ``loaded`` is the predecessor's notes from ``load_reader_notes`` when
+    they were read and verified earlier in the same transaction.
     """
 
     actor = ReviewActor("owner", project.user_id)
     note_model = _model("TranslationReaderNote")
     sources = _block_map(predecessor_blocks)
     successors = _block_map(successor_blocks)
-    notes = sorted(
-        _query_all(
-            note_model,
-            {"project_id": project.id, "source_plan_id": carry.predecessor_plan_id},
-        ),
-        key=lambda row: (_get(row, "created_at"), str(_get(row, "id"))),
-    )
-    heads = _plan_note_heads(project.id, carry.predecessor_plan_id)
+    if loaded is None:
+        notes = _reader_notes_of_plan(project, carry.predecessor_plan_id)
+        heads = _plan_note_heads(project.id, carry.predecessor_plan_id)
+    elif (
+        loaded.project_id != str(project.id)
+        or loaded.source_plan_id != carry.predecessor_plan_id
+    ):
+        raise ScholarlyReviewError("note-carry-scope")
+    else:
+        notes, heads = list(loaded.notes), dict(loaded.heads)
     mirrors: dict[tuple[str, str], Any] | None = None
     new_notes: list[Any] = []
     new_revisions: list[Any] = []
@@ -2852,12 +2909,8 @@ def carry_reader_notes(
         head, revision = heads.get(str(note.id), (None, None))
         if head is None or revision is None:
             continue
-        _verify_revision_receipt(
-            revision,
-            purpose=_NOTE_RECEIPT_PURPOSE,
-            fields=_NOTE_REVISION_RECEIPT_FIELDS,
-            code="note-integrity",
-        )
+        if loaded is None:
+            _verify_carried_head(revision)
         moved = carry.blocks.get(str(note.block_id))
         if moved is None:
             dropped.append(
@@ -4365,7 +4418,9 @@ __all__ = [
     "attach_retranslation_dossier",
     "block_translation_dossier_pin",
     "carry_glossary_suggestions",
+    "LoadedReaderNotes",
     "carry_reader_notes",
+    "load_reader_notes",
     "maintain_reader_notes_after_initial_activations",
     "create_glossary_suggestion",
     "create_reader_note",

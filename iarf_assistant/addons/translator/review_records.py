@@ -810,11 +810,36 @@ def flag_summaries(
     }
 
 
+@dataclass(frozen=True)
+class LoadedFlagHistories:
+    """Verified flag histories of one plan, read before a carry writes."""
+
+    project_id: str
+    source_plan_id: str
+    histories: Mapping[str, list[_FlagEvent]]
+
+
+def load_flag_histories(project: Any, source_plan_id: str) -> LoadedFlagHistories:
+    """Read and verify every flag history of one plan for ``carry_flags``.
+
+    The result is only as current as the transaction it was read in; a
+    caller that reads it before taking the active-plan lock must prove that
+    nothing was committed since, as an owner correction does.
+    """
+
+    return LoadedFlagHistories(
+        project_id=str(project.id),
+        source_plan_id=source_plan_id,
+        histories=_flag_histories(project, source_plan_id),
+    )
+
+
 def carry_flags(
     project: Any,
     *,
     successor_blocks: Sequence[Any],
     carry: PlanCarryMap,
+    loaded: LoadedFlagHistories | None = None,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Reopen every flag of the predecessor plan on the successor plan.
 
@@ -828,14 +853,24 @@ def carry_flags(
     Both plans' histories are read once, the new events are written in one
     flush, and the successor's histories are read back and verified once.
     The caller holds the active-plan lock, so no other writer can open a
-    flag on the successor meanwhile.
+    flag on the successor meanwhile. ``loaded`` is the predecessor's
+    histories from ``load_flag_histories`` when they were read earlier in
+    the same transaction.
     """
 
     actor = ReviewActor(role="owner", user_id=project.user_id)
     order = _block_order(successor_blocks)
     carried: list[dict[str, object]] = []
     dropped: list[dict[str, object]] = []
-    histories = _flag_histories(project, carry.predecessor_plan_id)
+    if loaded is None:
+        histories = _flag_histories(project, carry.predecessor_plan_id)
+    elif (
+        loaded.project_id != str(project.id)
+        or loaded.source_plan_id != carry.predecessor_plan_id
+    ):
+        raise _error("review-flag-carry-scope")
+    else:
+        histories = dict(loaded.histories)
     existing = _flag_histories(project, carry.successor_plan_id)
     pointers = {
         str(pointer.block_id): pointer
@@ -1215,11 +1250,13 @@ __all__ = [
     "FLAG_ACTIONS",
     "FLAG_ORIGINS",
     "FLAG_STATES",
+    "LoadedFlagHistories",
     "carry_flags",
     "create_flag",
     "edit_reasons",
     "flag_summaries",
     "list_flags",
+    "load_flag_histories",
     "normalize_edit_reason",
     "open_flags_by_block",
     "persist_edit_reason",

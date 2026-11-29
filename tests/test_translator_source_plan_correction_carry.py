@@ -7,6 +7,9 @@ snapshot; these tests pin what the active project still shows afterwards.
 
 from __future__ import annotations
 
+import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
@@ -15,6 +18,8 @@ from typing import Any
 import pytest
 from flask import Flask, current_app
 from flask_login import login_user, logout_user
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from test_translator_block_workspace_api import _candidate, _plan, _project
 from test_translator_block_workspace_api import app as fixture_app  # noqa: F401
 
@@ -43,6 +48,19 @@ ReviewActor = _scholarly.ReviewActor
 SourcePlanCorrectionError = _corrections.SourcePlanCorrectionError
 
 pytestmark = pytest.mark.usefixtures("fixture_app")
+
+
+@pytest.fixture(autouse=True)
+def _wal_journal(fixture_app: Flask) -> None:  # noqa: F811
+    """Correct on a WAL database, as the application does.
+
+    A correction reads the predecessor's records before taking the writer
+    only in WAL mode, so every test here takes that path; the other
+    Translator modules keep the default journal and the lock-first path.
+    """
+
+    with db.engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 
 
 _HTML = (
@@ -1521,3 +1539,304 @@ def test_every_plan_scoped_table_is_classified():
         "re-derive",
     }
     assert all(item.reason for item in policy.values())
+
+
+def _record_prefetched(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The predecessor state each carry was handed: ``None`` means locked reads."""
+
+    handed: list[Any] = []
+    original = _corrections._carry_plan_state
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        handed.append(kwargs.get("prefetched"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_corrections, "_carry_plan_state", recording)
+    return handed
+
+
+def _flag_states(project: Any) -> dict[str, str]:
+    listing = _review_records.list_flags(
+        project,
+        actor=_owner_actor(project),
+        states=["open", "resolved", "dismissed"],
+    )
+    return {item["body"]: item["state"] for item in listing["items"]}
+
+
+def test_correction_reads_the_predecessor_before_taking_the_writer(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    scenario = _populated(current_app, "SnapshotQuiet")
+    handed = _record_prefetched(monkeypatch)
+    writes: list[str] = []
+    original = _corrections._load_predecessor_state
+
+    def watched(*args: Any, **kwargs: Any) -> Any:
+        def on_execute(*event_args: Any) -> None:
+            statement = str(event_args[2]).lstrip().upper()
+            if statement.startswith(("INSERT", "UPDATE", "DELETE")):
+                writes.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", on_execute)
+        try:
+            return original(*args, **kwargs)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", on_execute)
+
+    monkeypatch.setattr(_corrections, "_load_predecessor_state", watched)
+    result = _merge_alpha_beta(current_app, scenario)
+
+    assert writes == []
+    [state] = handed
+    assert state is not None
+    assert None not in (state.targets, state.glossary, state.reader_notes, state.flags)
+    assert result["carried"]["counts"]["flags"] == 2
+
+
+def test_a_commit_during_the_early_reads_sends_the_correction_through_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    scenario = _populated(current_app, "SnapshotCommit")
+    handed = _record_prefetched(monkeypatch)
+    app = current_app._get_current_object()  # type: ignore[attr-defined]
+    project_id, gamma_id = scenario.project.id, scenario.plan.blocks[2].id
+    open_flag_id = scenario.open_flag_id
+    failures: list[BaseException] = []
+    original = _corrections._load_predecessor_state
+
+    def reads_then_review_writes(*args: Any, **kwargs: Any) -> Any:
+        state = original(*args, **kwargs)
+        # The snapshot holds the open flag as open and no third flag.
+        assert state.flags is not None and len(state.flags.histories) == 2
+
+        def review_writes() -> None:
+            try:
+                with app.app_context():
+                    project = db.session.get(_models.TranslationProject, project_id)
+                    actor = _owner_actor(project)
+                    _review_records.create_flag(
+                        project,
+                        block_id=gamma_id,
+                        kind="revisit",
+                        body="Opened meanwhile.",
+                        actor=actor,
+                        idempotency_key="flag-meanwhile",
+                    )
+                    _review_records.transition_flag(
+                        project,
+                        flag_id=open_flag_id,
+                        action="resolve",
+                        expected_sequence=1,
+                        actor=actor,
+                        idempotency_key="flag-resolved-meanwhile",
+                        note="Settled meanwhile.",
+                    )
+                    db.session.commit()
+            except BaseException as exc:  # surfaced below
+                failures.append(exc)
+
+        writer = threading.Thread(target=review_writes)
+        writer.start()
+        writer.join()
+        return state
+
+    monkeypatch.setattr(
+        _corrections, "_load_predecessor_state", reads_then_review_writes
+    )
+    result = _merge_alpha_beta(current_app, scenario)
+
+    assert failures == []
+    # Both writes committed after the snapshot began, so the upgrade was
+    # refused and the carry read again under the lock: the new flag is not
+    # lost and the resolved flag is not copied from the stale snapshot.
+    assert handed == [None]
+    assert result["carried"]["counts"]["flags"] == 3
+    assert _flag_states(scenario.project) == {
+        "Is it a gadget?": "resolved",
+        "Check the verb.": "resolved",
+        "Opened meanwhile.": "open",
+    }
+
+
+def test_a_writer_holding_the_lock_sends_the_correction_through_the_lock(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    scenario = _populated(current_app, "SnapshotBusy")
+    handed = _record_prefetched(monkeypatch)
+    engine = db.engine
+    holding = threading.Event()
+    original = _corrections._load_predecessor_state
+
+    def hold_writer() -> None:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            holding.set()
+            time.sleep(0.5)
+            connection.rollback()
+
+    holder = threading.Thread(target=hold_writer)
+
+    def reads_then_writer_holds(*args: Any, **kwargs: Any) -> Any:
+        state = original(*args, **kwargs)
+        holder.start()
+        assert holding.wait(5)
+        return state
+
+    monkeypatch.setattr(
+        _corrections, "_load_predecessor_state", reads_then_writer_holds
+    )
+    result = _merge_alpha_beta(current_app, scenario)
+    holder.join()
+
+    # A reader cannot wait for a writer, so the upgrade was refused at once;
+    # the locked path then waited for the writer to finish, as it always has.
+    assert handed == [None]
+    assert result["carried"]["counts"]["flags"] == 2
+    assert _flag_states(scenario.project) == {
+        "Is it a gadget?": "open",
+        "Check the verb.": "resolved",
+    }
+
+
+def _set_journal(mode: str) -> None:
+    db.session.remove()
+    db.engine.dispose()
+    with db.engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql(f"PRAGMA journal_mode={mode}").scalar() == mode
+        )
+
+
+def _carried_summary(project: Any, result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "counts": result["carried"]["counts"],
+        "merged_target": result["carried"].get("merged_target"),
+        "flags": _flag_states(project),
+        "notes": {
+            body: (note["state"], note["anchor_kind"], note["anchor_text"])
+            for body, note in _notes_by_body(project).items()
+        },
+        "glossary": [
+            (entry["source_term"], entry["target_term"])
+            for entry in _block_workspace.build_block_glossary_payload(project)[
+                "entries"
+            ]
+        ],
+    }
+
+
+def test_outside_wal_the_correction_reads_under_the_lock_with_the_same_result(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    handed = _record_prefetched(monkeypatch)
+    in_wal = _populated(current_app, "JournalWal")
+    wal_summary = _carried_summary(
+        in_wal.project, _merge_alpha_beta(current_app, in_wal)
+    )
+
+    _set_journal("delete")
+    rollback = _populated(current_app, "JournalDelete")
+    rollback_summary = _carried_summary(
+        rollback.project, _merge_alpha_beta(current_app, rollback)
+    )
+
+    assert handed[0] is not None
+    assert handed[1] is None
+    assert rollback_summary == wal_summary
+    assert wal_summary["counts"]["flags"] == 2
+
+
+def _row_counts() -> dict[str, int]:
+    with db.engine.connect() as connection:
+        return {
+            table.name: connection.exec_driver_sql(
+                f'SELECT COUNT(*) FROM "{table.name}"'
+            ).scalar_one()
+            for table in db.metadata.sorted_tables
+        }
+
+
+def _cache_keys_naming(value: str) -> list[str]:
+    caches = (
+        _corrections._previous_refs_cache,
+        _corrections._previous_plans_cache,
+        import_module(f"{_TRANSLATOR}.qa_diagnostics")._QA_BLOCK_CACHE,
+    )
+    return [repr(key) for cache in caches for key in cache if value in repr(key)]
+
+
+def test_a_failure_mid_carry_on_the_snapshot_path_leaves_nothing_behind(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    scenario = _populated(current_app, "SnapshotFailure")
+    handed = _record_prefetched(monkeypatch)
+    persisted: list[str] = []
+    persist = _corrections.persist_source_plan
+
+    def recording_persist(*args: Any, **kwargs: Any) -> Any:
+        record, created = persist(*args, **kwargs)
+        persisted.append(str(record.id))
+        return record, created
+
+    def failing_reader_notes(*_args: Any, **_kwargs: Any) -> Any:
+        # Targets, translator notes and the glossary are flushed by now.
+        raise _scholarly.ScholarlyReviewError("injected-carry-failure")
+
+    monkeypatch.setattr(_corrections, "persist_source_plan", recording_persist)
+    monkeypatch.setattr(_corrections, "carry_reader_notes", failing_reader_notes)
+    before = _row_counts()
+    with pytest.raises(SourcePlanCorrectionError, match="injected-carry-failure"):
+        _merge_alpha_beta(current_app, scenario)
+
+    assert handed[0] is not None
+    assert _row_counts() == before
+    [successor_id] = persisted
+    assert db.session.get(_models.TranslationSourcePlan, successor_id) is None
+    assert _cache_keys_naming(successor_id) == []
+    pointer = _block_persistence.active_source_plan_pointer(scenario.project.id)
+    assert (pointer.source_plan_id, pointer.version) == (scenario.record.id, 1)
+
+    # The same request then succeeds and carries everything.
+    monkeypatch.undo()
+    handed = _record_prefetched(monkeypatch)
+    result = _merge_alpha_beta(current_app, scenario)
+    assert handed[0] is not None
+    assert result["carried"]["counts"]["flags"] == 2
+    assert _cache_keys_naming(successor_id) == []
+
+
+@pytest.mark.parametrize(
+    ("code", "falls_back"),
+    [(sqlite3.SQLITE_BUSY_RECOVERY, True), (sqlite3.SQLITE_IOERR, False)],
+)
+def test_only_a_busy_upgrade_falls_back(
+    monkeypatch: pytest.MonkeyPatch, code: int, falls_back: bool
+):
+    scenario = _populated(current_app, f"Upgrade{code}")
+    handed = _record_prefetched(monkeypatch)
+    lock = _corrections.require_active_source_plan
+    calls: list[bool] = []
+
+    def refusing_once(*args: Any, **kwargs: Any) -> Any:
+        calls.append(bool(kwargs.get("lock")))
+        if kwargs.get("lock") and calls.count(True) == 1:
+            refused = sqlite3.OperationalError("refused")
+            refused.sqlite_errorcode = code
+            raise OperationalError("UPDATE", {}, refused)
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(_corrections, "require_active_source_plan", refusing_once)
+    if falls_back:
+        result = _merge_alpha_beta(current_app, scenario)
+        assert handed == [None]
+        assert result["carried"]["counts"]["flags"] == 2
+    else:
+        with pytest.raises(
+            SourcePlanCorrectionError, match="source-plan-correction-failed"
+        ):
+            _merge_alpha_beta(current_app, scenario)
+        assert handed == []
+        pointer = _block_persistence.active_source_plan_pointer(scenario.project.id)
+        assert (pointer.source_plan_id, pointer.version) == (scenario.record.id, 1)
+    assert calls.count(True) == (2 if falls_back else 1)

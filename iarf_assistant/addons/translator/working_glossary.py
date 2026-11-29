@@ -767,8 +767,45 @@ def _observation_coordinates(usage: dict[str, object] | None) -> list[dict[str, 
     ]
 
 
+@dataclass(frozen=True)
+class LoadedGlossary:
+    """One plan's current glossary revisions, verified before a carry."""
+
+    source_plan_id: str
+    # The plan's concepts and revisions, held so the session keeps them.
+    rows: tuple[Any, ...]
+    current: tuple[tuple[Any, bool, GlossaryPayload], ...]
+
+
+def load_glossary(predecessor_record: Any) -> LoadedGlossary:
+    """Read and verify the visible working glossary of one plan.
+
+    The result is only as current as the transaction it was read in; a
+    caller that reads it before taking the active-plan lock must prove that
+    nothing was committed since, as an owner correction does.
+    """
+    # Hold the plan's concepts and revisions in the session while they are
+    # verified, so a revision's concept and lineage are found without a read
+    # each. The session keeps only rows something still references.
+    rows = (
+        *db.session.scalars(select(TranslationGlossaryConcept).where(
+            TranslationGlossaryConcept.source_plan_id == predecessor_record.id)).all(),
+        *db.session.scalars(select(TranslationGlossaryRevision).where(
+            TranslationGlossaryRevision.source_plan_id == predecessor_record.id)).all(),
+    )
+    return LoadedGlossary(
+        source_plan_id=predecessor_record.id,
+        rows=rows,
+        current=tuple(
+            (revision, locked, rehydrate_glossary_revision(revision, predecessor_record))
+            for revision, locked in _current_revisions(predecessor_record)
+        ),
+    )
+
+
 def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_plan: Any,
-                   carry: PlanCarryMap) -> tuple[CarriedGlossaryConcept, ...]:
+                   carry: PlanCarryMap, loaded: LoadedGlossary | None = None,
+                   ) -> tuple[CarriedGlossaryConcept, ...]:
     """Copy the visible working glossary of one plan onto another plan.
 
     Each concept's current revision becomes revision 1 of a new concept on the
@@ -780,31 +817,41 @@ def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_
     never left unlocked: the workspace treats an unlocked ``system`` proposal
     as corrupt. Superseded, reviewed and rejected revisions are not carried;
     they stay on the predecessor plan. The caller owns the transaction and
-    records the returned provenance.
+    records the returned provenance. ``loaded`` is the predecessor's glossary
+    from ``load_glossary`` when it was read earlier in the same transaction.
     """
     if (successor_record.project_id != predecessor_record.project_id
             or successor_record.id == predecessor_record.id
             or carry.predecessor_plan_id != predecessor_record.id
-            or carry.successor_plan_id != successor_record.id):
+            or carry.successor_plan_id != successor_record.id
+            or (loaded is not None and loaded.source_plan_id != predecessor_record.id)):
         raise BlockContractError("glossary-carry-scope")
-    # Hold the plan's concepts and revisions in the session while they are
-    # verified, so a revision's concept and lineage are found without a read
-    # each. The session keeps only rows something still references.
-    loaded = (
-        db.session.scalars(select(TranslationGlossaryConcept).where(
-            TranslationGlossaryConcept.source_plan_id == predecessor_record.id)).all(),
-        db.session.scalars(select(TranslationGlossaryRevision).where(
-            TranslationGlossaryRevision.source_plan_id == predecessor_record.id)).all(),
-    )
-    current = _current_revisions(predecessor_record)
+    if loaded is None:
+        # Read the plan's concepts and revisions first, so each is found in
+        # the session while verified; the not-empty check precedes their
+        # verification, as it always has.
+        held = (
+            db.session.scalars(select(TranslationGlossaryConcept).where(
+                TranslationGlossaryConcept.source_plan_id == predecessor_record.id)).all(),
+            db.session.scalars(select(TranslationGlossaryRevision).where(
+                TranslationGlossaryRevision.source_plan_id == predecessor_record.id)).all(),
+        )
+        current = _current_revisions(predecessor_record)
+    else:
+        held = loaded.rows
+        current = [(revision, locked) for revision, locked, _payload in loaded.current]
     if current and TranslationGlossaryConcept.query.filter_by(
             source_plan_id=successor_record.id).first() is not None:
         raise BlockContractError("glossary-carry-target-not-empty")
     if not current:
         return ()
     moved_payloads: list[tuple[GlossaryPayload, dict[str, object] | None, int]] = []
-    for revision, _locked in current:
-        payload = rehydrate_glossary_revision(revision, predecessor_record)
+    for index, (revision, _locked) in enumerate(current):
+        payload = (
+            loaded.current[index][2]
+            if loaded is not None
+            else rehydrate_glossary_revision(revision, predecessor_record)
+        )
         usage, dropped = _carried_usage(payload.usage, carry)
         moved_payloads.append((GlossaryPayload(
             source_term=payload.source_term, target_term=payload.target_term,
@@ -831,7 +878,7 @@ def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_
         index=glossary_occurrence_index(successor_record, successor_plan),
         skip_codes=_STALE_OCCURRENCE_CODES,
     )
-    del loaded
+    del held
     return tuple(
         CarriedGlossaryConcept(
             predecessor_concept_id=revision.concept_id, predecessor_revision_id=revision.id,
