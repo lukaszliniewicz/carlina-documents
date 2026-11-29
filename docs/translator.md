@@ -561,10 +561,13 @@ in one transaction, so a failure leaves the active plan unchanged.
   block maps unchanged and stays untranslated, so the receipt that created the
   active plan always holds it. Merging such a block again lists its earlier
   parts in place of its own target. Translating the block ends it. Model
-  packets do not include it. A process verifies the creating receipt and each
-  earlier plan once, then reuses them while every stored column of the
-  receipt's row, or the plan's row and hash, stay the same. A correction
-  always verifies the receipt it carries forward.
+  packets do not include it. A process verifies the creating receipt once and
+  reuses the result while every stored column of the receipt's row stays the
+  same. It verifies each earlier plan once per plan hash and does not read
+  that plan's block and anchor rows again, because plan rows are immutable by
+  contract; a changed row still fails closed when the plan is rehydrated
+  directly or in a new process. Corrections use neither cache and always
+  verify the receipt they carry forward.
 - **Translator notes** travel with the carried target, and a joined target
   takes the notes of both parts. Activation recreates the
   reader notes that mirror them, and each takes the state, body, citations and,
@@ -628,19 +631,21 @@ replay.
 
 ### Cost of a correction
 
-SQLite has one writer for the whole database, so every other write waits while
-a correction holds it, and a correction holds it briefly. The successor plan is
-built and verified before the writer is taken. In WAL mode, which the
-application always uses, the predecessor's targets, glossary, reader notes and
-flags are then read and verified too, inside one deferred transaction, so they
-all come from one snapshot. Taking the active-plan pointer lock upgrades that
-transaction to the writer. SQLite grants the upgrade only if nothing was
-committed after the snapshot began, so a granted upgrade proves that the records
-read are the records under the lock. If anything was committed meanwhile, or
-another writer holds the lock, SQLite refuses at once; the correction rolls the
-snapshot back, takes the lock first and reads afterwards, as it does outside WAL
-mode. Under the lock it checks again that the plan, its version and the absence
-of an active operation still hold, and writes.
+SQLite has one writer for the whole database, so every other write waits while a
+correction holds it, and a correction holds it briefly. The successor plan is
+built and verified before the writer is taken. Every connection requests WAL
+mode, and when the correction's connection is actually in it, the predecessor's
+targets, glossary, reader notes and flags are then read and verified too, inside
+one deferred transaction, so they all come from one snapshot. Taking the
+active-plan pointer lock upgrades that transaction to the writer. SQLite grants
+the upgrade only if nothing was committed after the snapshot began, so a granted
+upgrade proves that the records read are the records under the lock. If anything
+was committed meanwhile, or another writer holds the lock, SQLite refuses at
+once; the correction rolls the snapshot back, takes the lock first and reads
+afterwards, as it does outside WAL mode. A commit anywhere in the database
+during those reads therefore repeats them under the lock. Under the lock it
+checks again that the plan, its version and the absence of an active operation
+still hold, and writes.
 
 Each carry routine reads the predecessor's rows table by table, unless the
 snapshot already did, verifies them in memory and writes each table in one
@@ -1681,7 +1686,10 @@ A fetch result is also held to 1 MiB of JSON. A page that would exceed it, for
 example merged blocks showing long earlier translations, is shortened from its
 end, and `pagination.next_cursor` resumes at the first block left out, so
 following the cursor still reads every block. Only a single block that alone
-exceeds the bound fails with `review-result-too-large`.
+exceeds the bound fails with `review-result-too-large`. An explanation packet
+has no cursor, so it takes at most 50 block IDs and fails with
+`review-result-too-large` rather than explain fewer blocks than it was asked
+for.
 
 Read, annotation, target-edit, glossary-proposal, review-decision and
 run-request authority are separate scopes. All mutations require an idempotency

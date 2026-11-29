@@ -31,6 +31,7 @@ from iarf_assistant.addons.translator.block_workspace_api import (
     persist_manual_candidate,
 )
 from iarf_assistant.addons.translator.document_review import (
+    MAX_SEARCH_LIMIT,
     DocumentReviewError,
     _literal_matches,
     _source_page_map,
@@ -839,6 +840,41 @@ def test_explanation_marks_reconstruction_until_a_visible_note_records_context(
         project, block_ids=[block_id], question="convention"
     )
     assert recorded["historical_reason_status"] == "recorded"
+
+
+def test_explanation_fails_rather_than_explain_fewer_blocks(
+    app, monkeypatch: pytest.MonkeyPatch
+):
+    project = _project("ExplainBound")
+    plan = _plan(project)
+    ids = [block.id for block in plan.blocks]
+    assert len(
+        explanation_evidence(project, block_ids=ids, question="why")["blocks"]
+    ) == len(ids)
+    full = review_fetch(
+        project, block_ids=ids, limit=MAX_SEARCH_LIMIT, include_research=True
+    )
+    size = len(
+        json.dumps(full, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
+    with monkeypatch.context() as bound:
+        bound.setitem(review_fetch.__globals__, "MAX_SERIALIZED_RESULT_BYTES", size - 1)
+        shortened = review_fetch(
+            project, block_ids=ids, limit=MAX_SEARCH_LIMIT, include_research=True
+        )
+        assert shortened["pagination"]["has_more"] is True
+        assert len(shortened["items"]) < len(ids)
+        with pytest.raises(DocumentReviewError) as partial:
+            explanation_evidence(project, block_ids=ids, question="why")
+    assert partial.value.code == "review-result-too-large"
+
+    with pytest.raises(DocumentReviewError) as too_many:
+        explanation_evidence(
+            project,
+            block_ids=[f"block-{index}" for index in range(MAX_SEARCH_LIMIT + 1)],
+            question="why",
+        )
+    assert too_many.value.code == "review-block-ids-invalid"
 
 
 def test_research_dossier_requires_exact_workspace_identity(

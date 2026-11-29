@@ -14,9 +14,10 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from sqlalchemy import text, update
+from sqlalchemy import select, type_coerce, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy.types import NullType
 
 from carlina.core.utc import utc_iso, utc_now_db
 
@@ -970,25 +971,54 @@ def _remember(cache: OrderedDict[Any, Any], key: object, value: object, size: in
             cache.popitem(last=False)
 
 
+def _stored_receipt_columns() -> tuple[list[str], list[Any]]:
+    """Every column of the receipt table, selected as stored.
+
+    Coercing to ``NullType`` drops each column type's result processing, so
+    no value is decoded, decrypted or normalised before it is hashed.
+    """
+
+    table = cast(Any, TranslationSourcePlanCorrection).__table__
+    columns = sorted(table.columns, key=lambda column: column.name)
+    return [column.name for column in columns], [
+        type_coerce(column, NullType()).label(f"stored_{column.name}")
+        for column in columns
+    ]
+
+
+def _stored_digest(names: list[str], stored: Sequence[object]) -> str:
+    return hashlib.sha256(repr((names, tuple(stored))).encode("utf-8")).hexdigest()
+
+
 def _stored_correction_digest(correction_id: str) -> str | None:
     """SHA-256 of every stored column of one receipt row, as stored."""
 
-    model = cast(Any, TranslationSourcePlanCorrection)
-    table = model.__table__
-    quote = db.session.get_bind(mapper=model).dialect.identifier_preparer.quote
-    names = sorted(column.name for column in table.columns)
-    # Raw text, so no column type decodes, decrypts or normalises a value.
-    stored = db.session.execute(
-        text(
-            f"SELECT {', '.join(quote(name) for name in names)} "
-            f"FROM {quote(table.name)} WHERE {quote('id')} = :id"
-        ),
-        {"id": correction_id},
-        bind_arguments={"mapper": model},
+    names, stored = _stored_receipt_columns()
+    found = db.session.execute(
+        select(*stored).where(TranslationSourcePlanCorrection.id == correction_id)
     ).first()
-    if stored is None:
-        return None
-    return hashlib.sha256(repr((names, tuple(stored))).encode("utf-8")).hexdigest()
+    return None if found is None else _stored_digest(names, tuple(found))
+
+
+def _fresh_correction(
+    correction_id: str,
+) -> tuple[TranslationSourcePlanCorrection | None, str | None]:
+    """One receipt row read afresh, with the digest of the bytes it came from.
+
+    A single statement returns the row and its stored columns, and
+    ``populate_existing`` replaces any copy the session already holds, so the
+    row that is verified is the row that is hashed.
+    """
+
+    names, stored = _stored_receipt_columns()
+    found = db.session.execute(
+        select(TranslationSourcePlanCorrection, *stored)
+        .where(TranslationSourcePlanCorrection.id == correction_id)
+        .execution_options(populate_existing=True)
+    ).first()
+    if found is None:
+        return None, None
+    return found[0], _stored_digest(names, tuple(found)[1:])
 
 
 def _creating_correction_refs(
@@ -1010,16 +1040,20 @@ def _creating_correction_refs(
     )
     if identity is None:
         return {}
-    key = (
-        (project_id, source_plan_id, str(identity[0]), _stored_correction_digest(identity[0]))
-        if reuse_verified
-        else None
-    )
-    if key is not None:
-        cached = _cached(_previous_refs_cache, key)
+    correction_id = str(identity[0])
+    if reuse_verified:
+        stored = _stored_correction_digest(correction_id)
+        cached = (
+            None
+            if stored is None
+            else _cached(
+                _previous_refs_cache,
+                (project_id, source_plan_id, correction_id, stored),
+            )
+        )
         if cached is not None:
             return _copied_refs(cached)
-    row = db.session.get(TranslationSourcePlanCorrection, identity[0])
+    row, digest = _fresh_correction(correction_id)
     if (
         row is None
         or row.project_id != project_id
@@ -1028,8 +1062,14 @@ def _creating_correction_refs(
         raise BlockContractError("source-plan-correction-corrupt")
     _verify_correction(row)
     refs = _previous_translation_refs(row)
-    if key is not None and key[3] is not None:
-        _remember(_previous_refs_cache, key, _copied_refs(refs), _PREVIOUS_REFS_CACHE_SIZE)
+    # Keyed by the bytes just verified, which may differ from those looked up.
+    if reuse_verified and digest is not None:
+        _remember(
+            _previous_refs_cache,
+            (project_id, source_plan_id, correction_id, digest),
+            _copied_refs(refs),
+            _PREVIOUS_REFS_CACHE_SIZE,
+        )
     return refs
 
 
@@ -1042,7 +1082,16 @@ def _copied_refs(
 def _verified_earlier_plan(
     project_id: str, record: TranslationSourcePlanRecord
 ) -> TranslationSourcePlanValue:
-    """A rehydrated earlier plan, verified once per record and plan hash."""
+    """A rehydrated earlier plan, verified once per record and plan hash.
+
+    Once cached, the plan's block and anchor rows are not read again, so a
+    row changed later goes unnoticed here for the life of the process: the
+    cache keeps returning the plan as first verified. Rereading those rows is
+    the cost the cache exists to avoid, and skipping it is sound because plan
+    rows are immutable by contract.
+    Corrections never use this cache, and rehydrating the plan directly or in
+    a new process still fails closed on a changed row.
+    """
 
     key = (project_id, str(record.id), str(record.plan_hash))
     cached = _cached(_previous_plans_cache, key)

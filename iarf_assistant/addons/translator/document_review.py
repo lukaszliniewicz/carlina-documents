@@ -1957,11 +1957,18 @@ def explanation_evidence(
         isinstance(block_ids, (str, bytes))
         or not isinstance(block_ids, Sequence)
         or not block_ids
+        or len(block_ids) > MAX_SEARCH_LIMIT
     ):
         raise _error("review-block-ids-invalid")
     fetched = review_fetch(
         project, block_ids=block_ids, limit=MAX_SEARCH_LIMIT, include_research=True
     )
+    # The packet does not follow cursors, so a fetch shortened to fit the
+    # result bound would explain fewer blocks than were asked for.
+    if fetched["pagination"]["has_more"] or {
+        item.get("id") for item in fetched.get("items", [])
+    } != set(block_ids):
+        raise _error("review-result-too-large")
     results = review_search(
         project,
         query=question,
