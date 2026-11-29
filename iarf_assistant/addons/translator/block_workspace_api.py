@@ -1302,6 +1302,10 @@ def persist_human_glossary_entry(
             proposal = None
 
     try:
+        # Same fence as target saves: a correction holds this pointer lock
+        # while it carries the glossary, so the save lands before the carry
+        # or finds its plan superseded and writes nothing.
+        require_active_source_plan(record.project_id, record.id, lock=True)
         with db.session.begin_nested():
             if concept is None:
                 concept = create_glossary_concept(record)
