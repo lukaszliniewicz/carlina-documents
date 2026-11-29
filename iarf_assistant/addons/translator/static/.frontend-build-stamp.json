@@ -6,7 +6,7 @@
     "run",
     "build"
   ],
-  "built_at": "2026-11-29T05:23:35Z",
+  "built_at": "2026-11-29T05:36:16Z",
   "frontend_api_range": "^1.0",
   "lockfile_hash": "4d9f71c349b8583611052cc777786eb1ee0048cf5cc42e31d761a753525f7b46",
   "lockfile_paths": [
@@ -19,7 +19,7 @@
     "static/dist/WorkspaceGate.css"
   ],
   "schema_version": 3,
-  "source_hash": "50034278cd3978df6684d2d7c66e55b80e4c63b22fa3499f8ca668d13adb9bf3",
+  "source_hash": "f09cbcc12a8fddb3a7fe59f8c473f29f7e885fc3a98774886feddf78af44d4c4",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",
