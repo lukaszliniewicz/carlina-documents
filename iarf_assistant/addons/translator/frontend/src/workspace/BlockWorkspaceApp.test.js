@@ -397,7 +397,11 @@ describe("BlockWorkspaceApp presentation", () => {
       source: {
         editor: { ...sourceEditor, content: "source second source" }
       },
-      target: null
+      target: null,
+      previous_translation: {
+        reason: "merged",
+        parts: [{ source_text: "source", target_text: "Ziel", truncated: false }]
+      }
     };
     let workspaceReads = 0;
     const fetchMock = vi.fn((url, options = {}) => {
@@ -414,7 +418,14 @@ describe("BlockWorkspaceApp presentation", () => {
       if (String(url).endsWith("/blocks/block-1/correction") && options.method === "POST") {
         return Promise.resolve(jsonResponse({
           success: true,
-          source_plan: { id: "plan-2", version: 2 }
+          source_plan: { id: "plan-2", version: 2 },
+          carried: {
+            counts: { targets: 0, translator_notes: 0, glossary_concepts: 1, glossary_relocked: 1, reader_notes: 0, flags: 0, shared_glossary_binding: null, glossary_suggestions: 0 },
+            merged_target: { state: "retranslate", reason: "mid_sentence" },
+            reanchored_reader_notes: [],
+            not_carried: [],
+            not_carried_total: 0
+          }
         }));
       }
       throw new Error(`Unexpected request: ${url}`);
@@ -431,6 +442,7 @@ describe("BlockWorkspaceApp presentation", () => {
     await fireEvent.click(view.getByRole("button", { name: "Block 1 actions" }));
     await fireEvent.click(view.getByRole("menuitem", { name: "Merge with next" }));
     expect(view.getByText("Merge block 1 with the next block?")).toBeTruthy();
+    expect(view.getAllByText(/the first ends a sentence/).length).toBeGreaterThan(0);
     await fireEvent.click(view.getByRole("button", { name: "Merge blocks" }));
 
     await waitFor(() => expect(view.container.textContent).toContain("source second source"));
@@ -441,6 +453,13 @@ describe("BlockWorkspaceApp presentation", () => {
       expected_active_version: 1
     });
     expect(view.queryByRole("button", { name: "Block 2 actions" })).toBeNull();
+    expect(view.getByText("Blocks 1 and 2 are now block 1.")).toBeTruthy();
+    expect(view.getByText(/ended mid-sentence/)).toBeTruthy();
+    expect(view.getByText("Carried over: 1 glossary term (1 locked again).")).toBeTruthy();
+    expect(view.getByText("Translation before the merge")).toBeTruthy();
+    expect(view.getByText("Ziel")).toBeTruthy();
+    await fireEvent.click(view.getByRole("button", { name: "Dismiss this summary" }));
+    expect(view.queryByText("Blocks 1 and 2 are now block 1.")).toBeNull();
   });
 
   it("renders source and target formatting in the continuous comparison", async () => {

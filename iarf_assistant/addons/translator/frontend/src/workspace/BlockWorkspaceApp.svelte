@@ -28,6 +28,7 @@
   import ConfirmationDialog from "../lib/ConfirmationDialog.svelte";
   import SemanticPreviewDialog from "./SemanticPreviewDialog.svelte";
   import NumberingSyncDialog from "./NumberingSyncDialog.svelte";
+  import CorrectionResult from "./CorrectionResult.svelte";
   import { BLOCK_EXPORT_FORMATS, createBlockWorkspaceClient, DOCUMENT_BLOCK_ENGINE, isConflictError, validateBlockWorkspaceBlock } from "./block-workspace-api.js";
 
   export let context = null;
@@ -173,6 +174,7 @@
   let glossaryFocusConcept = "";
   let pendingCorrection = null;
   let correctionBusy = false;
+  let correctionResult = null;
   let selectionMode = false;
   let selectedBlockIds = new Set();
   let selectionAnchorId = null;
@@ -835,6 +837,27 @@
     );
   }
 
+  const MERGE_DESCRIPTION = "The two blocks become one translation unit; the original source is unchanged. If both are translated and the first ends a sentence, their translations are joined for you to check. Otherwise the merged block will be translated again, with the earlier translations shown on it for reference. Notes, flags and glossary terms carry over.";
+
+  function countLabel(count, singular, plural = `${singular}s`) {
+    return `${count} ${count === 1 ? singular : plural}`;
+  }
+
+  function exclusionDescription(block) {
+    const notes = (Array.isArray(block?.reader_notes) ? block.reader_notes : [])
+      .filter((note) => note?.state !== "retired").length;
+    const flags = Number(flagCounts[block?.id]) || 0;
+    const losses = [];
+    if (block?.target) losses.push("its translation");
+    if (notes) losses.push(countLabel(notes, "reader note"));
+    if (flags) losses.push(countLabel(flags, "open flag"));
+    const base = "The original source stays in the retained plan, but this block will be left out of the active translation and its export. Other translations carry over.";
+    if (!losses.length) return base;
+    const last = losses.pop();
+    const listed = losses.length ? `${losses.join(", ")} and ${last}` : last;
+    return `${base} ${listed.charAt(0).toUpperCase()}${listed.slice(1)} will stay with the earlier structure and no longer appear here.`;
+  }
+
   function correctionCopy(block, action) {
     const blockNumber = Math.max(1, Number(block?.order) || 1);
     if (action === "merge_previous") {
@@ -842,6 +865,7 @@
         block,
         action,
         title: `Merge block ${blockNumber} with the previous block?`,
+        description: MERGE_DESCRIPTION,
         confirmLabel: "Merge blocks",
         destructive: false
       };
@@ -851,6 +875,7 @@
         block,
         action,
         title: `Merge block ${blockNumber} with the next block?`,
+        description: MERGE_DESCRIPTION,
         confirmLabel: "Merge blocks",
         destructive: false
       };
@@ -859,6 +884,7 @@
       block,
       action,
       title: `Exclude block ${blockNumber} from translation?`,
+      description: exclusionDescription(block),
       confirmLabel: "Exclude block",
       destructive: true
     };
@@ -899,6 +925,7 @@
     if (!pendingCorrection || correctionBusy || !sourcePlan) return;
     const requested = pendingCorrection;
     correctionBusy = true;
+    correctionResult = null;
     error = "";
     try {
       const result = await workspaceClient.correctBlock(
@@ -909,8 +936,15 @@
       );
       sourcePlan = result?.source_plan || sourcePlan;
       pendingCorrection = null;
+      correctionResult = {
+        action: requested.action,
+        blockOrder: requested.block?.order,
+        carried: result?.carried || null
+      };
       resetWorkspaceProjection();
       await loadWorkspace();
+      // Carried flags belong to new block identities.
+      loadFlagIndex();
     } catch (caught) {
       if (isAbortError(caught)) return;
       const stale = [
@@ -2100,6 +2134,12 @@
         </div>
       {/if}
 
+      <CorrectionResult
+        result={correctionResult}
+        onNavigate={navigateToBlock}
+        onDismiss={() => (correctionResult = null)}
+      />
+
       <BlockOperationState
         {operation}
         canStop={ownerAccess && operationActive}
@@ -2366,9 +2406,7 @@
       <ConfirmationDialog
         open={Boolean(pendingCorrection)}
         title={pendingCorrection?.title || "Confirm block correction"}
-        description={pendingCorrection?.action === "exclude"
-          ? "The original source remains in the retained plan, but this material will be omitted from the active translation and export. Unaffected translations are carried forward."
-          : "The original source remains unchanged. The two adjacent blocks become one translation unit; their current targets must be translated again, while unaffected translations are carried forward."}
+        description={pendingCorrection?.description || ""}
         confirmLabel={pendingCorrection?.confirmLabel || "Continue"}
         destructive={Boolean(pendingCorrection?.destructive)}
         busy={correctionBusy}
