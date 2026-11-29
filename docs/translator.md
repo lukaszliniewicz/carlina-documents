@@ -511,7 +511,8 @@ is separate from the later installed-generation ownership transfer.
 
 Nearly every per-block record is scoped to a source plan, so a correction
 carries the project's translation work to the successor explicitly. It first
-verifies a block map against the text and anchors of both plans. Each record is
+verifies a block map against the text, anchors and document order of both
+plans, so even two identical paragraphs cannot swap their work. Each record is
 then copied in its current state as a new record on the successor. Its history
 and attribution stay on the predecessor plan, which is never written to, and the
 correction receipt links every old identity to the new one. Everything happens

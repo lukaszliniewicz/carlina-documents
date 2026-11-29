@@ -122,14 +122,23 @@ def build_plan_carry_map(
     *,
     predecessor_plan_id: str,
     successor_plan_id: str,
+    moved_block_ids: frozenset[str] = frozenset(),
 ) -> PlanCarryMap:
     """Verify a block map against both plans and derive offsets and anchors.
 
     ``block_map`` names, for every predecessor block, the successor block that
     now holds its text, or ``None`` when the text left the plan. Several
     predecessor blocks may map to one successor block, in document order.
-    The text and anchors of every mapping are checked, so a wrong map fails
-    before any record is copied.
+    The text and anchors of every mapping are checked, and the successor
+    blocks must keep the predecessor's document order, so a wrong map fails
+    before any record is copied. Text alone cannot tell two identical blocks
+    apart; order can.
+
+    ``moved_block_ids`` names predecessor blocks the caller deliberately
+    moved, such as a source matcher that follows a paragraph to its new
+    position in a revised source. Those blocks are left out of the order
+    check, but each must map to a successor block it fills alone. An owner
+    correction never moves a block and passes none.
     """
 
     predecessor_blocks = {block.id: block for block in predecessor.blocks}
@@ -170,6 +179,20 @@ def build_plan_carry_map(
                 whole=len(constituents) == 1,
             )
             anchor_index += len(constituent.anchors)
+    if any(
+        block_id not in carried or not carried[block_id].whole
+        for block_id in moved_block_ids
+    ):
+        raise _fail()
+    previous_order = 0
+    for block in predecessor.blocks:
+        moved = carried.get(block.id)
+        if block.id in moved_block_ids or moved is None:
+            continue
+        order = successor_blocks[moved.successor_block_id].order
+        if order < previous_order:
+            raise _fail()
+        previous_order = order
     if not predecessor_plan_id or predecessor_plan_id == successor_plan_id:
         raise _fail()
     return PlanCarryMap(

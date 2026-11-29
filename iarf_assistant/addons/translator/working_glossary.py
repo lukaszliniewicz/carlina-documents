@@ -32,9 +32,11 @@ from .glossary_contract import (
     GlossaryVerification,
 )
 from .glossary_persistence import (
+    GlossaryOccurrenceIndex,
     create_glossary_concept,
     find_glossary_revisions_for_term,
     lock_glossary_proposal_as_owner,
+    glossary_occurrence_index,
     persist_glossary_occurrences,
     persist_glossary_revision,
     rehydrate_glossary_revision,
@@ -739,7 +741,8 @@ _STALE_OCCURRENCE_CODES = frozenset({
 })
 
 
-def _carried_occurrences(revision: Any, usage: dict[str, object] | None, plan: Any) -> tuple[int, int]:
+def _carried_occurrences(revision: Any, usage: dict[str, object] | None, plan: Any,
+                         index: GlossaryOccurrenceIndex) -> tuple[int, int]:
     """Rewrite occurrence rows from the carried observations.
 
     An observation can outlive a later edit of the source term, and such a
@@ -755,14 +758,15 @@ def _carried_occurrences(revision: Any, usage: dict[str, object] | None, plan: A
     if not coordinates:
         return 0, 0
     try:
-        return len(persist_glossary_occurrences(revision, coordinates, verified_plan=plan)), 0
+        return len(persist_glossary_occurrences(revision, coordinates, verified_plan=plan, index=index)), 0
     except BlockContractError as exc:
         if exc.code not in _STALE_OCCURRENCE_CODES:
             raise
     written = skipped = 0
     for coordinate in coordinates:
         try:
-            written += len(persist_glossary_occurrences(revision, [coordinate], verified_plan=plan))
+            written += len(persist_glossary_occurrences(revision, [coordinate], verified_plan=plan,
+                                                        index=index))
         except BlockContractError as exc:
             if exc.code not in _STALE_OCCURRENCE_CODES:
                 raise
@@ -794,7 +798,11 @@ def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_
     if current and TranslationGlossaryConcept.query.filter_by(
             source_plan_id=successor_record.id).first() is not None:
         raise BlockContractError("glossary-carry-target-not-empty")
+    if not current:
+        return ()
     carried: list[CarriedGlossaryConcept] = []
+    # One lookup of the successor's blocks and anchors serves every concept.
+    index = glossary_occurrence_index(successor_record, successor_plan)
     for revision, locked in current:
         payload = rehydrate_glossary_revision(revision, predecessor_record)
         usage, dropped = _carried_usage(payload.usage, carry)
@@ -807,7 +815,7 @@ def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_
         if locked:
             head = lock_glossary_proposal_as_owner(successor_record, concept, head, moved,
                                                    expected_active_version=0)
-        occurrences, skipped = _carried_occurrences(head, usage, successor_plan)
+        occurrences, skipped = _carried_occurrences(head, usage, successor_plan, index)
         carried.append(CarriedGlossaryConcept(
             predecessor_concept_id=revision.concept_id, predecessor_revision_id=revision.id,
             predecessor_record_hash=revision.record_hash, successor_concept_id=concept.id,
