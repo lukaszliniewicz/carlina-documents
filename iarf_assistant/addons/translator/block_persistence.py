@@ -66,8 +66,12 @@ _PROVENANCE_FIELDS: dict[str, int] = {
     "knowledge_source_version_id": 128,
     "knowledge_source_version_number": 32,
     "knowledge_source_content_hash": 64,
+    # The provider's review revision at capture time; it lets a project tell
+    # whether its source document was corrected later (source_drift.py).
+    "review_revision": 64,
+    "review_schema": 128,
 }
-_PROVENANCE_BYTES = 512
+_PROVENANCE_BYTES = 768
 _LOCATOR_KEYS = {"dom", "source_start", "source_end"}
 _SLOTS_KEYS = {"contract_version", "slots", "wire"}
 _INLINE_KEYS = {"contract_version", "tokens"}

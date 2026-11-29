@@ -106,6 +106,7 @@ from .project_deletion import (
     delete_project_aggregate,
 )
 from .rendering import render_project_html, translated_subtitle_cues
+from .source_drift import not_compared, source_sync_state
 from .source_providers import source_reference
 from .source_snapshot import (
     MAX_SOURCE_SNAPSHOT_BYTES,
@@ -1307,6 +1308,42 @@ class TranslatorClient:
             project, block_ids=block_ids, question=question
         )
 
+    def source_sync(self, project) -> dict[str, Any]:
+        """Report whether the project's source document changed after capture.
+
+        Advisory and read-only: it compares the active plan's recorded review
+        revision with the provider's current one and never captures a snapshot.
+        While an operation is active nothing can act on the answer, so the
+        provider is not read and frequent progress polling stays cheap.
+        """
+
+        if find_active_operation(project.id) is not None:
+            return dict(not_compared("operation_active"))
+        pointer = active_source_plan_pointer(project.id)
+        record = (
+            db.session.get(TranslationSourcePlan, pointer.source_plan_id)
+            if pointer is not None
+            else None
+        )
+        if record is None or record.project_id != project.id:
+            return dict(not_compared("source_plan_pending"))
+        stored = record.source_provenance
+        captured = stored if isinstance(stored, dict) else {}
+        current = None
+        try:
+            provider = self._document_provider(
+                source_reference(project.settings, capability="document.processing")
+            )
+            read_revision = getattr(provider.client, "get_document_revision", None)
+            if read_revision is None:
+                return dict(not_compared("revision_unsupported"))
+            loaded = read_revision(str(project.document_id))
+            if isinstance(loaded, dict) and loaded.get("document_id") == project.document_id:
+                current = loaded
+        except Exception:  # noqa: BLE001 - the drift signal is advisory and fails closed.
+            current = None
+        return dict(source_sync_state(captured_provenance=captured, current=current))
+
     def _numbering_source_loader(self, project):
         provider = self._document_provider(
             source_reference(project.settings, capability="document.processing")
@@ -2393,6 +2430,13 @@ class TranslatorClient:
                         if isinstance(code, str) and re.fullmatch(r"[a-z0-9_-]{1,128}", code)
                     ]
                 result["block_failure"] = safe
+        if (
+            execution_id is None
+            and project.engine_contract == DOCUMENT_BLOCK_ENGINE_CONTRACT
+            and project.document_id
+        ):
+            # Project reads only: job polling must not query the provider.
+            result["source_sync"] = self.source_sync(project)
         if include_output:
             output: dict[str, Any] = {"state": "unavailable"}
             translation_operation = operation if execution is not None else (

@@ -26,6 +26,8 @@
 - [Add-on API](addon-api-v1.md) and [updates and recovery](update-and-recovery.md).
 - [Content policy](adr/0011-root-bound-ordinary-content-policy.md) and
   [distribution decision](adr/0012-documents-agpl-distribution.md).
+- [Revised-source translation projects](adr/0013-revised-source-translation-projects.md)
+  (proposed): carrying a translation onto a corrected document.
 
 The component docs describe how the application behaves and the interfaces it
 offers. Installation instructions and known limitations of each release are

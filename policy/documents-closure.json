@@ -12,14 +12,14 @@
       },
       "iarf_assistant.addons.doc_processor": {
         "member_count": 87,
-        "bytes": 2350000
+        "bytes": 2355000
       },
       "iarf_assistant.addons.sentence_segmenter": {
         "member_count": 16,
         "bytes": 155000
       },
       "iarf_assistant.addons.translator": {
-        "member_count": 144,
+        "member_count": 146,
         "bytes": 4300000
       }
     }

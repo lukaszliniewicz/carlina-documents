@@ -215,6 +215,26 @@ queue identity, including concurrent inserts. Separate projects can reuse the
 owner-scoped projection cache described below, but their immutable source plans
 and identities remain distinct.
 
+A project keeps the snapshot it captured. Later corrections in Document
+Processor (`carlina_document_review_apply`, the repair tools or the web editor)
+do not reach it. Snapshots record the document's review revision and
+`REVIEW_SCHEMA` in provenance, and Document Processor's read-only
+`get_document_revision` returns the current pair. For block-engine projects,
+`carlina_translator_get` reports `source_sync`
+(`translator-source-sync-state-v1`):
+
+- `current` or `changed`, with the captured and current revisions;
+- `unknown` with a `reason`: `revision_not_recorded` (captured before revisions
+  were recorded), `review_schema_changed`, `revision_unsupported` (an older
+  Document Processor), `source_plan_pending` or `operation_active`;
+- `unavailable` with `document_unavailable` or `document_not_completed`.
+
+The comparison loads and hashes the document's output, so it is skipped while an
+operation is active, when clients poll for progress, and job reads never make
+it. A provider error reads as `unavailable`. `changed` is advisory: the project
+still translates the captured text. Carrying work onto the corrected document is
+proposed in [ADR 0013](adr/0013-revised-source-translation-projects.md).
+
 Before creating a translation, Document Processor can inspect physical-page
 continuations with `carlina_document_repair_boundaries` or **Repair page
 continuations…** in the document preview. A scan is read-only and returns
