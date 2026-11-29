@@ -46,6 +46,7 @@ from .models import (
 )
 from .rehydration_cache import TranslationRehydrationCache
 from .sentence_alignment import SentenceAlignmentManifest
+from .source_indexes import plan_block
 from .target_persistence import _ensure_database_transaction, rehydrate_target_revision
 from .target_segmentation import split_target_projection, target_split_profile
 
@@ -109,7 +110,7 @@ def _block_for_revision(
         or plan.snapshot.document_id != record.source_document_id
     ):
         raise BlockContractError("alignment-source-plan-pin")
-    block = next((item for item in plan.blocks if item.id == revision.block_id), None)
+    block = plan_block(plan, revision.block_id)
     if block is None:
         raise BlockContractError("alignment-revision-block")
     return block
@@ -307,8 +308,18 @@ def _alignment_valid(
 
 
 def _anchors(
-    record: TranslationSourcePlanRecord, block_id: str, *, session: Any | None = None
+    record: TranslationSourcePlanRecord,
+    block_id: str,
+    *,
+    session: Any | None = None,
+    verification_cache: TranslationRehydrationCache | None = None,
 ) -> list[TranslationSourceAnchor]:
+    if verification_cache is not None:
+        index = verification_cache.anchors.get(record.id)
+        if index is None:
+            index = _anchor_index(record, session=session)
+            verification_cache.anchors[record.id] = index
+        return list(index.get(block_id, ()))
     loaded = inspect(record).attrs.anchors.loaded_value
     if loaded is not NO_VALUE:
         return sorted(
@@ -323,6 +334,30 @@ def _anchors(
         .order_by(TranslationSourceAnchor.block_order_index)
         .all()
     )
+
+
+def _anchor_index(
+    record: TranslationSourcePlanRecord, *, session: Any | None = None
+) -> dict[str, list[TranslationSourceAnchor]]:
+    """Every anchor of one plan by block, ordered as ``_anchors`` orders them."""
+
+    state = inspect(record)
+    loaded: Any = NO_VALUE if state is None else state.attrs.anchors.loaded_value
+    rows = (
+        list(loaded)
+        if loaded is not NO_VALUE
+        else (session or db.session)
+        .query(TranslationSourceAnchor)
+        .populate_existing()
+        .filter_by(source_plan_id=record.id)
+        .all()
+    )
+    index: dict[str, list[TranslationSourceAnchor]] = {}
+    for item in rows:
+        index.setdefault(item.block_id, []).append(item)
+    for items in index.values():
+        items.sort(key=lambda item: item.block_order_index)
+    return index
 
 
 def _spans(
@@ -587,9 +622,37 @@ def persist_target_span_set(
             )
             for index, span in enumerate(manifest.target_spans, start=1)
         )
-    validate_span_partition(projection, spans)
+    row, child_rows = _span_set_rows(
+        record,
+        revision,
+        projection=projection,
+        projection_scope=projection_scope,
+        profile_id=profile_id,
+        profile_version=profile_version,
+        projection_hash=projection_hash,
+        spans=spans,
+    )
     _ensure_database_transaction()
-    now = utc_now_db()
+    db.session.add(row)
+    db.session.add_all(child_rows)
+    db.session.flush()
+    return row
+
+
+def _span_set_rows(
+    record: TranslationSourcePlanRecord,
+    revision: TranslationTargetBlockRevision,
+    *,
+    projection: str,
+    projection_scope: str,
+    profile_id: str,
+    profile_version: str,
+    projection_hash: str,
+    spans: tuple[TargetSpan, ...],
+) -> tuple[TranslationTargetSpanSet, list[TranslationTargetSpan]]:
+    """A sealed span set and its spans for a validated partition, unsaved."""
+
+    validate_span_partition(projection, spans)
     row = cast(Any, TranslationTargetSpanSet)(
         id=str(uuid.uuid4()),
         source_plan_id=record.id,
@@ -603,7 +666,7 @@ def persist_target_span_set(
         projection_hash=projection_hash,
         span_count=len(spans),
         record_hash="0" * 64,
-        created_at=now,
+        created_at=utc_now_db(),
     )
     child_rows: list[TranslationTargetSpan] = []
     for span in spans:
@@ -630,9 +693,47 @@ def persist_target_span_set(
             )
         )
     row.record_hash = _span_set_hash(row, spans=child_rows)
-    db.session.add(row)
-    db.session.add_all(child_rows)
-    db.session.flush()
+    return row, child_rows
+
+
+def build_target_span_set(
+    source_plan: TranslationSourcePlanRecord,
+    revision: TranslationTargetBlockRevision,
+    *,
+    verified_plan: TranslationSourcePlan | None = None,
+    verification_cache: TranslationRehydrationCache | None = None,
+) -> TranslationTargetSpanSet:
+    """The span set ``persist_target_span_set`` writes for a new revision.
+
+    For a revision created in the caller's transaction, which therefore has
+    no span set to reuse. The revision is verified first, as the ordinary
+    path verifies it. The spans are attached to the returned set; nothing is
+    added to the session.
+    """
+
+    record = _record(source_plan)
+    block = _block_for_revision(record, revision, verified_plan=verified_plan)
+    candidate = rehydrate_target_revision(
+        revision,
+        record,
+        verified_plan=verified_plan,
+        verification_cache=verification_cache,
+    )
+    projection = target_alignment_projection(block, candidate)
+    profile_id, profile_version = target_split_profile(revision.target_language)
+    row, child_rows = _span_set_rows(
+        record,
+        revision,
+        projection=projection,
+        projection_scope=target_alignment_scope(block),
+        profile_id=profile_id,
+        profile_version=profile_version,
+        projection_hash=_private_hash(
+            projection, purpose=_SPAN_PROJECTION_WITNESS_PURPOSE
+        ),
+        spans=split_target_projection(projection, revision.target_language),
+    )
+    cast(Any, row).spans = child_rows
     return row
 
 
@@ -771,6 +872,60 @@ def persist_alignment_revision(
 ) -> TranslationAlignmentRevision:
     """Persist a complete, ordered, noncrossing alignment partition."""
 
+    row, group_rows = _alignment_rows(
+        source_plan,
+        span_set,
+        groups=groups,
+        method=method,
+        review_state=review_state,
+        verified_plan=verified_plan,
+        verification_cache=verification_cache,
+    )
+    _ensure_database_transaction()
+    db.session.add(row)
+    db.session.add_all(group_rows)
+    db.session.flush()
+    return row
+
+
+def build_alignment_revision(
+    source_plan: TranslationSourcePlanRecord,
+    span_set: TranslationTargetSpanSet,
+    *,
+    review_state: str = "needs_review",
+    verified_plan: TranslationSourcePlan | None = None,
+    verification_cache: TranslationRehydrationCache | None = None,
+) -> TranslationAlignmentRevision:
+    """The automatic alignment ``persist_alignment_revision`` writes, unsaved.
+
+    The span set is verified first, as the ordinary path verifies it. The
+    groups are attached to the returned revision; nothing is added to the
+    session.
+    """
+
+    row, group_rows = _alignment_rows(
+        source_plan,
+        span_set,
+        groups=None,
+        method="deterministic-count-v1",
+        review_state=review_state,
+        verified_plan=verified_plan,
+        verification_cache=verification_cache,
+    )
+    cast(Any, row).groups = group_rows
+    return row
+
+
+def _alignment_rows(
+    source_plan: TranslationSourcePlanRecord,
+    span_set: TranslationTargetSpanSet,
+    *,
+    groups: Iterable[AlignmentGroup] | None,
+    method: str,
+    review_state: str,
+    verified_plan: TranslationSourcePlan | None,
+    verification_cache: TranslationRehydrationCache | None,
+) -> tuple[TranslationAlignmentRevision, list[TranslationAlignmentGroup]]:
     record = _record(source_plan)
     if (
         not isinstance(span_set, TranslationTargetSpanSet)
@@ -786,7 +941,9 @@ def persist_alignment_revision(
     revision = db.session.get(TranslationTargetBlockRevision, span_set.revision_id)
     if revision is None:
         raise BlockContractError("alignment-target-missing")
-    anchor_rows = _anchors(record, span_set.block_id)
+    anchor_rows = _anchors(
+        record, span_set.block_id, verification_cache=verification_cache
+    )
     span_rows = _spans(span_set)
     normalized = (
         tuple(groups)
@@ -807,7 +964,6 @@ def persist_alignment_revision(
         ):
             raise BlockContractError("alignment-confidence-approval")
         review_state = "needs_review"
-    _ensure_database_transaction()
     now = utc_now_db()
     row = cast(Any, TranslationAlignmentRevision)(
         id=str(uuid.uuid4()),
@@ -864,10 +1020,7 @@ def persist_alignment_revision(
         [group.to_dict() for group in normalized], purpose=_GROUPS_WITNESS_PURPOSE
     )
     row.record_hash = _alignment_hash(row, groups=group_rows)
-    db.session.add(row)
-    db.session.add_all(group_rows)
-    db.session.flush()
-    return row
+    return row, group_rows
 
 
 def rehydrate_alignment_revision(
@@ -965,7 +1118,12 @@ def rehydrate_alignment_revision(
             ):
                 raise BlockContractError("alignment-group-hash")
             groups.append(group)
-        anchor_rows = _anchors(record, alignment.block_id, session=active_session)
+        anchor_rows = _anchors(
+            record,
+            alignment.block_id,
+            session=active_session,
+            verification_cache=verification_cache,
+        )
         span_rows = _spans(span_set, session=active_session)
         _validate_groups(tuple(groups), anchor_rows, span_rows)
         if any(
@@ -1022,6 +1180,8 @@ def alignment_memory_eligible(alignment: TranslationAlignmentRevision) -> bool:
 
 __all__ = [
     "alignment_memory_eligible",
+    "build_alignment_revision",
+    "build_target_span_set",
     "deterministic_alignment_groups",
     "persist_alignment_revision",
     "persist_target_span_set",

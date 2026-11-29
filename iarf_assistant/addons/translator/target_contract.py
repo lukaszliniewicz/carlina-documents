@@ -176,7 +176,6 @@ class TargetLexicalAttribute:
         return cls(slot_id=value["slot_id"], value=value["value"])
 
 
-_BLOCK_MAP_INDEX_NAME = "block-map-v1"
 _FINGERPRINT_MEMO_INDEX_NAME = "target-structural-fingerprint-memo-v1"
 
 
@@ -193,12 +192,9 @@ def _canonical_plan_block(
     the same ``target-fingerprint-block`` code.
     """
 
-    from .source_indexes import source_index
+    from .source_indexes import plan_block_map
 
-    def _build_block_map() -> dict[str, TranslationBlock]:
-        return {candidate.id: candidate for candidate in plan.blocks}
-
-    block_map = source_index(plan, _BLOCK_MAP_INDEX_NAME, _build_block_map)
+    block_map = plan_block_map(plan)
     block_id = getattr(block, "id", None)
     if not isinstance(block_id, str):
         raise BlockContractError("target-fingerprint-block")

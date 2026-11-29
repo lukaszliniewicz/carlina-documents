@@ -309,18 +309,27 @@ def _verify_occurrence(row: Any) -> None:
         if revision is None:
             raise BlockContractError("glossary-occurrence-receipt")
         rehydrate_glossary_revision(revision)
-        if (
-            row.concept_id != revision.concept_id
-            or row.project_id != revision.project_id
-            or row.source_plan_id != revision.source_plan_id
-        ):
-            raise BlockContractError("glossary-occurrence-receipt")
-        verify_receipt(
-            stored=row.record_receipt,
-            purpose="translator-glossary-occurrence-receipt-v1",
-            values=_occurrence_receipt_values(row, revision),
-            code="glossary-occurrence-receipt",
-        )
+        _verify_occurrence_receipt(row, revision)
+
+
+def _verify_occurrence_receipt(
+    row: Any, revision: TranslationGlossaryRevision
+) -> None:
+    """An occurrence's scope and receipt against its already verified revision."""
+
+    if (
+        row.revision_id != revision.id
+        or row.concept_id != revision.concept_id
+        or row.project_id != revision.project_id
+        or row.source_plan_id != revision.source_plan_id
+    ):
+        raise BlockContractError("glossary-occurrence-receipt")
+    verify_receipt(
+        stored=row.record_receipt,
+        purpose="translator-glossary-occurrence-receipt-v1",
+        values=_occurrence_receipt_values(row, revision),
+        code="glossary-occurrence-receipt",
+    )
 
 
 def _verify_impact(row: Any) -> None:
@@ -414,38 +423,40 @@ def _approval_receipt_identity(
     }
 
 
-def create_glossary_concept(
-    source_plan: TranslationSourcePlanRecord, *, scope: str = "document"
+def _concept_row(
+    record: TranslationSourcePlanRecord, scope: str
 ) -> TranslationGlossaryConcept:
-    record = _record(source_plan)
     scope = _canonical_scope(scope)
     if not scope:
         raise BlockContractError("glossary-concept-scope")
-    _ensure_database_transaction()
-    row = cast(Any, TranslationGlossaryConcept)(
+    return cast(Any, TranslationGlossaryConcept)(
         id=str(uuid.uuid4()),
         project_id=record.project_id,
         source_plan_id=record.id,
         owner_user_id=record.project.user_id,
         concept_scope=scope,
     )
+
+
+def create_glossary_concept(
+    source_plan: TranslationSourcePlanRecord, *, scope: str = "document"
+) -> TranslationGlossaryConcept:
+    record = _record(source_plan)
+    row = _concept_row(record, scope)
+    _ensure_database_transaction()
     db.session.add(row)
     db.session.flush()
     return row
 
 
-def persist_glossary_revision(
-    source_plan: TranslationSourcePlanRecord,
+def _require_revision_authority(
+    record: TranslationSourcePlanRecord,
     concept: TranslationGlossaryConcept,
-    *,
     payload: GlossaryPayload,
+    *,
     author_type: str,
     revision_state: str,
-    normalization_profile: str = "unicode-casefold-v1",
-    normalization_version: str = "1",
-    revision_id: str | None = None,
-) -> TranslationGlossaryRevision:
-    record = _record(source_plan)
+) -> None:
     if (
         concept.project_id != record.project_id
         or concept.source_plan_id != record.id
@@ -458,20 +469,30 @@ def persist_glossary_revision(
         or revision_state not in {"proposal", "reviewed"}
     ):
         raise BlockContractError("glossary-revision-authority")
+
+
+def _revision_row(
+    record: TranslationSourcePlanRecord,
+    concept: TranslationGlossaryConcept,
+    *,
+    payload: GlossaryPayload,
+    author_type: str,
+    revision_state: str,
+    normalization_profile: str,
+    normalization_version: str,
+    revision_id: str | None,
+    prior: TranslationGlossaryRevision | None,
+) -> TranslationGlossaryRevision:
+    """One sealed model or system revision, not yet added to the session."""
+
+    _require_revision_authority(
+        record, concept, payload, author_type=author_type, revision_state=revision_state
+    )
     normalized = normalized_term(
         payload.source_term,
         profile=normalization_profile,
         version=normalization_version,
     )
-    prior = (
-        TranslationGlossaryRevision.query.filter_by(concept_id=concept.id)
-        .order_by(TranslationGlossaryRevision.revision_number.desc())
-        .first()
-    )
-    if prior is not None:
-        rehydrate_glossary_revision(prior, record)
-    _ensure_database_transaction()
-    now = utc_now_db()
     row = cast(Any, TranslationGlossaryRevision)(
         id=revision_id or str(uuid.uuid4()),
         concept_id=concept.id,
@@ -503,12 +524,90 @@ def persist_glossary_revision(
         payload_hash=payload.payload_hash,
         record_hash="0" * 64,
         payload_json=payload.to_dict(),
-        created_at=now,
+        created_at=utc_now_db(),
     )
     row.record_hash = _revision_hash(row)
+    return row
+
+
+def persist_glossary_revision(
+    source_plan: TranslationSourcePlanRecord,
+    concept: TranslationGlossaryConcept,
+    *,
+    payload: GlossaryPayload,
+    author_type: str,
+    revision_state: str,
+    normalization_profile: str = "unicode-casefold-v1",
+    normalization_version: str = "1",
+    revision_id: str | None = None,
+) -> TranslationGlossaryRevision:
+    record = _record(source_plan)
+    _require_revision_authority(
+        record, concept, payload, author_type=author_type, revision_state=revision_state
+    )
+    prior = (
+        TranslationGlossaryRevision.query.filter_by(concept_id=concept.id)
+        .order_by(TranslationGlossaryRevision.revision_number.desc())
+        .first()
+    )
+    if prior is not None:
+        rehydrate_glossary_revision(prior, record)
+    row = _revision_row(
+        record,
+        concept,
+        payload=payload,
+        author_type=author_type,
+        revision_state=revision_state,
+        normalization_profile=normalization_profile,
+        normalization_version=normalization_version,
+        revision_id=revision_id,
+        prior=prior,
+    )
+    _ensure_database_transaction()
     db.session.add(row)
     db.session.flush()
     return row
+
+
+def create_glossary_proposals(
+    source_plan: TranslationSourcePlanRecord,
+    proposals: Sequence[tuple[GlossaryPayload, str]],
+) -> tuple[tuple[TranslationGlossaryConcept, TranslationGlossaryRevision], ...]:
+    """New concepts, each with revision 1 as a proposal, in two flushes.
+
+    ``proposals`` pairs each payload with its author type. Every row is the
+    one ``create_glossary_concept`` and ``persist_glossary_revision`` would
+    write; a new concept has no prior revision to verify. The caller owns the
+    transaction.
+    """
+
+    record = _record(source_plan)
+    created: list[tuple[TranslationGlossaryConcept, TranslationGlossaryRevision]] = []
+    for payload, author_type in proposals:
+        concept = _concept_row(record, payload.scope)
+        created.append(
+            (
+                concept,
+                _revision_row(
+                    record,
+                    concept,
+                    payload=payload,
+                    author_type=author_type,
+                    revision_state="proposal",
+                    normalization_profile="unicode-casefold-v1",
+                    normalization_version="1",
+                    revision_id=None,
+                    prior=None,
+                ),
+            )
+        )
+    if created:
+        _ensure_database_transaction()
+        db.session.add_all([concept for concept, _revision in created])
+        db.session.flush()
+        db.session.add_all([revision for _concept, revision in created])
+        db.session.flush()
+    return tuple(created)
 
 
 def approve_glossary_proposal(
@@ -1121,6 +1220,118 @@ def glossary_occurrence_index(
     )
 
 
+def _occurrence_plan(
+    revision: TranslationGlossaryRevision,
+    *,
+    verified_plan: Any,
+    index: GlossaryOccurrenceIndex | None,
+) -> tuple[TranslationSourcePlanRecord, GlossaryOccurrenceIndex]:
+    record = _record(
+        db.session.get(TranslationSourcePlanRecord, revision.source_plan_id)
+    )
+    plan = verified_plan if verified_plan is not None else rehydrate_source_plan(record)
+    if plan.project_id != record.project_id or plan.plan_hash != record.plan_hash:
+        raise BlockContractError("glossary-occurrence-plan")
+    if index is None:
+        index = glossary_occurrence_index(record, plan)
+    elif index.source_plan_id != record.id or index.plan_hash != plan.plan_hash:
+        raise BlockContractError("glossary-occurrence-plan")
+    return record, index
+
+
+def _validated_occurrence(
+    revision: TranslationGlossaryRevision,
+    payload: GlossaryPayload,
+    occurrence: object,
+    index: GlossaryOccurrenceIndex,
+) -> tuple[str, str | None, int, int, str]:
+    """Check one coordinate against the verified plan; return its row values."""
+
+    blocks, anchors = index.blocks, index.anchors
+    if not isinstance(occurrence, dict) or set(occurrence) != {
+        "coordinate_system", "block_id", "anchor_id", "start_offset", "end_offset"
+    }:
+        raise BlockContractError("glossary-occurrence-coordinate")
+    coordinate_system = occurrence["coordinate_system"]
+    block_id = occurrence["block_id"]
+    anchor_id = occurrence["anchor_id"]
+    start = occurrence["start_offset"]
+    end = occurrence["end_offset"]
+    if anchor_id is not None and not isinstance(anchor_id, str):
+        raise BlockContractError("glossary-occurrence-owner")
+    if (
+        coordinate_system != "source_projection"
+        or not isinstance(block_id, str)
+        or block_id not in blocks
+        or anchor_id is not None
+        and (anchor_id not in anchors or anchors[anchor_id].block_id != block_id)
+        or not isinstance(start, int)
+        or isinstance(start, bool)
+        or not isinstance(end, int)
+        or isinstance(end, bool)
+        or start < 0
+        or end <= start
+    ):
+        raise BlockContractError("glossary-occurrence-owner")
+    block = blocks[block_id]
+    if end > len(block.projection):
+        raise BlockContractError("glossary-occurrence-range")
+    eligible = [
+        slot
+        for slot in block.slots
+        if slot.disposition == "translatable"
+        and slot.kind not in {"template", "identifier"}
+        and slot.projection_start is not None
+        and slot.projection_end is not None
+        and slot.projection_start < end
+        and start < slot.projection_end
+    ]
+    covered_until = start
+    for slot in sorted(eligible, key=lambda item: item.projection_start):
+        if slot.projection_start > covered_until:
+            break
+        covered_until = max(covered_until, slot.projection_end)
+    allowed_forms = [payload.source_term]
+    if payload.usage is not None:
+        allowed_forms.extend(cast(list[str], payload.usage["source_forms"]))
+    if covered_until < end or normalized_term(block.projection[start:end]) not in {
+        normalized_term(form, profile=revision.normalization_profile,
+                        version=revision.normalization_version)
+        for form in allowed_forms
+    }:
+        raise BlockContractError("glossary-occurrence-term")
+    if anchor_id is not None:
+        anchor = next(item for item in block.anchors if item.id == anchor_id)
+        if not (anchor.start <= start and end <= anchor.end):
+            raise BlockContractError("glossary-occurrence-anchor")
+    occurrence_hash = sha256_text(
+        canonical_json({"revision_id": revision.id, "block_id": block_id, "anchor_id": anchor_id, "start": start, "end": end})
+    )
+    return block_id, anchor_id, start, end, occurrence_hash
+
+
+def _occurrence_row(
+    revision: TranslationGlossaryRevision,
+    values: tuple[str, str | None, int, int, str],
+) -> TranslationGlossaryOccurrence:
+    block_id, anchor_id, start, end, occurrence_hash = values
+    row = cast(Any, TranslationGlossaryOccurrence)(
+        id=str(uuid.uuid4()),
+        revision_id=revision.id,
+        concept_id=revision.concept_id,
+        project_id=revision.project_id,
+        source_plan_id=revision.source_plan_id,
+        block_id=block_id,
+        anchor_id=anchor_id,
+        start_offset=start,
+        end_offset=end,
+        occurrence_hash=occurrence_hash,
+        record_receipt="0" * 64,
+    )
+    row.record_receipt = _occurrence_receipt(row)
+    return row
+
+
 def persist_glossary_occurrences(
     revision: TranslationGlossaryRevision,
     occurrences: Iterable[dict[str, object]],
@@ -1136,104 +1347,23 @@ def persist_glossary_occurrences(
     ``index`` reuses the block and anchor lookups of the same verified plan
     across calls; it must belong to the revision's plan and plan hash.
     """
-    record = _record(
-        db.session.get(TranslationSourcePlanRecord, revision.source_plan_id)
-    )
+    record, index = _occurrence_plan(revision, verified_plan=verified_plan, index=index)
     payload = rehydrate_glossary_revision(revision, record)
-    plan = verified_plan if verified_plan is not None else rehydrate_source_plan(record)
-    if plan.project_id != record.project_id or plan.plan_hash != record.plan_hash:
-        raise BlockContractError("glossary-occurrence-plan")
-    if index is None:
-        index = glossary_occurrence_index(record, plan)
-    elif index.source_plan_id != record.id or index.plan_hash != plan.plan_hash:
-        raise BlockContractError("glossary-occurrence-plan")
-    blocks, anchors = index.blocks, index.anchors
     validated: list[tuple[str, str | None, int, int, str]] = []
     seen: set[str] = set()
     for occurrence in occurrences:
-        if not isinstance(occurrence, dict) or set(occurrence) != {
-            "coordinate_system", "block_id", "anchor_id", "start_offset", "end_offset"
-        }:
-            raise BlockContractError("glossary-occurrence-coordinate")
-        coordinate_system = occurrence["coordinate_system"]
-        block_id = occurrence["block_id"]
-        anchor_id = occurrence["anchor_id"]
-        start = occurrence["start_offset"]
-        end = occurrence["end_offset"]
-        if anchor_id is not None and not isinstance(anchor_id, str):
-            raise BlockContractError("glossary-occurrence-owner")
-        if (
-            coordinate_system != "source_projection"
-            or not isinstance(block_id, str)
-            or block_id not in blocks
-            or anchor_id is not None
-            and (anchor_id not in anchors or anchors[anchor_id].block_id != block_id)
-            or not isinstance(start, int)
-            or isinstance(start, bool)
-            or not isinstance(end, int)
-            or isinstance(end, bool)
-            or start < 0
-            or end <= start
-        ):
-            raise BlockContractError("glossary-occurrence-owner")
-        block = blocks[block_id]
-        if end > len(block.projection):
-            raise BlockContractError("glossary-occurrence-range")
-        eligible = [
-            slot
-            for slot in block.slots
-            if slot.disposition == "translatable"
-            and slot.kind not in {"template", "identifier"}
-            and slot.projection_start is not None
-            and slot.projection_end is not None
-            and slot.projection_start < end
-            and start < slot.projection_end
-        ]
-        covered_until = start
-        for slot in sorted(eligible, key=lambda item: item.projection_start):
-            if slot.projection_start > covered_until:
-                break
-            covered_until = max(covered_until, slot.projection_end)
-        allowed_forms = [payload.source_term]
-        if payload.usage is not None:
-            allowed_forms.extend(payload.usage["source_forms"])
-        if covered_until < end or normalized_term(block.projection[start:end]) not in {
-            normalized_term(form, profile=revision.normalization_profile,
-                            version=revision.normalization_version)
-            for form in allowed_forms
-        }:
-            raise BlockContractError("glossary-occurrence-term")
-        if anchor_id is not None:
-            anchor = next(item for item in block.anchors if item.id == anchor_id)
-            if not (anchor.start <= start and end <= anchor.end):
-                raise BlockContractError("glossary-occurrence-anchor")
-        occurrence_hash = sha256_text(
-            canonical_json({"revision_id": revision.id, "block_id": block_id, "anchor_id": anchor_id, "start": start, "end": end})
-        )
-        if occurrence_hash in seen:
+        values = _validated_occurrence(revision, payload, occurrence, index)
+        if values[4] in seen:
             continue
-        seen.add(occurrence_hash)
-        validated.append((block_id, anchor_id, start, end, occurrence_hash))
+        seen.add(values[4])
+        validated.append(values)
 
     # Validation must finish before the first insert/savepoint.  This also
     # makes a caller's rollback authoritative when a later element is bad.
     _ensure_database_transaction()
     rows = []
-    for block_id, anchor_id, start, end, occurrence_hash in validated:
-        row = cast(Any, TranslationGlossaryOccurrence)(
-            id=str(uuid.uuid4()),
-            revision_id=revision.id,
-            concept_id=revision.concept_id,
-            project_id=revision.project_id,
-            source_plan_id=revision.source_plan_id,
-            block_id=block_id,
-            anchor_id=anchor_id,
-            start_offset=start,
-            end_offset=end,
-            occurrence_hash=occurrence_hash,
-            record_receipt="0" * 64,
-        )
-        row.record_receipt = _occurrence_receipt(row)
+    for values in validated:
+        row = _occurrence_row(revision, values)
         try:
             # The non-null opaque identity index, not the nullable anchor
             # tuple, is the authoritative idempotency fence.  A savepoint
@@ -1245,7 +1375,7 @@ def persist_glossary_occurrences(
             if isinstance(exc, OperationalError) and not is_database_locked(exc):
                 raise
             existing = TranslationGlossaryOccurrence.query.filter_by(
-                revision_id=revision.id, occurrence_hash=occurrence_hash
+                revision_id=revision.id, occurrence_hash=values[4]
             ).one_or_none()
             if existing is None:
                 if isinstance(exc, OperationalError) and is_database_locked(exc):
@@ -1256,6 +1386,64 @@ def persist_glossary_occurrences(
         rows.append(row)
     db.session.flush()
     return tuple(rows)
+
+
+def persist_new_revision_occurrences(
+    items: Sequence[tuple[TranslationGlossaryRevision, Sequence[dict[str, object]]]],
+    *,
+    verified_plan: Any,
+    index: GlossaryOccurrenceIndex,
+    skip_codes: frozenset[str] = frozenset(),
+) -> tuple[tuple[int, int], ...]:
+    """Occurrences of revisions created in this transaction, in one flush.
+
+    Each coordinate is validated as ``persist_glossary_occurrences`` validates
+    it. One that fails with a code in ``skip_codes`` is skipped and counted;
+    any other failure aborts before anything is written. The revisions are
+    new and uncommitted, so no other writer can hold an occurrence of them and
+    the per-row savepoint of the ordinary path has nothing to guard. Returns
+    ``(written, skipped)`` per item, and verifies every written row.
+    """
+
+    counts: list[tuple[int, int]] = []
+    rows: list[tuple[TranslationGlossaryOccurrence, TranslationGlossaryRevision]] = []
+    plans: dict[str, TranslationSourcePlanRecord] = {}
+    for revision, coordinates in items:
+        if not coordinates:
+            counts.append((0, 0))
+            continue
+        record = plans.get(revision.source_plan_id)
+        if record is None:
+            record, index = _occurrence_plan(
+                revision, verified_plan=verified_plan, index=index
+            )
+            plans[revision.source_plan_id] = record
+        payload = rehydrate_glossary_revision(revision, record)
+        seen: set[str] = set()
+        skipped = 0
+        written = 0
+        for coordinate in coordinates:
+            try:
+                values = _validated_occurrence(revision, payload, coordinate, index)
+            except BlockContractError as exc:
+                if exc.code not in skip_codes:
+                    raise
+                skipped += 1
+                continue
+            if values[4] in seen:
+                continue
+            seen.add(values[4])
+            rows.append((_occurrence_row(revision, values), revision))
+            written += 1
+        counts.append((written, skipped))
+    if rows:
+        _ensure_database_transaction()
+        db.session.add_all([row for row, _revision in rows])
+        db.session.flush()
+        # Each revision was verified above, before its rows were built.
+        for row, revision in rows:
+            _verify_occurrence_receipt(row, revision)
+    return tuple(counts)
 
 
 def record_glossary_impact(
@@ -1363,6 +1551,7 @@ __all__ = [
     "activate_glossary_revision",
     "approve_glossary_proposal",
     "create_glossary_concept",
+    "create_glossary_proposals",
     "find_glossary_revisions_for_term",
     "glossary_lock_preview",
     "lock_glossary_proposal_as_owner",
@@ -1371,6 +1560,7 @@ __all__ = [
     "glossary_occurrence_index",
     "persist_glossary_occurrences",
     "persist_glossary_revision",
+    "persist_new_revision_occurrences",
     "record_glossary_impact",
     "rehydrate_active_glossary_revision",
     "rehydrate_glossary_revision",

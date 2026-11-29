@@ -17,6 +17,9 @@ class TranslationRehydrationCache:
     target_candidates: dict[tuple[str, str], Any] = field(default_factory=dict)
     target_span_sets: dict[tuple[str, str], Any] = field(default_factory=dict)
     alignments: dict[tuple[str, str], Any] = field(default_factory=dict)
+    # Source anchor rows of one plan by block ID, read once per plan instead
+    # of once per block. Anchors are immutable plan structure.
+    anchors: dict[str, dict[str, list[Any]]] = field(default_factory=dict)
 
 
 __all__ = ["TranslationRehydrationCache"]

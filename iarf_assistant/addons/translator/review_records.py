@@ -557,6 +557,103 @@ def record_translation_flags(
     return len(flags)
 
 
+@dataclass(frozen=True)
+class _FlagOpening:
+    """A validated request to open one flag, before anything is written."""
+
+    flag_id: str
+    source_plan_id: str
+    block_id: str
+    kind: str
+    origin: str
+    body: str
+    excerpt: str
+    actor: ReviewActor
+
+
+def _flag_opening(
+    project: Any,
+    *,
+    source_plan_id: str,
+    order: Mapping[str, int],
+    block_id: str,
+    kind: str,
+    body: str,
+    actor: ReviewActor,
+    idempotency_key: str,
+    excerpt: str | None,
+    origin: str,
+) -> _FlagOpening:
+    if kind not in REVIEW_FLAG_KINDS:
+        raise _error("review-flag-kind")
+    if origin not in FLAG_ORIGINS:
+        raise _error("review-flag-origin")
+    body = _clean_text(body, "review-flag-body", MAX_FLAG_BODY_CHARS)
+    excerpt_text = _clean_text(
+        excerpt, "review-flag-excerpt", MAX_FLAG_EXCERPT_CHARS, required=False
+    )
+    key = _idempotency_key(idempotency_key, "review-flag-idempotency")
+    if block_id not in order:
+        raise _error("review-flag-block")
+    return _FlagOpening(
+        flag_id=_write_id("review-flag-open", project.id, source_plan_id, key=key),
+        source_plan_id=source_plan_id,
+        block_id=block_id,
+        kind=kind,
+        origin=origin,
+        body=body,
+        excerpt=excerpt_text,
+        actor=actor,
+    )
+
+
+def _require_replay(opening: _FlagOpening, events: Sequence[_FlagEvent]) -> None:
+    """An existing flag with this identity must be the one being opened."""
+
+    first = events[0]
+    if (
+        first.block_id != opening.block_id
+        or first.kind != opening.kind
+        or first.origin != opening.origin
+        or first.body != opening.body
+        or first.excerpt != opening.excerpt
+        or not _same_actor(first.row, opening.actor)
+    ):
+        raise _error("review-flag-idempotency-conflict")
+
+
+def _opening_row(
+    project: Any,
+    opening: _FlagOpening,
+    *,
+    target_revision_id: str | None,
+    target_version: int | None,
+) -> Any:
+    values: dict[str, Any] = {
+        "id": opening.flag_id,
+        "flag_id": opening.flag_id,
+        "sequence": 1,
+        "project_id": str(project.id),
+        "source_plan_id": opening.source_plan_id,
+        "block_id": opening.block_id,
+        "owner_user_id": project.user_id,
+        "action": "open",
+        "kind": opening.kind,
+        "origin": opening.origin,
+        **_actor_values(opening.actor),
+        "payload_json": {
+            "contract": _FLAG_CONTRACT,
+            "body": opening.body,
+            "excerpt": opening.excerpt,
+            "note": "",
+            "target_revision_id": target_revision_id,
+            "target_version": target_version,
+        },
+        "created_at": utc_now_db(),
+    }
+    return _seal(_FLAG_MODEL, values, _FLAG_RECEIPT)
+
+
 def _open_flag(
     project: Any,
     *,
@@ -570,62 +667,38 @@ def _open_flag(
     excerpt: str | None,
     origin: str,
 ) -> dict[str, Any]:
-    if kind not in REVIEW_FLAG_KINDS:
-        raise _error("review-flag-kind")
-    if origin not in FLAG_ORIGINS:
-        raise _error("review-flag-origin")
-    body = _clean_text(body, "review-flag-body", MAX_FLAG_BODY_CHARS)
-    excerpt_text = _clean_text(
-        excerpt, "review-flag-excerpt", MAX_FLAG_EXCERPT_CHARS, required=False
+    opening = _flag_opening(
+        project,
+        source_plan_id=source_plan_id,
+        order=order,
+        block_id=block_id,
+        kind=kind,
+        body=body,
+        actor=actor,
+        idempotency_key=idempotency_key,
+        excerpt=excerpt,
+        origin=origin,
     )
-    key = _idempotency_key(idempotency_key, "review-flag-idempotency")
-    if block_id not in order:
-        raise _error("review-flag-block")
-    flag_id = _write_id("review-flag-open", project.id, source_plan_id, key=key)
+    flag_id = opening.flag_id
 
     def replay() -> dict[str, Any] | None:
         events = _flag_histories(project, source_plan_id, [flag_id]).get(flag_id)
         if events is None:
             return None
-        first = events[0]
-        if (
-            first.block_id != block_id
-            or first.kind != kind
-            or first.origin != origin
-            or first.body != body
-            or first.excerpt != excerpt_text
-            or not _same_actor(first.row, actor)
-        ):
-            raise _error("review-flag-idempotency-conflict")
+        _require_replay(opening, events)
         return _flag_projection(events, order)
 
     existing = replay()
     if existing is not None:
         return existing
     target_revision_id, target_version = _active_target(source_plan_id, block_id)
-    values: dict[str, Any] = {
-        "id": flag_id,
-        "flag_id": flag_id,
-        "sequence": 1,
-        "project_id": str(project.id),
-        "source_plan_id": source_plan_id,
-        "block_id": block_id,
-        "owner_user_id": project.user_id,
-        "action": "open",
-        "kind": kind,
-        "origin": origin,
-        **_actor_values(actor),
-        "payload_json": {
-            "contract": _FLAG_CONTRACT,
-            "body": body,
-            "excerpt": excerpt_text,
-            "note": "",
-            "target_revision_id": target_revision_id,
-            "target_version": target_version,
-        },
-        "created_at": utc_now_db(),
-    }
-    if not _insert(_seal(_FLAG_MODEL, values, _FLAG_RECEIPT)):
+    row = _opening_row(
+        project,
+        opening,
+        target_revision_id=target_revision_id,
+        target_version=target_version,
+    )
+    if not _insert(row):
         existing = replay()
         if existing is None:
             raise _error("review-flag-persist-failed")
@@ -751,6 +824,11 @@ def carry_flags(
     the predecessor plan. Flag and event identities derive from the
     predecessor flag, so a replay inside a retried transition is idempotent.
     Returns the carried flags and those whose block left the plan.
+
+    Both plans' histories are read once, the new events are written in one
+    flush, and the successor's histories are read back and verified once.
+    The caller holds the active-plan lock, so no other writer can open a
+    flag on the successor meanwhile.
     """
 
     actor = ReviewActor(role="owner", user_id=project.user_id)
@@ -758,6 +836,15 @@ def carry_flags(
     carried: list[dict[str, object]] = []
     dropped: list[dict[str, object]] = []
     histories = _flag_histories(project, carry.predecessor_plan_id)
+    existing = _flag_histories(project, carry.successor_plan_id)
+    pointers = {
+        str(pointer.block_id): pointer
+        for pointer in _ACTIVE_MODEL.query.filter_by(
+            source_plan_id=carry.successor_plan_id
+        ).all()
+    }
+    rows: list[Any] = []
+    expected: dict[str, str] = {}
     for flag_id, events in sorted(
         histories.items(), key=lambda item: (item[1][0].created_at or "", item[0])
     ):
@@ -768,7 +855,7 @@ def carry_flags(
                 {"kind": "flag", "predecessor_id": flag_id, "reason": "block-excluded"}
             )
             continue
-        opened = _open_flag(
+        opening = _flag_opening(
             project,
             source_plan_id=carry.successor_plan_id,
             order=order,
@@ -780,18 +867,37 @@ def carry_flags(
             excerpt=first.excerpt or None,
             origin=first.origin,
         )
+        replayed = existing.get(opening.flag_id)
+        if replayed is not None:
+            _require_replay(opening, replayed)
+            opened_state = _STATE_AFTER[replayed[-1].action]
+            opened_sequence = replayed[-1].sequence
+        else:
+            pointer = pointers.get(opening.block_id)
+            rows.append(
+                _opening_row(
+                    project,
+                    opening,
+                    target_revision_id=(
+                        None if pointer is None else str(pointer.revision_id)
+                    ),
+                    target_version=None if pointer is None else int(pointer.version),
+                )
+            )
+            opened_state, opened_sequence = "open", 1
         state = _STATE_AFTER[head.action]
-        if state != "open" and opened["state"] == "open":
-            successor_flag_id = str(opened["id"])
+        wrote = replayed is None
+        if state != "open" and opened_state == "open":
+            wrote = True
             values: dict[str, Any] = {
                 "id": _write_id(
                     "review-flag-event",
                     project.id,
-                    successor_flag_id,
+                    opening.flag_id,
                     key=f"carry:{head.id}",
                 ),
-                "flag_id": successor_flag_id,
-                "sequence": int(opened["sequence"]) + 1,
+                "flag_id": opening.flag_id,
+                "sequence": opened_sequence + 1,
                 "project_id": str(project.id),
                 "source_plan_id": carry.successor_plan_id,
                 "block_id": moved.successor_block_id,
@@ -810,16 +916,34 @@ def carry_flags(
                 },
                 "created_at": utc_now_db(),
             }
-            if not _insert(_seal(_FLAG_MODEL, values, _FLAG_RECEIPT)):
-                raise _error("review-flag-carry-conflict")
+            rows.append(_seal(_FLAG_MODEL, values, _FLAG_RECEIPT))
+        if wrote:
+            # Only what this carry writes is checked; a replayed flag keeps
+            # whatever state it reached since, as it always did.
+            expected[opening.flag_id] = state
         carried.append(
             {
                 "predecessor_flag_id": flag_id,
                 "predecessor_sequence": head.sequence,
-                "successor_flag_id": str(opened["id"]),
+                "successor_flag_id": opening.flag_id,
                 "state": state,
             }
         )
+    if rows:
+        ensure_database_transaction()
+        session = _session()
+        try:
+            with session.begin_nested():
+                session.add_all(rows)
+                session.flush()
+        except IntegrityError as exc:
+            raise _error("review-flag-carry-conflict") from exc
+        written = _flag_histories(project, carry.successor_plan_id)
+        if any(
+            flag_id not in written or _STATE_AFTER[written[flag_id][-1].action] != state
+            for flag_id, state in expected.items()
+        ):
+            raise _error("review-flag-carry-conflict")
     return carried, dropped
 
 

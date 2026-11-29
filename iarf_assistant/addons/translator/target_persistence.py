@@ -50,6 +50,7 @@ from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
 from .rehydration_cache import TranslationRehydrationCache
+from .source_indexes import plan_block
 from .target_contract import (
     TARGET_BLOCK_RESULT_CONTRACT_VERSION,
     TargetBlockCandidate,
@@ -217,7 +218,7 @@ def _plan_and_block(
         or plan.snapshot.document_id != record.source_document_id
     ):
         raise BlockContractError("target-source-plan-pin")
-    block = next((item for item in plan.blocks if item.id == block_id), None)
+    block = plan_block(plan, block_id)
     if block is None:
         raise BlockContractError("target-block-owner")
     return plan, block
@@ -412,16 +413,18 @@ def _coerce_note(value: object, block_id: str, order_index: int) -> BlockNoteCan
     raise BlockContractError("block-note-shape")
 
 
-def _persist_target_notes(
+def _target_note_rows(
     source_plan: TranslationSourcePlanRecord,
     revision: TranslationTargetBlockRevision,
     block: Any,
     notes: Sequence[BlockNoteCandidate | Mapping[str, Any]],
     *,
     annotation_profile: object = ANNOTATION_PROFILE_RESTRAINED,
-) -> None:
+) -> tuple[TranslationTargetBlockNote, ...]:
+    """Validated, sealed translator-note rows of one revision, unsaved."""
+
     if not notes:
-        return
+        return ()
     if not notes_allowed_for_block(block):
         raise BlockContractError("block-note-attribute")
     # Translator notes belong to model output. A ``system`` revision is a
@@ -437,9 +440,10 @@ def _persist_target_notes(
         {block.id: revision.rendered_fragment},
         annotation_profile=annotation_profile,
     )
+    rows: list[TranslationTargetBlockNote] = []
     for note in normalized:
         created_at = utc_now_db()
-        db.session.add(
+        rows.append(
             TranslationTargetBlockNote(
                 project_id=source_plan.project_id,
                 source_plan_id=source_plan.id,
@@ -463,6 +467,7 @@ def _persist_target_notes(
                 ),
             )
         )
+    return tuple(rows)
 
 
 def persist_target_revision(
@@ -479,6 +484,45 @@ def persist_target_revision(
 ) -> TranslationTargetBlockRevision:
     """Append a valid target revision without committing the caller transaction."""
 
+    revision, note_rows = build_target_revision(
+        source_plan,
+        candidate,
+        target_language=target_language,
+        author_type=author_type,
+        author_user_id=author_user_id,
+        parent_revision_id=parent_revision_id,
+        verified_plan=verified_plan,
+        notes=notes,
+        annotation_profile=annotation_profile,
+    )
+    _ensure_database_transaction()
+    with db.session.begin_nested():
+        db.session.add(revision)
+        db.session.flush()
+        db.session.add_all(note_rows)
+        db.session.flush()
+    return revision
+
+
+def build_target_revision(
+    source_plan: TranslationSourcePlanRecord,
+    candidate: Mapping[str, Any] | TargetBlockCandidate,
+    *,
+    target_language: str,
+    author_type: str,
+    author_user_id: int | None = None,
+    parent_revision_id: str | None = None,
+    verified_plan: TranslationSourcePlan | None = None,
+    notes: Sequence[BlockNoteCandidate | Mapping[str, Any]] = (),
+    annotation_profile: object = ANNOTATION_PROFILE_RESTRAINED,
+) -> tuple[TranslationTargetBlockRevision, tuple[TranslationTargetBlockNote, ...]]:
+    """The revision and translator notes ``persist_target_revision`` writes.
+
+    Everything is validated and sealed here; nothing is added to the session,
+    so a candidate or note that fails leaves no trace. Add the revision before
+    its notes.
+    """
+
     normalized = normalize_target_candidate(candidate)
     plan, block = _plan_and_block(
         source_plan,
@@ -493,7 +537,6 @@ def persist_target_revision(
     payload, fragment, evidence, derived_text = _revision_payload(
         plan, source_plan, block, normalized, target_language=target_language
     )
-    _ensure_database_transaction()
     revision_id = str(uuid.uuid4())
     source_plan_hash = plan.plan_hash
     fingerprint = structural_fingerprint(plan, block)
@@ -561,18 +604,13 @@ def persist_target_revision(
             source_derived_target_text=derived_text,
         ),
     )
-    with db.session.begin_nested():
-        db.session.add(revision)
-        db.session.flush()
-        _persist_target_notes(
-            source_plan,
-            revision,
-            block,
-            notes,
-            annotation_profile=annotation_profile,
-        )
-        db.session.flush()
-    return revision
+    return revision, _target_note_rows(
+        source_plan,
+        revision,
+        block,
+        notes,
+        annotation_profile=annotation_profile,
+    )
 
 
 def persist_target_revision_share_attribution(
@@ -898,9 +936,7 @@ def rehydrate_target_block_notes(
         rows = tuple(sorted(rows, key=lambda row: (row.order_index, str(row.id))))
     if rows:
         plan = verified_plan or rehydrate_source_plan(source_plan)
-        block = next(
-            (item for item in plan.blocks if item.id == revision.block_id), None
-        )
+        block = plan_block(plan, revision.block_id)
         if block is None:
             raise BlockContractError("block-note-owner")
         if not notes_allowed_for_block(block):
@@ -1277,6 +1313,8 @@ def activate_initial_target_revisions(
         )
         pairs.append((pointer, alignment_pointer, revision, alignment))
 
+    from . import scholarly_review
+
     try:
         with db.session.begin_nested():
             db.session.add_all([item for pair in pairs for item in (pair[0], pair[1])])
@@ -1288,10 +1326,23 @@ def activate_initial_target_revisions(
                     revision=revision,
                     alignment=alignment,
                 )
-                block, candidate = note_contexts[revision.id]
-                _maintain_reader_notes_after_activation(
-                    source_plan, plan, block, revision, candidate, pointer,
+            try:
+                scholarly_review.maintain_reader_notes_after_initial_activations(
+                    cast(Any, source_plan.project),
+                    source_plan,
+                    plan,
+                    [
+                        (
+                            note_contexts[revision.id][0],
+                            revision,
+                            note_contexts[revision.id][1],
+                            pointer,
+                        )
+                        for pointer, _alignment_pointer, revision, _alignment in pairs
+                    ],
                 )
+            except scholarly_review.ScholarlyReviewError as exc:
+                raise BlockContractError("target-reader-note-maintenance") from exc
     except IntegrityError as exc:
         raise BlockContractError("target-active-conflict") from exc
     return tuple(pair[0] for pair in pairs)
@@ -1685,6 +1736,7 @@ __all__ = [
     "activate_initial_target_revisions",
     "activate_target_revision",
     "active_target_candidates",
+    "build_target_revision",
     "persist_target_revision",
     "persist_target_revision_share_attribution",
     "rehydrate_target_block_notes",

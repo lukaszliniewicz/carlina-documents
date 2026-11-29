@@ -80,6 +80,33 @@ _WRAPPED_METADATA_KEY = "__semantic_export_metadata_v1"
 _SOURCE_IDENTITY_CACHE_MAX_SIZE = 128
 _SOURCE_IDENTITY_CACHE: OrderedDict[str, None] = OrderedDict()
 _SOURCE_IDENTITY_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_DIGEST_CACHE_MAX_SIZE = 4
+_SNAPSHOT_DIGEST_CACHE: OrderedDict[int, tuple[str, str]] = OrderedDict()
+_SNAPSHOT_DIGEST_CACHE_LOCK = threading.Lock()
+
+
+def _snapshot_digest(snapshot: str) -> str:
+    """SHA-256 of a pinned source snapshot, computed once per string object.
+
+    A book's snapshot runs to megabytes, and plan-bound records check their
+    project pin on every write. The cache holds the string itself and
+    matches by identity, so an entry can only ever answer for the very same
+    immutable object, never for an equal-looking or reused address.
+    """
+
+    key = id(snapshot)
+    with _SNAPSHOT_DIGEST_CACHE_LOCK:
+        cached = _SNAPSHOT_DIGEST_CACHE.get(key)
+        if cached is not None and cached[0] is snapshot:
+            _SNAPSHOT_DIGEST_CACHE.move_to_end(key)
+            return cached[1]
+    digest = sha256_text(snapshot)
+    with _SNAPSHOT_DIGEST_CACHE_LOCK:
+        _SNAPSHOT_DIGEST_CACHE[key] = (snapshot, digest)
+        _SNAPSHOT_DIGEST_CACHE.move_to_end(key)
+        while len(_SNAPSHOT_DIGEST_CACHE) > _SNAPSHOT_DIGEST_CACHE_MAX_SIZE:
+            _SNAPSHOT_DIGEST_CACHE.popitem(last=False)
+    return digest
 
 
 def source_attestation_for_project(
@@ -320,6 +347,25 @@ def _verify_source_identity(plan: TranslationSourcePlan) -> None:
             _SOURCE_IDENTITY_CACHE.popitem(last=False)
 
 
+def verify_source_plan_identity(plan: TranslationSourcePlan) -> None:
+    """Run the source identity gate ``persist_source_plan`` applies, without writing.
+
+    A caller can verify an immutable plan before it takes the writer lock;
+    the persisting call then finds the success memoized under the same full
+    DTO digest. A failure is never memoized.
+    """
+
+    if not isinstance(plan, TranslationSourcePlan):
+        raise BlockContractError("plan-type")
+    try:
+        plan = TranslationSourcePlan.from_dict(plan.to_dict())
+    except BlockContractError:
+        raise
+    except Exception as exc:
+        raise BlockContractError("plan-dto-invalid") from exc
+    _verify_source_identity(plan)
+
+
 def _project_pin_compatible(project: TranslationProject, plan: TranslationSourcePlan) -> None:
     snapshot = plan.snapshot
     if project.document_id is not None and project.document_id != snapshot.document_id:
@@ -495,7 +541,7 @@ def _rehydrate(record: TranslationSourcePlanRecord) -> TranslationSourcePlan:
     if source_attestation.resource_id != record.source_document_id:
         raise BlockContractError("persisted-attestation-resource")
     planner_settings = _json_mapping(record.planner_settings, "persisted-settings")
-    if not isinstance(record.source_content_hash, str) or sha256_text(project.source_snapshot) != record.source_content_hash:
+    if not isinstance(record.source_content_hash, str) or _snapshot_digest(project.source_snapshot) != record.source_content_hash:
         raise BlockContractError("persisted-project-source-hash")
     captured = _iso_utc(record.snapshot_captured_at, "persisted-captured-at")
     updated = _iso_utc(record.source_updated_at, "persisted-source-updated-at") if record.source_updated_at is not None else None
@@ -655,7 +701,7 @@ def verify_source_plan_binding(
             project.document_id != record.source_document_id
             or project.source_content_hash != record.source_content_hash
             or not isinstance(record.source_content_hash, str)
-            or sha256_text(project.source_snapshot) != record.source_content_hash
+            or _snapshot_digest(project.source_snapshot) != record.source_content_hash
         ):
             raise BlockContractError("persisted-project-source-pin")
         if record.contract_version != SOURCE_PLAN_CONTRACT_VERSION:
@@ -824,13 +870,19 @@ def persist_source_plan(project: TranslationProject, plan: TranslationSourcePlan
             _pin_project(project, plan, captured_at)
             db.session.add(record)
             db.session.flush()
+            # Every block, then every anchor: one flush each instead of one
+            # per block. An anchor's key names its block, so blocks go first.
             global_offset = 0
+            block_records = []
+            anchor_records = []
             for block in plan.blocks:
                 block_record = _make_block_record(record, plan, block)
-                db.session.add(block_record)
-                db.session.flush()
-                db.session.add_all(_make_anchor_records(record, block_record, block, global_offset))
+                block_records.append(block_record)
+                anchor_records.extend(_make_anchor_records(record, block_record, block, global_offset))
                 global_offset += len(block.anchors)
+            db.session.add_all(block_records)
+            db.session.flush()
+            db.session.add_all(anchor_records)
             db.session.flush()
             _ensure_initial_active_pointer(project, record)
     except IntegrityError as exc:
@@ -877,4 +929,5 @@ __all__ = [
     "rehydrate_source_plan",
     "require_active_source_plan",
     "source_attestation_for_project",
+    "verify_source_plan_identity",
 ]

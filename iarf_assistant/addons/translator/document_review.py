@@ -157,6 +157,44 @@ def _bounded_result(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _bounded_page(
+    value: dict[str, Any], *, offset: int, limit: int, total: int, fingerprint: str
+) -> dict[str, Any]:
+    """Shorten an oversized page from its end instead of failing.
+
+    Items keep their order and the cursor resumes at the first item left
+    out, so a caller that follows ``next_cursor`` still reads every block.
+    Only a single item that alone exceeds the bound fails.
+    """
+
+    items = cast(list[dict[str, Any]], value["items"])
+    if len(_json_bytes(value)) <= MAX_SERIALIZED_RESULT_BYTES or len(items) <= 1:
+        return _bounded_result(value)
+    sizes = [len(_json_bytes(item)) + 1 for item in items]
+    budget = MAX_SERIALIZED_RESULT_BYTES - len(_json_bytes({**value, "items": []}))
+    keep = 0
+    while keep < len(items) and budget - sizes[keep] >= 0:
+        budget -= sizes[keep]
+        keep += 1
+    keep = max(keep, 1)
+    while True:
+        next_offset = offset + keep if offset + keep < total else None
+        page = {
+            **value,
+            "items": items[:keep],
+            "pagination": _pagination(
+                offset=offset,
+                limit=limit,
+                total=total,
+                next_offset=next_offset,
+                fingerprint=fingerprint,
+            ),
+        }
+        if keep == 1 or len(_json_bytes(page)) <= MAX_SERIALIZED_RESULT_BYTES:
+            return _bounded_result(page)
+        keep -= 1
+
+
 def _safe_key(key: object) -> bool:
     if not isinstance(key, str):
         return False
@@ -1510,7 +1548,15 @@ def review_fetch(
             item["previous_translation"] = previous[item["id"]]
     if include_research and context.dossier_summary is not None:
         result["research_dossier"] = context.dossier_summary
-    return _bounded_result(result)
+    # Earlier translations of merged blocks can add up to 16,000 characters
+    # per block, so a full page may outgrow the bound; it is shortened.
+    return _bounded_page(
+        result,
+        offset=offset,
+        limit=limit,
+        total=len(selected),
+        fingerprint=fingerprint,
+    )
 
 
 def review_source_pages(

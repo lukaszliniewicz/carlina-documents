@@ -32,13 +32,14 @@ from .glossary_contract import (
     GlossaryVerification,
 )
 from .glossary_persistence import (
-    GlossaryOccurrenceIndex,
     create_glossary_concept,
+    create_glossary_proposals,
     find_glossary_revisions_for_term,
-    lock_glossary_proposal_as_owner,
     glossary_occurrence_index,
+    lock_glossary_proposal_as_owner,
     persist_glossary_occurrences,
     persist_glossary_revision,
+    persist_new_revision_occurrences,
     rehydrate_glossary_revision,
     verify_glossary_active,
 )
@@ -181,9 +182,21 @@ def _current_revisions(record: Any) -> list[tuple[Any, bool]]:
         return []
     link_map = _dossier_links_map(record)
     rejected_keys = _rejected_suggestion_keys(record)
+    # One read of the plan's lock pointers instead of a lookup per concept,
+    # most of which find none.
+    actives = {
+        active.concept_id: active
+        for active in db.session.scalars(
+            select(TranslationGlossaryActive)
+            .join(TranslationGlossaryConcept,
+                  TranslationGlossaryConcept.id == TranslationGlossaryActive.concept_id)
+            .where(TranslationGlossaryConcept.source_plan_id == record.id,
+                   TranslationGlossaryConcept.project_id == record.project_id)
+        )
+    }
     result: list[tuple[Any, bool]] = []
     for revision in latest:
-        active = db.session.get(TranslationGlossaryActive, revision.concept_id)
+        active = actives.get(revision.concept_id)
         if active is not None:
             result.append((verify_glossary_active(active), True))
         elif revision.revision_state != "proposal" or _is_hidden_link(revision, record, link_map, rejected_keys):
@@ -734,44 +747,24 @@ def _carried_usage(
     return {**copy.deepcopy(usage), "observations": moved}, dropped
 
 
-# Validation failures of one span, raised before anything is written.
+# Validation failures of one span, raised before anything is written. An
+# observation can outlive a later edit of the source term, and such a span no
+# longer validates: it is skipped, not carried, and counted. Any other
+# failure, such as a corrupt revision or a locked database, aborts.
 _STALE_OCCURRENCE_CODES = frozenset({
     "glossary-occurrence-owner", "glossary-occurrence-range",
     "glossary-occurrence-term", "glossary-occurrence-anchor",
 })
 
 
-def _carried_occurrences(revision: Any, usage: dict[str, object] | None, plan: Any,
-                         index: GlossaryOccurrenceIndex) -> tuple[int, int]:
-    """Rewrite occurrence rows from the carried observations.
-
-    An observation can outlive a later edit of the source term, and such a
-    span no longer validates. It is skipped, not carried, and counted. Any
-    other failure, such as a corrupt revision or a locked database, aborts.
-    """
-    coordinates = [
+def _observation_coordinates(usage: dict[str, object] | None) -> list[dict[str, object]]:
+    """Occurrence coordinates of carried observations."""
+    return [
         {"coordinate_system": "source_projection", "block_id": item["block_id"],
          "anchor_id": item.get("anchor_id"), "start_offset": item["start_offset"],
          "end_offset": item["end_offset"]}
         for item in cast(list[dict[str, Any]], (usage or {}).get("observations") or [])
     ]
-    if not coordinates:
-        return 0, 0
-    try:
-        return len(persist_glossary_occurrences(revision, coordinates, verified_plan=plan, index=index)), 0
-    except BlockContractError as exc:
-        if exc.code not in _STALE_OCCURRENCE_CODES:
-            raise
-    written = skipped = 0
-    for coordinate in coordinates:
-        try:
-            written += len(persist_glossary_occurrences(revision, [coordinate], verified_plan=plan,
-                                                        index=index))
-        except BlockContractError as exc:
-            if exc.code not in _STALE_OCCURRENCE_CODES:
-                raise
-            skipped += 1
-    return written, skipped
 
 
 def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_plan: Any,
@@ -794,32 +787,57 @@ def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_
             or carry.predecessor_plan_id != predecessor_record.id
             or carry.successor_plan_id != successor_record.id):
         raise BlockContractError("glossary-carry-scope")
+    # Hold the plan's concepts and revisions in the session while they are
+    # verified, so a revision's concept and lineage are found without a read
+    # each. The session keeps only rows something still references.
+    loaded = (
+        db.session.scalars(select(TranslationGlossaryConcept).where(
+            TranslationGlossaryConcept.source_plan_id == predecessor_record.id)).all(),
+        db.session.scalars(select(TranslationGlossaryRevision).where(
+            TranslationGlossaryRevision.source_plan_id == predecessor_record.id)).all(),
+    )
     current = _current_revisions(predecessor_record)
     if current and TranslationGlossaryConcept.query.filter_by(
             source_plan_id=successor_record.id).first() is not None:
         raise BlockContractError("glossary-carry-target-not-empty")
     if not current:
         return ()
-    carried: list[CarriedGlossaryConcept] = []
-    # One lookup of the successor's blocks and anchors serves every concept.
-    index = glossary_occurrence_index(successor_record, successor_plan)
-    for revision, locked in current:
+    moved_payloads: list[tuple[GlossaryPayload, dict[str, object] | None, int]] = []
+    for revision, _locked in current:
         payload = rehydrate_glossary_revision(revision, predecessor_record)
         usage, dropped = _carried_usage(payload.usage, carry)
-        moved = GlossaryPayload(source_term=payload.source_term, target_term=payload.target_term,
-                                notes=payload.notes, scope=payload.scope, usage=usage)
-        concept = create_glossary_concept(successor_record, scope=payload.scope)
-        head = persist_glossary_revision(successor_record, concept, payload=moved,
-                                         author_type="system" if locked else revision.author_type,
-                                         revision_state="proposal")
+        moved_payloads.append((GlossaryPayload(
+            source_term=payload.source_term, target_term=payload.target_term,
+            notes=payload.notes, scope=payload.scope, usage=usage), usage, dropped))
+    created = create_glossary_proposals(successor_record, [
+        (moved, "system" if locked else revision.author_type)
+        for (revision, locked), (moved, _usage, _dropped)
+        in zip(current, moved_payloads, strict=True)
+    ])
+    heads = []
+    for (_revision, locked), (moved, _usage, _dropped), (concept, head) in zip(
+            current, moved_payloads, created, strict=True):
         if locked:
+            # The owner's own save, one concept at a time: a lock is only
+            # ever minted by winning its approval request.
             head = lock_glossary_proposal_as_owner(successor_record, concept, head, moved,
                                                    expected_active_version=0)
-        occurrences, skipped = _carried_occurrences(head, usage, successor_plan, index)
-        carried.append(CarriedGlossaryConcept(
+        heads.append(head)
+    # One lookup of the successor's blocks and anchors serves every concept.
+    counts = persist_new_revision_occurrences(
+        [(head, _observation_coordinates(usage))
+         for head, (_moved, usage, _dropped) in zip(heads, moved_payloads, strict=True)],
+        verified_plan=successor_plan,
+        index=glossary_occurrence_index(successor_record, successor_plan),
+        skip_codes=_STALE_OCCURRENCE_CODES,
+    )
+    del loaded
+    return tuple(
+        CarriedGlossaryConcept(
             predecessor_concept_id=revision.concept_id, predecessor_revision_id=revision.id,
             predecessor_record_hash=revision.record_hash, successor_concept_id=concept.id,
             successor_revision_id=head.id, successor_revision_number=head.revision_number,
-            locked=locked, relocked=locked, occurrence_count=occurrences,
-            dropped_observation_count=dropped, skipped_occurrence_count=skipped))
-    return tuple(carried)
+            locked=locked, relocked=locked, occurrence_count=written,
+            dropped_observation_count=dropped, skipped_occurrence_count=skipped)
+        for (revision, locked), (_moved, _usage, dropped), (concept, _proposal), head, (written, skipped)
+        in zip(current, moved_payloads, created, heads, counts, strict=True))

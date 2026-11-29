@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -594,6 +595,39 @@ def test_large_plan_review_projections_are_scoped_and_chunked(
     assert {block_id for block_ids in note_calls for block_id in block_ids} == {
         block.id for block in plan.blocks
     }
+
+
+def test_oversized_fetch_page_is_shortened_and_resumable(
+    app, monkeypatch: pytest.MonkeyPatch
+):
+    project = _project()
+    plan = _plan(project)
+    last = len(plan.blocks)
+    full = review_fetch(project, order_start=1, order_end=last)
+    assert full["pagination"]["has_more"] is False
+    size = len(
+        json.dumps(full, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
+    monkeypatch.setitem(
+        review_fetch.__globals__, "MAX_SERIALIZED_RESULT_BYTES", size - 1
+    )
+
+    orders, cursor, pages = [], None, 0
+    while True:
+        page = review_fetch(project, order_start=1, order_end=last, cursor=cursor)
+        pages += 1
+        assert page["pagination"]["total"] == last
+        orders.extend(item["order"] for item in page["items"])
+        cursor = page["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+    assert pages > 1
+    assert orders == [item["order"] for item in full["items"]]
+
+    monkeypatch.setitem(review_fetch.__globals__, "MAX_SERIALIZED_RESULT_BYTES", 64)
+    with pytest.raises(DocumentReviewError) as single:
+        review_fetch(project, order_start=1, order_end=last)
+    assert single.value.code == "review-result-too-large"
 
 
 def test_nfkc_casefold_and_expanded_offsets_cover_original_text():
