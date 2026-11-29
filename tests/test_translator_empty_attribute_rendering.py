@@ -24,6 +24,7 @@ from iarf_assistant.addons.translator.target_contract import TargetBlockCandidat
 
 TRANSLATIONS = {
     "A caption.": "Une légende.",
+    "A figure  here.": "Une figure ici.",
     "Map": "Carte",
     "Text.": "Texte.",
     'A <span r="1"></span> b.': 'Un <span r="1"></span> b.',
@@ -94,6 +95,11 @@ def _candidates(plan: TranslationSourcePlan) -> dict[str, TargetBlockCandidate]:
             f'<figure><img src="a.png" alt=""/>'
             f"<figcaption {LANG}>Une légende.</figcaption></figure>",
             id="decorative-figure",
+        ),
+        pytest.param(
+            '<p>A figure <img src="a.png" alt=""/> here.</p>',
+            f'<p {LANG}>Une figure<img src="a.png" alt=""/> ici.</p>',
+            id="decorative-inline-image",
         ),
         pytest.param(
             '<p>Text.</p><img src="a.png" alt=""/><img src="b.png" alt="Map"/>',
