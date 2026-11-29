@@ -630,18 +630,28 @@ replay.
 
 SQLite has one writer for the whole database, so every other write waits while
 a correction holds it, and a correction holds it briefly. The successor plan is
-built and verified before the writer is taken. The correction then takes the active-plan pointer lock,
-checks again that the plan, its version and the absence of an active operation
-still hold, and writes. Each carry routine reads the predecessor's rows table by
-table, verifies them in memory and writes each table in one batch. Every carried
-record keeps its own receipt bound to the successor plan, built by the same code
-that persists a single record, and the checks that follow a write, such as
-activating the carried targets or confirming each reopened flag's state, run
-once over the whole plan. Block lookups and structural fingerprints are indexed
-once per plan for the whole correction. The number of statements therefore does
-not grow with the book, and the work grows with the records carried.
-Locked glossary terms are the exception: each is locked again through the
-owner's approval path, one concept at a time.
+built and verified before the writer is taken. In WAL mode, which the
+application always uses, the predecessor's targets, glossary, reader notes and
+flags are then read and verified too, inside one deferred transaction, so they
+all come from one snapshot. Taking the active-plan pointer lock upgrades that
+transaction to the writer. SQLite grants the upgrade only if nothing was
+committed after the snapshot began, so a granted upgrade proves that the records
+read are the records under the lock. If anything was committed meanwhile, or
+another writer holds the lock, SQLite refuses at once; the correction rolls the
+snapshot back, takes the lock first and reads afterwards, as it does outside WAL
+mode. Under the lock it checks again that the plan, its version and the absence
+of an active operation still hold, and writes.
+
+Each carry routine reads the predecessor's rows table by table, unless the
+snapshot already did, verifies them in memory and writes each table in one
+batch. Every carried record keeps its own receipt bound to the successor plan,
+built by the same code that persists a single record, and the checks that follow
+a write, such as activating the carried targets or confirming each reopened
+flag's state, run once over the whole plan. Block lookups and structural
+fingerprints are indexed once per plan for the whole correction. The number of
+statements therefore does not grow with the book, and the work grows with the
+records carried. Locked glossary terms are the exception: each is locked again
+through the owner's approval path, one concept at a time.
 
 Block identities stay plan-scoped. Every carried receipt binds its plan, and an
 anchor must not cross plan versions, so a stable block identity across plans

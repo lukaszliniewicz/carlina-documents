@@ -5,6 +5,9 @@ glossary concept, one flag and one and a half reader notes per block) is
 corrected once. The statement count of the correction is pinned here; the
 wall-clock benchmark runs only when ``CARLINA_CORRECTION_BENCHMARK`` names the
 block counts to time, for example ``CARLINA_CORRECTION_BENCHMARK=100,300``.
+Both run on a WAL database, as the application does, so the correction reads
+the predecessor's records before it takes the writer, and the reported
+writer time covers only what remains under the lock.
 """
 
 from __future__ import annotations
@@ -34,6 +37,14 @@ _scholarly = import_module(f"{_TRANSLATOR}.scholarly_review")
 _working_glossary = import_module(f"{_TRANSLATOR}.working_glossary")
 
 pytestmark = pytest.mark.usefixtures("fixture_app")
+
+
+@pytest.fixture(autouse=True)
+def _wal_journal(fixture_app: Flask) -> None:  # noqa: F811
+    """Correct on a WAL database, as the application does."""
+
+    with db.engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
 
 
 @dataclass
@@ -144,6 +155,7 @@ class _Timing:
     cpu: float
     writer: float
     statements: int
+    early_reads: bool
 
 
 def _timed_correction(book: _Book, key: str) -> tuple[_Timing, dict[str, Any]]:
@@ -154,6 +166,12 @@ def _timed_correction(book: _Book, key: str) -> tuple[_Timing, dict[str, Any]]:
     """
 
     marks: dict[str, float] = {}
+    handed: list[Any] = []
+    carry = _corrections._carry_plan_state
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        handed.append(kwargs.get("prefetched"))
+        return carry(*args, **kwargs)
 
     def on_execute(*args: Any) -> None:
         statement = str(args[2]).lstrip().upper()
@@ -166,11 +184,13 @@ def _timed_correction(book: _Book, key: str) -> tuple[_Timing, dict[str, Any]]:
     db.session.expire_all()
     event.listen(db.engine, "before_cursor_execute", on_execute)
     event.listen(db.engine, "commit", on_commit)
+    _corrections._carry_plan_state = recording
     started, cpu_started = time.perf_counter(), time.process_time()
     try:
         with _query_metrics.measure_queries() as metrics:
             result = _merge_first_pair(current_app, book, key)
     finally:
+        _corrections._carry_plan_state = carry
         event.remove(db.engine, "before_cursor_execute", on_execute)
         event.remove(db.engine, "commit", on_commit)
     timing = _Timing(
@@ -178,6 +198,7 @@ def _timed_correction(book: _Book, key: str) -> tuple[_Timing, dict[str, Any]]:
         cpu=time.process_time() - cpu_started,
         writer=marks["commit"] - marks["lock"],
         statements=metrics.statement_count,
+        early_reads=bool(handed) and handed[0] is not None,
     )
     return timing, result
 
@@ -195,6 +216,7 @@ def test_correction_statements_do_not_grow_with_the_book():
         assert carried["glossary_concepts"] == blocks
         assert carried["reader_notes"] == blocks + blocks // 2
         assert carried["flags"] == blocks
+        assert timing.early_reads
         counts.append(timing.statements)
     assert counts[1] == counts[0]
 
@@ -212,7 +234,8 @@ def test_correction_benchmark():
         )
         counts = result["carried"]["counts"]
         print(
-            f"\n{blocks} blocks: writer held {timing.writer:.2f} s, "
+            f"\n{blocks} blocks: writer held {timing.writer:.2f} s "
+            f"({'after' if timing.early_reads else 'before'} the reads), "
             f"wall {timing.wall:.2f} s, cpu {timing.cpu:.2f} s, "
             f"{timing.statements} statements, targets={counts['targets']} "
             f"glossary={counts['glossary_concepts']} "

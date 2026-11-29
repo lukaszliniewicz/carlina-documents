@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import html
+import logging
+import sqlite3
 import threading
 import unicodedata
 import uuid
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from sqlalchemy import text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import joinedload, selectinload
 
 from carlina.core.utc import utc_iso, utc_now_db
@@ -59,11 +61,18 @@ from .operations import (
     reconcile_expired_active_operation,
 )
 from .rehydration_cache import TranslationRehydrationCache
-from .review_records import carry_flags, flag_summaries
+from .review_records import (
+    LoadedFlagHistories,
+    carry_flags,
+    flag_summaries,
+    load_flag_histories,
+)
 from .scholarly_review import (
+    LoadedReaderNotes,
     ScholarlyReviewError,
     carry_glossary_suggestions,
     carry_reader_notes,
+    load_reader_notes,
     reader_note_summaries,
 )
 from .shared_glossary import SharedGlossaryError, carry_binding
@@ -94,7 +103,7 @@ from .target_persistence import (
     verify_active_pair,
 )
 from .target_validation import validate_target_candidate
-from .working_glossary import carry_glossary
+from .working_glossary import LoadedGlossary, carry_glossary, load_glossary
 
 CORRECTION_RECEIPT_CONTRACT = "translation-source-plan-correction-v1"
 _CORRECTION_RECEIPT_PURPOSE = "translator-source-plan-correction-receipt-v1"
@@ -471,6 +480,156 @@ def _joined_candidate(
     )
 
 
+class LoadedTargets:
+    """Active targets of one plan with everything verifying them reads.
+
+    The pointers, every revision of the plan (a revision's parents are
+    verified with it), the active alignments with their groups and spans,
+    and the translator notes of the active revisions are read in a few
+    statements and kept referenced, so the session holds them. ``verified``
+    checks one block's active pair once and remembers only a success: a
+    failure is raised again wherever the carry needs that block.
+
+    The rows are only as current as the transaction they were read in; a
+    caller that reads them before taking the active-plan lock must prove
+    that nothing was committed since, as an owner correction does.
+    """
+
+    def __init__(
+        self,
+        record: TranslationSourcePlanRecord,
+        plan: TranslationSourcePlanValue,
+    ) -> None:
+        self.record = record
+        self.plan = plan
+        self.pointers = list(
+            TranslationTargetBlockActive.query.populate_existing()
+            .filter_by(source_plan_id=record.id)
+            .order_by(TranslationTargetBlockActive.block_id)
+            .all()
+        )
+        self.pointer_by_block = {pointer.block_id: pointer for pointer in self.pointers}
+        self.alignment_pointers = {
+            pointer.block_id: pointer
+            for pointer in TranslationTargetAlignmentActive.query.populate_existing()
+            .filter(TranslationTargetAlignmentActive.source_plan_id == record.id)
+            .all()
+            if pointer.block_id in self.pointer_by_block
+        }
+        self.revisions = (
+            {
+                row.id: row
+                for row in TranslationTargetBlockRevision.query.populate_existing()
+                .filter(TranslationTargetBlockRevision.source_plan_id == record.id)
+                .all()
+            }
+            if self.pointers
+            else {}
+        )
+        active_revision_ids = {pointer.revision_id for pointer in self.pointers}
+        self.note_rows: dict[str, list[TranslationTargetBlockNote]] = {}
+        if self.pointers:
+            for row in (
+                TranslationTargetBlockNote.query.filter(
+                    TranslationTargetBlockNote.source_plan_id == record.id
+                )
+                .order_by(
+                    TranslationTargetBlockNote.order_index, TranslationTargetBlockNote.id
+                )
+                .all()
+            ):
+                if row.revision_id in active_revision_ids:
+                    self.note_rows.setdefault(row.revision_id, []).append(row)
+        self.alignments = (
+            {
+                row.id: row
+                for row in TranslationAlignmentRevision.query.populate_existing()
+                .join(
+                    TranslationTargetAlignmentActive,
+                    TranslationTargetAlignmentActive.alignment_revision_id
+                    == TranslationAlignmentRevision.id,
+                )
+                .filter(
+                    TranslationTargetAlignmentActive.source_plan_id == record.id,
+                    TranslationAlignmentRevision.source_plan_id == record.id,
+                )
+                .options(
+                    selectinload(cast(Any, TranslationAlignmentRevision).groups),
+                    joinedload(cast(Any, TranslationAlignmentRevision).span_set).selectinload(
+                        cast(Any, TranslationTargetSpanSet).spans
+                    ),
+                )
+                .all()
+            }
+            if self.alignment_pointers
+            else {}
+        )
+        self.cache = TranslationRehydrationCache()
+        self._verified: dict[str, _VerifiedTarget] = {}
+
+    def verified(self, block_id: str) -> _VerifiedTarget:
+        known = self._verified.get(block_id)
+        if known is not None:
+            return known
+        pointer = self.pointer_by_block[block_id]
+        alignment_pointer = self.alignment_pointers.get(block_id)
+        revision = self.revisions.get(pointer.revision_id)
+        alignment = (
+            None
+            if alignment_pointer is None
+            else self.alignments.get(alignment_pointer.alignment_revision_id)
+        )
+        if alignment_pointer is None or revision is None or alignment is None:
+            raise BlockContractError("source-plan-correction-reuse-pair")
+        verify_active_pair(
+            pointer,
+            alignment_pointer,
+            revision=revision,
+            alignment=alignment,
+        )
+        candidate = rehydrate_target_revision(
+            revision,
+            self.record,
+            verified_plan=self.plan,
+            verification_cache=self.cache,
+        )
+        rehydrate_alignment_revision(
+            alignment,
+            self.record,
+            verified_plan=self.plan,
+            verification_cache=self.cache,
+        )
+        rows = tuple(self.note_rows.get(revision.id, ()))
+        notes = (
+            tuple(
+                rehydrate_target_block_notes(
+                    revision,
+                    self.record,
+                    rows=list(rows),
+                    verified_plan=self.plan,
+                    verification_cache=self.cache,
+                )
+            )
+            if rows
+            else ()
+        )
+        target = _VerifiedTarget(revision, candidate, rows, notes)
+        self._verified[block_id] = target
+        return target
+
+    def prefetch(self, block_ids: Collection[str]) -> None:
+        """Verify the active targets of ``block_ids`` ahead of the carry."""
+
+        for pointer in self.pointers:
+            if pointer.block_id in block_ids:
+                try:
+                    self.verified(pointer.block_id)
+                except BlockContractError:
+                    # Left for the carry, which raises or falls back exactly
+                    # where it would have without this pass.
+                    continue
+
+
 def carry_active_targets(
     predecessor_record: TranslationSourcePlanRecord,
     successor_record: TranslationSourcePlanRecord,
@@ -478,6 +637,7 @@ def carry_active_targets(
     *,
     predecessor: TranslationSourcePlanValue,
     successor: TranslationSourcePlanValue,
+    loaded: LoadedTargets | None = None,
 ) -> CarriedTargets:
     """Repersist each verified active target that still fits its block.
 
@@ -493,122 +653,14 @@ def carry_active_targets(
 
     predecessor_blocks = {block.id: block for block in predecessor.blocks}
     successor_blocks = {block.id: block for block in successor.blocks}
-    # Everything verification reads is loaded here, a few statements for the
-    # whole plan, and kept referenced so the session holds it: every
-    # revision of the plan (a revision's parents are verified with it), the
-    # active alignments with their groups and spans, and the translator
-    # notes of the active revisions.
-    pointers = list(
-        TranslationTargetBlockActive.query.populate_existing()
-        .filter_by(source_plan_id=predecessor_record.id)
-        .order_by(TranslationTargetBlockActive.block_id)
-        .all()
-    )
-    pointer_by_block = {pointer.block_id: pointer for pointer in pointers}
-    alignment_pointers = {
-        pointer.block_id: pointer
-        for pointer in TranslationTargetAlignmentActive.query.populate_existing()
-        .filter(
-            TranslationTargetAlignmentActive.source_plan_id == predecessor_record.id
-        )
-        .all()
-        if pointer.block_id in pointer_by_block
-    }
-    revisions = (
-        {
-            row.id: row
-            for row in TranslationTargetBlockRevision.query.populate_existing()
-            .filter(TranslationTargetBlockRevision.source_plan_id == predecessor_record.id)
-            .all()
-        }
-        if pointers
-        else {}
-    )
-    active_revision_ids = {pointer.revision_id for pointer in pointers}
-    note_rows: dict[str, list[TranslationTargetBlockNote]] = {}
-    if pointers:
-        for row in (
-            TranslationTargetBlockNote.query.filter(
-                TranslationTargetBlockNote.source_plan_id == predecessor_record.id
-            )
-            .order_by(
-                TranslationTargetBlockNote.order_index, TranslationTargetBlockNote.id
-            )
-            .all()
-        ):
-            if row.revision_id in active_revision_ids:
-                note_rows.setdefault(row.revision_id, []).append(row)
-    alignments = (
-        {
-            row.id: row
-            for row in TranslationAlignmentRevision.query.populate_existing()
-            .join(
-                TranslationTargetAlignmentActive,
-                TranslationTargetAlignmentActive.alignment_revision_id
-                == TranslationAlignmentRevision.id,
-            )
-            .filter(
-                TranslationTargetAlignmentActive.source_plan_id
-                == predecessor_record.id,
-                TranslationAlignmentRevision.source_plan_id == predecessor_record.id,
-            )
-            .options(
-                selectinload(cast(Any, TranslationAlignmentRevision).groups),
-                joinedload(cast(Any, TranslationAlignmentRevision).span_set).selectinload(
-                    cast(Any, TranslationTargetSpanSet).spans
-                ),
-            )
-            .all()
-        }
-        if alignment_pointers
-        else {}
-    )
-    verification_cache = TranslationRehydrationCache()
-
-    def verified(block_id: str) -> _VerifiedTarget:
-        pointer = pointer_by_block[block_id]
-        alignment_pointer = alignment_pointers.get(block_id)
-        revision = revisions.get(pointer.revision_id)
-        alignment = (
-            None
-            if alignment_pointer is None
-            else alignments.get(alignment_pointer.alignment_revision_id)
-        )
-        if alignment_pointer is None or revision is None or alignment is None:
-            raise BlockContractError("source-plan-correction-reuse-pair")
-        verify_active_pair(
-            pointer,
-            alignment_pointer,
-            revision=revision,
-            alignment=alignment,
-        )
-        candidate = rehydrate_target_revision(
-            revision,
-            predecessor_record,
-            verified_plan=predecessor,
-            verification_cache=verification_cache,
-        )
-        rehydrate_alignment_revision(
-            alignment,
-            predecessor_record,
-            verified_plan=predecessor,
-            verification_cache=verification_cache,
-        )
-        rows = tuple(note_rows.get(revision.id, ()))
-        notes = (
-            tuple(
-                rehydrate_target_block_notes(
-                    revision,
-                    predecessor_record,
-                    rows=list(rows),
-                    verified_plan=predecessor,
-                    verification_cache=verification_cache,
-                )
-            )
-            if rows
-            else ()
-        )
-        return _VerifiedTarget(revision, candidate, rows, notes)
+    if loaded is None:
+        loaded = LoadedTargets(predecessor_record, predecessor)
+    elif loaded.record.id != predecessor_record.id or loaded.plan is not predecessor:
+        raise BlockContractError("source-plan-correction-reuse-scope")
+    pointers = loaded.pointers
+    pointer_by_block = loaded.pointer_by_block
+    verification_cache = loaded.cache
+    verified = loaded.verified
 
     planned: list[_CarriedTarget] = []
     for pointer in pointers:
@@ -1139,6 +1191,116 @@ def previous_translations(
     return result
 
 
+@dataclass(frozen=True)
+class _PredecessorState:
+    """Predecessor records read and verified before the writer is taken."""
+
+    targets: LoadedTargets | None = None
+    glossary: LoadedGlossary | None = None
+    reader_notes: LoadedReaderNotes | None = None
+    flags: LoadedFlagHistories | None = None
+
+
+def _best_effort[T](load: Callable[[], T]) -> T | None:
+    try:
+        return load()
+    except Exception:  # noqa: BLE001
+        # Whatever failed, the locked carry reads this part again and fails
+        # exactly where, and with what, it would have without the early read.
+        return None
+
+
+def _load_predecessor_state(
+    project: Any,
+    record: TranslationSourcePlanRecord,
+    plan: TranslationSourcePlanValue,
+    block_map: Mapping[str, str | None],
+) -> _PredecessorState:
+    targets = _best_effort(lambda: LoadedTargets(record, plan))
+    if targets is not None:
+        kept = {block_id for block_id, successor in block_map.items() if successor}
+        _best_effort(lambda: targets.prefetch(kept))
+    return _PredecessorState(
+        targets=targets,
+        glossary=_best_effort(lambda: load_glossary(record)),
+        reader_notes=_best_effort(lambda: load_reader_notes(project, record.id)),
+        flags=_best_effort(lambda: load_flag_histories(project, record.id)),
+    )
+
+
+def _snapshot_reads_available() -> bool:
+    """A fresh SQLite connection in WAL mode, where readers never block."""
+
+    session = db.session()
+    if session.new or session.dirty or session.deleted:
+        # Their autoflush would take the writer before the first read.
+        return False
+    connection = session.connection()
+    if connection.dialect.name != "sqlite":
+        return False
+    proxied = connection.connection
+    driver = getattr(proxied, "driver_connection", proxied)
+    if bool(getattr(driver, "in_transaction", False)):
+        return False
+    mode = connection.exec_driver_sql("PRAGMA journal_mode").scalar()
+    return str(mode).lower() == "wal"
+
+
+def _upgrade_refused(exc: OperationalError) -> bool:
+    """Any SQLITE_BUSY: _SNAPSHOT, _RECOVERY, _TIMEOUT or the plain code."""
+
+    code = getattr(exc.orig, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & 0xFF == sqlite3.SQLITE_BUSY
+
+
+def _lock_after_snapshot_reads(
+    project: Any,
+    *,
+    predecessor_record: TranslationSourcePlanRecord,
+    predecessor: TranslationSourcePlanValue,
+    block_map: Mapping[str, str | None],
+    expected_source_plan_id: str,
+) -> tuple[TranslationSourcePlanActive, _PredecessorState | None]:
+    """Take the active-plan pointer lock, reading the predecessor first.
+
+    Reading and verifying the predecessor's records is a large share of a
+    correction, and every other write in the database waits while the
+    writer is held. In WAL mode those reads run first, inside one deferred
+    transaction, so they all see one snapshot. Taking the lock then upgrades
+    that transaction to the writer, and SQLite grants the upgrade only if
+    nothing was committed after the snapshot began: it refuses with
+    SQLITE_BUSY_SNAPSHOT when something was, and with SQLITE_BUSY while
+    another writer holds the lock. A granted upgrade proves the records read
+    are the records under the lock. A refusal rolls the snapshot back, and
+    the correction takes the lock first and reads afterwards, as it does
+    outside WAL mode.
+    """
+
+    if _snapshot_reads_available():
+        ensure_database_transaction()
+        with shared_source_indexes(predecessor):
+            state = _load_predecessor_state(
+                project, predecessor_record, predecessor, block_map
+            )
+        try:
+            pointer = require_active_source_plan(
+                project.id, expected_source_plan_id, lock=True
+            )
+        except OperationalError as exc:
+            if not _upgrade_refused(exc):
+                raise
+            db.session.rollback()
+            logging.getLogger(__name__).info(
+                "Source-plan correction reads again under the lock: SQLite "
+                "refused the snapshot upgrade (code %s).",
+                getattr(exc.orig, "sqlite_errorcode", None),
+            )
+        else:
+            return pointer, state
+    pointer = require_active_source_plan(project.id, expected_source_plan_id, lock=True)
+    return pointer, None
+
+
 def _carry_plan_state(
     project: Any,
     *,
@@ -1147,6 +1309,7 @@ def _carry_plan_state(
     predecessor: TranslationSourcePlanValue,
     successor: TranslationSourcePlanValue,
     carry: PlanCarryMap,
+    prefetched: _PredecessorState | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, object]]:
     """Carry every ``carry`` record of ``PLAN_SCOPED_TABLE_POLICY``.
 
@@ -1154,21 +1317,25 @@ def _carry_plan_state(
     and flags record the target they were opened against. Locked glossary
     terms are locked again by the owner's own save, which requires the
     authenticated owner; without one the correction fails and nothing is
-    written.
+    written. ``prefetched`` is predecessor state already read and verified
+    in this transaction; a routine without its part reads its own.
     """
 
+    loaded = prefetched or _PredecessorState()
     targets = carry_active_targets(
         predecessor_record,
         successor_record,
         carry,
         predecessor=predecessor,
         successor=successor,
+        loaded=loaded.targets,
     )
     glossary = carry_glossary(
         predecessor_record,
         successor_record,
         successor_plan=successor,
         carry=carry,
+        loaded=loaded.glossary,
     )
     binding = carry_binding(
         project,
@@ -1192,9 +1359,10 @@ def _carry_plan_state(
         carry=carry,
         targets=targets.contexts,
         translator_notes=targets.translator_notes,
+        loaded=loaded.reader_notes,
     )
     flags, dropped_flags = carry_flags(
-        project, successor_blocks=successor.blocks, carry=carry
+        project, successor_blocks=successor.blocks, carry=carry, loaded=loaded.flags
     )
     # An untranslated block that maps unchanged keeps the earlier
     # translations it was shown. A merge that could not join lists, part by
@@ -1312,10 +1480,12 @@ def correct_active_source_plan(
             action=action,
         )
         verify_source_plan_identity(result.plan)
-        pointer = require_active_source_plan(
-            project.id,
-            expected_source_plan_id,
-            lock=True,
+        pointer, prefetched = _lock_after_snapshot_reads(
+            project,
+            predecessor_record=predecessor_record,
+            predecessor=predecessor,
+            block_map=result.block_map,
+            expected_source_plan_id=expected_source_plan_id,
         )
         if pointer.version != expected_active_version:
             raise SourcePlanCorrectionError("source-plan-correction-conflict")
@@ -1339,7 +1509,10 @@ def correct_active_source_plan(
                     predecessor_plan_id=predecessor_record.id,
                     successor_plan_id=successor_record.id,
                 ),
+                prefetched=prefetched,
             )
+        # The early reads' rows need not outlive the carry.
+        prefetched = None
         next_version = pointer.version + 1
         now = utc_now_db()
         changed = db.session.execute(
