@@ -219,10 +219,11 @@ def _carried_summary(
 ) -> dict[str, object]:
     """Counts, losses and display context for the caller.
 
-    The receipt keeps identities only; block order and excerpts are read
-    from those identities here, so an idempotent replay returns the same
-    result. Receipts written before per-block state was carried have no
-    ``carried`` entry, and their replay result has none either.
+    The receipt keeps identities only; block order, excerpts and flag
+    states are read from those identities here, so an idempotent replay
+    returns the same records with their current text and state. Receipts
+    written before per-block state was carried have no ``carried`` entry, and
+    their replay result has none either.
     """
 
     carried = change.get("carried")
@@ -314,8 +315,16 @@ def _existing_correction(
     return row
 
 
-_SENTENCE_FINAL = frozenset(".!?…‼⁇⁈⁉‽。！？｡։؟۔।॥።፧፨")
+_SENTENCE_FINAL = frozenset(".!?…‼⁇⁈⁉‽。！？｡．︒﹒﹖﹗։؟۔।॥።፧፨།༎။")
 _CLOSING_MARKS = frozenset("'\"’”»」』）")
+# Closing brackets and quotes, including the initial-quote characters that
+# German, Czech and Danish use to close ("“", "‘", "«"), and invisible format
+# characters such as a right-to-left mark or a zero-width space.
+_CLOSING_CATEGORIES = frozenset({"Pe", "Pf", "Pi", "Cf"})
+# Note references and printed page labels follow the sentence they mark.
+_TRAILING_REFERENCE_POLICIES = frozenset({"note-reference", "printed-locator"})
+# Chinese and Japanese run sentences together without a space.
+_UNSPACED_TARGET_LANGUAGES = frozenset({"ja", "zh", "yue"})
 PREVIOUS_TRANSLATION_FIELD_CHARS = 4_000
 
 
@@ -326,10 +335,34 @@ def ends_sentence(text: str) -> bool:
     while end and (
         text[end - 1].isspace()
         or text[end - 1] in _CLOSING_MARKS
-        or unicodedata.category(text[end - 1]) in {"Pe", "Pf"}
+        or unicodedata.category(text[end - 1]) in _CLOSING_CATEGORIES
     ):
         end -= 1
     return end > 0 and text[end - 1] in _SENTENCE_FINAL
+
+
+def block_ends_sentence(block: TranslationBlock) -> bool:
+    """``ends_sentence`` for a block, past trailing note references."""
+
+    end = len(block.projection)
+    for slot in sorted(
+        block.slots, key=lambda item: item.projection_end or 0, reverse=True
+    ):
+        if (
+            slot.policy_code not in _TRAILING_REFERENCE_POLICIES
+            or slot.projection_start is None
+            or slot.projection_end is None
+        ):
+            continue
+        if slot.projection_end < len(block.projection[:end].rstrip()):
+            break
+        end = min(end, slot.projection_start)
+    return ends_sentence(block.projection[:end])
+
+
+def _join_boundary(target_language: str | None) -> str:
+    primary = (target_language or "").replace("_", "-").split("-")[0].casefold()
+    return "" if primary in _UNSPACED_TARGET_LANGUAGES else MERGE_BOUNDARY_TEXT
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,6 +418,8 @@ def _joined_candidate(
     block: TranslationBlock,
     left: TargetBlockCandidate,
     right: TargetBlockCandidate,
+    *,
+    boundary: str,
 ) -> TargetBlockCandidate:
     """Left parts, the boundary, then right parts, in the merged block's terms.
 
@@ -411,8 +446,10 @@ def _joined_candidate(
 
     for part in left.parts:
         add(part)
-    if not (target_text(left)[-1:].isspace() or target_text(right)[:1].isspace()):
-        add(TargetTextPart(kind="text", text=MERGE_BOUNDARY_TEXT))
+    if boundary and not (
+        target_text(left)[-1:].isspace() or target_text(right)[:1].isspace()
+    ):
+        add(TargetTextPart(kind="text", text=boundary))
     for part in right.parts:
         add(part)
     return TargetBlockCandidate(
@@ -607,7 +644,7 @@ def carry_active_targets(
         )
         if len(previous) != len(constituents):
             reason = "part_untranslated"
-        elif not ends_sentence(constituents[0].projection):
+        elif not block_ends_sentence(constituents[0]):
             reason = "mid_sentence"
         else:
             reason = "validation_failed"
@@ -622,6 +659,7 @@ def carry_active_targets(
                     successor_block,
                     left.candidate,
                     right.candidate,
+                    boundary=_join_boundary(left.revision.target_language),
                 )
                 if validate_target_candidate(
                     successor, successor_record.id, successor_block, candidate
@@ -1024,13 +1062,15 @@ def _carry_plan_state(
         project, successor_blocks=successor.blocks, carry=carry
     )
     # An untranslated block that maps unchanged keeps the earlier
-    # translations it was shown; a merge that could not join adds its own.
-    previous: dict[str, list[dict[str, str]]] = {}
-    for block_id, parts in _previous_translation_refs(
+    # translations it was shown. A merge that could not join lists, part by
+    # part, each translated part's target or what an untranslated part showed.
+    earlier = _previous_translation_refs(
         _creating_correction(str(project.id), predecessor_record.id)
         if predecessor.planner_version == CORRECTED_BLOCK_PLANNER_VERSION
         else None
-    ).items():
+    )
+    previous: dict[str, list[dict[str, str]]] = {}
+    for block_id, parts in earlier.items():
         moved = carry.blocks.get(block_id)
         if (
             moved is not None
@@ -1039,8 +1079,24 @@ def _carry_plan_state(
         ):
             previous[moved.successor_block_id] = parts
     for outcome in targets.merged:
-        if outcome.previous:
-            previous[outcome.successor_block_id] = list(outcome.previous)
+        if outcome.state == "joined":
+            continue
+        own = {part["predecessor_block_id"]: part for part in outcome.previous}
+        parts: list[dict[str, str]] = []
+        for block in predecessor.blocks:
+            moved = carry.blocks.get(block.id)
+            if (
+                moved is None
+                or moved.whole
+                or moved.successor_block_id != outcome.successor_block_id
+            ):
+                continue
+            if block.id in own:
+                parts.append(own[block.id])
+            else:
+                parts.extend(earlier.get(block.id, []))
+        if parts:
+            previous[outcome.successor_block_id] = parts
     material: dict[str, object] = {
         "contract": CARRY_RECEIPT_CONTRACT,
         "translator_notes": [
@@ -1189,8 +1245,11 @@ def correct_active_source_plan(
         db.session.add(row)
         db.session.flush()
         _verify_correction(row)
+        # Built before the commit: a result that cannot be built rolls the
+        # correction back instead of reporting failure for an applied one.
+        result = _safe_result(row, project)
         db.session.commit()
-        return _safe_result(row, project)
+        return result
     except SourcePlanCorrectionError:
         db.session.rollback()
         raise
@@ -1220,6 +1279,7 @@ __all__ = [
     "SourcePlanCorrectionError",
     "carry_active_targets",
     "correct_active_source_plan",
+    "block_ends_sentence",
     "ends_sentence",
     "previous_translations",
 ]

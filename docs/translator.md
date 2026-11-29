@@ -538,8 +538,9 @@ in one transaction, so a failure leaves the active plan unchanged.
   `source_text` and `target_text` per part, each capped at 4,000 characters
   with a `truncated` flag. A later correction passes the record on while the
   block maps unchanged and stays untranslated, so the receipt that created the
-  active plan always holds it. Translating the block ends it. Model packets do
-  not include it.
+  active plan always holds it. Merging such a block again lists its earlier
+  parts in place of its own target. Translating the block ends it. Model
+  packets do not include it.
 - **Translator notes** travel with the carried target, and a joined target
   takes the notes of both parts. Activation recreates the
   reader notes that mirror them, and each takes the state, body, citations and,
@@ -582,7 +583,8 @@ block. For display, each item adds the block's 1-based `block_order` and an
 `excerpt` of at most 160 characters. A flag also adds `flag_kind` and `state`,
 and a re-anchored note adds its new `block_id`. These are read from the
 receipt's identities when the result is built, so an idempotent replay returns
-the same result.
+the same records with their current text and state. An item whose record can
+no longer be read keeps its identity without the display fields.
 
 Attestations stay with the plan they describe: review decisions, coverage, QA
 dispositions, share attributions, edit reasons and retranslation requests.

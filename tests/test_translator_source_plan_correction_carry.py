@@ -1128,6 +1128,86 @@ def test_previous_translation_follows_the_block_until_it_is_translated():
     )
 
 
+def test_a_further_merge_keeps_the_earlier_translations_of_its_parts():
+    project, plan, _record = _translated(
+        "ChainedMerge",
+        _SPLIT_HTML,
+        {0: "Widżet się obraca", 1: "i potem czeka.", 2: "Gamma idzie dalej."},
+    )
+    _apply(
+        current_app, project, block_id=plan.blocks[0].id, action="merge_next", key="m1"
+    )
+    first_record, first_plan = _active(project)
+    earlier = _creating_receipt(first_record).change_json["carried"][
+        "previous_translation"
+    ][first_plan.blocks[0].id]
+    gamma = first_plan.blocks[1]
+    gamma_revision = _revision_id(first_record, gamma)
+
+    result = _apply(
+        current_app,
+        project,
+        block_id=first_plan.blocks[0].id,
+        action="merge_next",
+        key="m2",
+    )
+
+    assert result["carried"]["merged_target"] == {
+        "state": "retranslate",
+        "reason": "part_untranslated",
+    }
+    second_record, second_plan = _active(project)
+    merged = second_plan.blocks[0]
+    assert _creating_receipt(second_record).change_json["carried"][
+        "previous_translation"
+    ] == {
+        merged.id: [
+            *earlier,
+            {
+                "predecessor_block_id": gamma.id,
+                "predecessor_target_revision_id": gamma_revision,
+            },
+        ]
+    }
+    payload = _block_workspace.build_workspace_payload(project, offset=0, limit=10)
+    assert [
+        part["target_text"]
+        for part in payload["blocks"][0]["previous_translation"]["parts"]
+    ] == ["Widżet się obraca", "i potem czeka.", "Gamma idzie dalej."]
+
+
+def test_a_result_that_cannot_be_built_rolls_the_correction_back(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    project, plan, record = _translated(
+        "ResultFails", _HTML, {0: "Alfa widżet obraca się."}
+    )
+
+    def unreadable(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise KeyError("glossary")
+
+    monkeypatch.setattr(_corrections, "_carried_summary", unreadable)
+
+    with pytest.raises(
+        _corrections.SourcePlanCorrectionError, match="source-plan-correction-failed"
+    ):
+        _apply(
+            current_app,
+            project,
+            block_id=plan.blocks[0].id,
+            action="merge_next",
+            key="unreadable",
+        )
+    active_record, _active_plan = _active(project)
+    assert active_record.id == record.id
+    assert (
+        _models.TranslationSourcePlanCorrection.query.filter_by(
+            project_id=project.id
+        ).count()
+        == 0
+    )
+
+
 def test_pending_reviewer_suggestions_move_to_the_successor_plan():
     scenario = _populated(current_app, "CarrySuggestions")
     project = scenario.project
@@ -1232,6 +1312,60 @@ def test_reanchored_notes_carry_display_context():
     assert moved[0]["excerpt"].endswith("…")
 
 
+def test_a_trailing_note_reference_does_not_hide_the_sentence_end():
+    project = _project("NoteReferenceEnd")
+    plan, _record = _plan(
+        project,
+        "<html><body>"
+        '<p>Alpha turns.<a role="doc-noteref" href="#n1">1</a></p>'
+        '<p>Beta waits <a role="doc-noteref" href="#n2">2</a></p>'
+        "</body></html>",
+    )
+    first, second = plan.blocks[0], plan.blocks[1]
+
+    assert first.projection.endswith("turns.1")
+    assert _corrections.block_ends_sentence(first)
+    assert not _corrections.block_ends_sentence(second)
+
+
+def test_a_japanese_join_adds_no_space():
+    project = _project("JoinJapanese")
+    project.target_lang = "ja"
+    db.session.commit()
+    plan, record = _plan(project, _HTML)
+    for index, text in ((0, "アルファが回る。"), (1, "ベータが待つ。")):
+        block = plan.blocks[index]
+        _block_workspace.persist_manual_candidate(
+            project,
+            block.id,
+            _candidate(plan, record, block, text),
+            0,
+            author_user_id=project.user_id,
+        )
+    db.session.commit()
+
+    result = _apply(
+        current_app,
+        project,
+        block_id=plan.blocks[0].id,
+        action="merge_next",
+        key="join-ja",
+    )
+
+    assert result["carried"]["merged_target"] == {"state": "joined", "reason": "joined"}
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    revision = db.session.get(
+        _models.TranslationTargetBlockRevision,
+        _revision_id(successor_record, merged),
+    )
+    assert revision.target_language == "ja"
+    candidate = _target_persistence.rehydrate_target_revision(
+        revision, successor_record, verified_plan=successor_plan
+    )
+    assert _target_contract.target_text(candidate) == "アルファが回る。ベータが待つ。"
+
+
 def test_sentence_end_detection():
     ends = _corrections.ends_sentence
     assert ends("It turns.")
@@ -1239,6 +1373,13 @@ def test_sentence_end_detection():
     assert ends("Il dit « oui. »")
     assert ends("回る。」")
     assert ends("(Really?)")
+    assert ends("Er sagte: „Ja.“")
+    assert ends("Han sagde: »Ja.«")
+    assert ends("هل تعرف؟\u200f")
+    assert ends("It turns.\u200b")
+    assert ends("回る\uff0e")
+    assert ends("འདི་ཡིན།")
+    assert ends("ပြီးပြီ။")
     assert not ends("It turns")
     assert not ends("It turns,")
     assert not ends("")
