@@ -566,7 +566,7 @@ def test_mcp_projection_maps_states_and_redacts_private_fields(
     assert "error_detail" not in serialized
 
 
-def test_project_projection_reports_source_corrections_after_capture(app):
+def test_project_projection_reports_source_corrections_after_capture(app, monkeypatch):
     owner = _user("source-sync@example.test")
     schema = "carlina.document-review.v1"
     project, record, _blocks = _block_project_and_plan(
@@ -607,39 +607,82 @@ def test_project_projection_reports_source_corrections_after_capture(app):
         document_provider_factory=provider,
     )
 
-    assert client.mcp_job_projection(project.id)["source_sync"]["state"] == "current"
+    def sync(target=client):
+        return target.mcp_job_projection(project.id, include_source_sync=True)[
+            "source_sync"
+        ]
+
+    # Job polling and cancellation never read the provider.
+    assert "source_sync" not in client.mcp_job_projection(project.id)
+    assert calls == []
+    assert sync()["state"] == "current"
     current["review_revision"] = "b" * 64
-    changed = client.mcp_job_projection(project.id)["source_sync"]
+    changed = sync()
     assert changed["state"] == "changed"
     assert changed["captured_revision"] == "a" * 64
     assert changed["current_revision"] == "b" * 64
     assert calls == [project.document_id, project.document_id]
 
-    unavailable = api_client.TranslatorClient(
-        _Context(),
-        {"current_user_id": owner.id},
-        document_provider_factory=failing,
-    ).mcp_job_projection(project.id)["source_sync"]
+    unavailable = sync(
+        api_client.TranslatorClient(
+            _Context(),
+            {"current_user_id": owner.id},
+            document_provider_factory=failing,
+        )
+    )
     assert (unavailable["state"], unavailable["reason"]) == (
         "unavailable",
         "document_unavailable",
     )
 
     # An older provider without the method is not mistaken for a lost document.
-    older = api_client.TranslatorClient(
-        _Context(),
-        {"current_user_id": owner.id},
-        document_provider_factory=lambda _reference: SimpleNamespace(
-            client=SimpleNamespace()
-        ),
-    ).mcp_job_projection(project.id)["source_sync"]
+    older = sync(
+        api_client.TranslatorClient(
+            _Context(),
+            {"current_user_id": owner.id},
+            document_provider_factory=lambda _reference: SimpleNamespace(
+                client=SimpleNamespace()
+            ),
+        )
+    )
     assert (older["state"], older["reason"]) == ("unknown", "revision_unsupported")
+
+    # An unreadable plan row degrades the advisory signal, not the read.
+    def unreadable(_project_id):
+        raise RuntimeError("corrupt plan row")
+
+    monkeypatch.setattr(api_client, "active_source_plan_pointer", unreadable)
+    broken = sync()
+    assert (broken["state"], broken["reason"]) == ("unknown", "source_plan_unreadable")
+    monkeypatch.undo()
 
     # Progress polling during a run never reads the provider.
     _block_operation(project, record, key="source-sync-active")
-    active = client.mcp_job_projection(project.id)["source_sync"]
+    active = sync()
     assert (active["state"], active["reason"]) == ("unknown", "operation_active")
     assert len(calls) == 2
+
+
+def test_snapshot_without_recorded_revision_skips_the_provider(app):
+    owner = _user("source-sync-older@example.test")
+    project, _record, _blocks = _block_project_and_plan(owner, provenance={})
+    calls = []
+
+    def provider(_reference):
+        calls.append(_reference)
+        raise AssertionError("the provider must not be read")
+
+    projection = api_client.TranslatorClient(
+        _Context(),
+        {"current_user_id": owner.id},
+        document_provider_factory=provider,
+    ).mcp_job_projection(project.id, include_source_sync=True)
+
+    assert (projection["source_sync"]["state"], projection["source_sync"]["reason"]) == (
+        "unknown",
+        "revision_not_recorded",
+    )
+    assert calls == []
 
 
 def test_partial_project_without_operation_is_not_mcp_success(app):

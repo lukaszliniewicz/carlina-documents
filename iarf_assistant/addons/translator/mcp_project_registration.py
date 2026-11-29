@@ -143,6 +143,7 @@ def register_project_tools(
                     include_output=include_output,
                     include_glossary=include_glossary,
                     include_export_metadata=include_export_metadata,
+                    include_source_sync=True,
                 ),
             )
         except BaseException as exc:

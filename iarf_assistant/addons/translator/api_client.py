@@ -106,7 +106,7 @@ from .project_deletion import (
     delete_project_aggregate,
 )
 from .rendering import render_project_html, translated_subtitle_cues
-from .source_drift import not_compared, source_sync_state
+from .source_drift import not_compared, revision_recorded, source_sync_state
 from .source_providers import source_reference
 from .source_snapshot import (
     MAX_SOURCE_SNAPSHOT_BYTES,
@@ -1319,16 +1319,29 @@ class TranslatorClient:
 
         if find_active_operation(project.id) is not None:
             return dict(not_compared("operation_active"))
-        pointer = active_source_plan_pointer(project.id)
-        record = (
-            db.session.get(TranslationSourcePlan, pointer.source_plan_id)
-            if pointer is not None
-            else None
-        )
-        if record is None or record.project_id != project.id:
+        try:
+            pointer = active_source_plan_pointer(project.id)
+            # Two columns only: the plan row also holds the coverage and the
+            # encrypted planner state, which this check does not need.
+            row = (
+                db.session.query(
+                    TranslationSourcePlan.project_id,
+                    TranslationSourcePlan.source_provenance,
+                )
+                .filter_by(id=pointer.source_plan_id)
+                .one_or_none()
+                if pointer is not None
+                else None
+            )
+        except Exception:  # noqa: BLE001 - advisory: never fail the project read.
+            return dict(not_compared("source_plan_unreadable"))
+        if row is None or row.project_id != project.id:
             return dict(not_compared("source_plan_pending"))
-        stored = record.source_provenance
-        captured = stored if isinstance(stored, dict) else {}
+        captured = row.source_provenance if isinstance(row.source_provenance, dict) else {}
+        if not revision_recorded(captured):
+            # Captured before revisions were recorded: there is nothing to
+            # compare, so the provider is not read.
+            return dict(not_compared("revision_not_recorded"))
         current = None
         try:
             provider = self._document_provider(
@@ -2325,8 +2338,13 @@ class TranslatorClient:
         include_output: bool = False,
         include_glossary: bool = False,
         include_export_metadata: bool = False,
+        include_source_sync: bool = False,
     ) -> dict[str, Any]:
-        """Return a bounded owner-scoped projection for MCP job polling."""
+        """Return a bounded owner-scoped projection for MCP job polling.
+
+        ``include_source_sync`` is for project reads (``carlina_translator_get``)
+        only: job polling and cancellation must not read the provider.
+        """
 
         project = self._project(project_id)
         execution = None
@@ -2431,11 +2449,10 @@ class TranslatorClient:
                     ]
                 result["block_failure"] = safe
         if (
-            execution_id is None
+            include_source_sync
             and project.engine_contract == DOCUMENT_BLOCK_ENGINE_CONTRACT
             and project.document_id
         ):
-            # Project reads only: job polling must not query the provider.
             result["source_sync"] = self.source_sync(project)
         if include_output:
             output: dict[str, Any] = {"state": "unavailable"}

@@ -106,11 +106,14 @@ IDs, offsets and wire text are not part of any key.
 
 Text keys are aligned patience-style. Keys unique on both sides anchor first
 (longest increasing subsequence), and the remaining gaps fall back to an exact
-longest-common-subsequence table of at most 250,000 cells. Within what is left,
-blocks of similar text (character-bigram Dice of at least 0.7, length ratio of
-at least 0.6) pair in order as revised. A block whose text key is unique among
-the removed and inserted blocks is moved. A gap too large to analyse is
-reported as restructured, never paired by position.
+longest-common-subsequence table of at most 250,000 cells. The whole alignment
+spends at most 5,000,000 element visits and table cells, which ordinary books
+never approach. Within what is left, blocks of similar text (character-bigram
+Dice of at least 0.7, length ratio of at least 0.6) pair in order as revised,
+comparing at most 2,500 pairs in one gap and 60,000 in one match. A block whose
+text key is unique among the removed and inserted blocks is moved. A gap too
+large to analyse, or beyond these budgets, is reported as restructured, never
+paired by position.
 
 | Result | Condition | Seeding |
 |---|---|---|
@@ -121,17 +124,22 @@ reported as restructured, never paired by position.
 | restructured | unpaired blocks whose joined text is similar, or a gap too large to analyse | untranslated; previous blocks kept |
 | inserted, removed | one side only | new block untranslated; removed block reported |
 
-Equal text keys fix the count and order of inline tokens and of the slots that
-targets reference (literal-preserved and structural-only), so carried pairs map
-those IDs by position. Anchor IDs map only when the spans are equal.
+Equal text keys fix the count and order of inline tokens and of every slot
+outside a text run. That covers every slot a target references: literal-preserved
+and structural-only slots and translatable attribute slots such as alt text. Carried
+pairs therefore map those IDs by position. Anchor IDs map only when the spans are
+equal.
 
 ### What carries
 
 The steps run in this order:
 
-1. **Owner merges and exclusions.** Each step is replayed on the new plan
-   through a factored, non-committing step function. The plan at each old step
-   comes from iterating the recorded corrections. A step replays only if every
+1. **Owner merges and exclusions.** Matching compares the old project's base
+   plan, before any correction, with the fresh plan. Each step is then replayed
+   on the new plan through a factored, non-committing step function. The plan
+   at each old step comes from iterating the recorded corrections, and each
+   step's block map follows old IDs from the base plan to that step. A step
+   replays only if every
    block it references matched, and if for a merge the new neighbour is the
    match of the old neighbour. Otherwise it is reported as not replayed. A
    replayed merge joins its parts' targets by the rule owner merges use: only
@@ -143,9 +151,11 @@ The steps run in this order:
    does today.
 3. **Kept revised blocks.** `keep_previous_block_ids` lists source-project
    block IDs; typically these are blocks flagged `source_defect` that were
-   translated from the page. Each one carries only if its inline tokens match
-   the new block's in kind, tag and order. Otherwise the block is reported as `seed-keep-incompatible` and left
-   untranslated.
+   translated from the page. Each one carries only if the new block has the
+   same structure: inline tokens in kind, tag and order, and the same slots
+   outside text runs (literal, structural and attribute) in kind and order, so
+   the token and slot maps are exact. Otherwise the block is reported as
+   `seed-keep-incompatible` and left untranslated.
 4. **Reader notes.**
    - Notes that cite a legacy target note (`legacy-target-note-v1:<id>`) are
      not copied. Their state and edits are applied to the notes that activation
@@ -287,7 +297,14 @@ operation is active, and job reads never make it. Provider errors read as
    - incomparable plans and large repetitive documents.
 2. Seed stage, receipt and failure states. Carrying of targets, notes, flags
    and glossary. Keep-previous, correction replay, the create parameters, the
-   seed report and `previous_translation`.
+   seed report and `previous_translation`. Two matcher refinements belong here:
+   - Flag relabelled pairs whose literals or excluded text changed. A changed
+     foreign-language quotation or ruby reading can invalidate a target that
+     glossed it, although the text key is equal.
+   - Removing a span of excluded text, such as a running header left inside a
+     paragraph, keeps its tokens in the old text key, so the block reads as
+     revised with an identical projection. Treat such a pair as keepable
+     rather than asking for a new translation.
 3. Evidence inheritance for analysis and research.
 4. Workspace UI and guidance.
 5. Optional: report `source_defect` flags to the Document Processor issue

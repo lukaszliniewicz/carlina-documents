@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 
 import pytest
 
@@ -13,6 +14,7 @@ from iarf_assistant.addons.translator import (
     block_planner,
     source_match,
     source_plan_corrections,
+    target_contract,
 )
 
 AttestedDocumentSnapshot = block_contract.AttestedDocumentSnapshot
@@ -267,6 +269,42 @@ def test_reference_and_literal_repairs_are_carried_with_changes() -> None:
     assert match_source_plans(old, repaired).entries[0].kind == "revised"
 
 
+def test_slot_map_covers_every_slot_a_target_references() -> None:
+    paragraph = (
+        'A figure <img src="a.png" alt="Map of the river"/> of'
+        ' <i lang="la">terra incognita</i>&#160;here.'
+    )
+    old = _plan(_main(paragraph))
+    new = _plan(_main("A new preface.", paragraph))
+
+    def referenced(block: TranslationBlock) -> list[str]:
+        return [
+            slot.id
+            for slot in (
+                *target_contract.lexical_slots(block),
+                *target_contract.literal_reference_slots(block),
+            )
+        ]
+
+    carried = [
+        entry for entry in match_source_plans(old, new).entries if entry.kind == "equal"
+    ]
+    # The paragraph keeps its literal and no-break space; the alt text is its
+    # own block whose only slot is a translatable attribute.
+    assert {_block(old, entry.old_block_ids[0]).role for entry in carried} == {
+        "paragraph",
+        "accessibility_text",
+    }
+    for entry in carried:
+        old_block = _block(old, entry.old_block_ids[0])
+        new_block = _block(new, entry.new_block_ids[0])
+        assert referenced(old_block)
+        assert entry.slot_map is not None
+        assert [entry.slot_map[slot] for slot in referenced(old_block)] == referenced(
+            new_block
+        )
+
+
 def test_reserialised_image_is_equal() -> None:
     old = _plan('<main><p>A figure <img src="a.png" alt="Map"/> here.</p></main>')
     new = _plan("<main><p>A figure <img alt='Map' src=\"a.png\"> here.</p></main>")
@@ -346,3 +384,69 @@ def test_large_repetitive_documents_stay_bounded() -> None:
     # The leading "Ibid." pairs; the rest has no unique anchor and exceeds the
     # fallback table, so it is reported, not analysed.
     assert (counts["equal"], counts["restructured"]) == (1, 1)
+
+
+def test_adversarial_orderings_stop_at_the_alignment_budget() -> None:
+    # Each level of the anchor recursion finds one new unique key and recounts
+    # the rest, which is quadratic without a budget.
+    count = 3_000
+    old: list[str] = []
+    new: list[str] = []
+    for index in range(1, count + 1):
+        old += [f"a{index + 1}", f"a{index}"]
+        new += [f"fresh{index}", f"a{index + 1}", f"a{index}"]
+
+    budget = source_match._Budget(200_000)
+    pairs, unanalysed = source_match._align(old, new, budget)
+
+    assert unanalysed
+    assert budget.remaining >= 0
+    assert pairs == sorted(pairs)
+    assert all(
+        left[0] < right[0] and left[1] < right[1]
+        for left, right in itertools.pairwise(pairs)
+    )
+    assert not unanalysed & set(pairs)
+
+
+def test_an_exhausted_alignment_budget_reports_restructured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def book(order: list[int]) -> str:
+        return _main(*(f"Paragraph {index} of the book." for index in order))
+
+    old = _plan(book([2, 1, 3, 2, 4, 3]))
+    new = _plan(book([9, 2, 1, 8, 3, 2, 7, 4, 3, 6]))
+    monkeypatch.setattr(source_match, "MAX_ALIGNMENT_WORK", 0)
+
+    summary = _summary(match_source_plans(old, new), old, new)
+
+    assert [kind for kind, _old, _new in summary] == ["restructured"]
+
+
+def test_similar_text_pairing_stops_at_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def book(suffix: str) -> str:
+        paragraphs: list[str] = []
+        for chapter in range(3):
+            paragraphs += [
+                f"Chapter heading {chapter}",
+                f"A paragraph in {chapter}{suffix}",
+            ]
+        return _main(*paragraphs)
+
+    old, new = _plan(book(".")), _plan(book("!"))
+    monkeypatch.setattr(source_match, "MAX_SIMILARITY_WORK", 2)
+
+    kinds = _kinds(old, new)
+
+    # Each one-by-one gap costs one comparison: two are paired, the third is not.
+    assert kinds == [
+        "equal",
+        "revised",
+        "equal",
+        "revised",
+        "equal",
+        "restructured",
+    ]

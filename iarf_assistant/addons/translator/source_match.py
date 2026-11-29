@@ -9,9 +9,11 @@ work attached to unchanged blocks can be carried to the new plan.
 A block has four keys:
 
 - *text*: its translatable text and structural skeleton. Adjacent translatable
-  text and entity slots form one run of decoded text, so ``&#160;`` and a
-  literal no-break space compare equal. Other slots and inline tokens appear
-  by kind, disposition, policy and tag. Blocks pair only on equal text keys.
+  text and entity slots form one run of decoded text, so ``&mdash;`` and a
+  literal em dash compare equal. Whitespace entities such as ``&#160;`` are
+  structural slots, which targets reference, so they stay distinct from the
+  literal character. Other slots and inline tokens appear by kind,
+  disposition, policy and tag. Blocks pair only on equal text keys.
 - *detail*: the values that targets reference by ID and render from the source
   (literal and structural slot text, token attributes) plus excluded text inside
   the block, such as ruby readings. A difference is carried with the target and
@@ -24,9 +26,10 @@ Text keys are aligned patience-style: keys unique in both sides anchor first
 (longest increasing subsequence), and only the remaining gaps fall back to a
 bounded longest-common-subsequence table. Remaining gaps pair blocks of similar
 text in order as *revised*. A unique block found on both sides outside the
-alignment is *moved*. Anything too large to analyse is reported as
-*restructured*. The result is deterministic and conservative: only blocks with
-equal text keys are ever carryable.
+alignment is *moved*. All of this work draws on fixed budgets, and a region
+too large to analyse is reported as *restructured*, never paired by position.
+The result is deterministic and conservative: only blocks with equal text keys
+are ever carryable.
 """
 
 from __future__ import annotations
@@ -36,7 +39,6 @@ import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from html.parser import HTMLParser
 from types import MappingProxyType
 from typing import Literal, override
@@ -58,8 +60,14 @@ SOURCE_MATCH_CONTRACT = "translator-source-match-v1"
 # Gaps without unique anchors fall back to an exact LCS table of this many
 # cells at most. A larger gap is left unpaired and reported as restructured.
 MAX_FALLBACK_CELLS = 250_000
-# Similar-text pairing inside one gap compares every pair of blocks.
+# Element visits and table cells the whole alignment may spend. Ordinary books
+# use a small fraction; adversarial orderings that would make the anchor
+# recursion superlinear stop here and are reported as restructured.
+MAX_ALIGNMENT_WORK = 5_000_000
+# Similar-text pairing inside one gap compares every pair of blocks; the whole
+# match may compare at most MAX_SIMILARITY_WORK pairs.
 MAX_SIMILARITY_CELLS = 2_500
+MAX_SIMILARITY_WORK = 60_000
 # Two blocks are "revised" versions of each other when their character-bigram
 # Dice coefficient reaches MIN_DICE and their lengths differ by no more than
 # MIN_LENGTH_RATIO allows. OCR corrections stay far above both; a paragraph
@@ -118,9 +126,11 @@ class BlockCorrespondence:
 
     For carryable kinds ``changes`` names what differs besides text, and the
     maps translate IDs from the old block to the new one: ``token_map`` covers
-    every inline token and ``slot_map`` every slot that a target may reference
-    (literal-preserved and structural-only). ``anchor_map`` is ``None`` when
-    sentence spans differ, in which case alignments must be re-derived.
+    every inline token and ``slot_map`` every slot outside a text run. That
+    includes every slot a target references by ID: literal-preserved and
+    structural-only slots and translatable attribute slots such as ``alt``.
+    ``anchor_map`` is ``None`` when sentence spans differ, in which case
+    alignments must be re-derived.
     """
 
     kind: MatchKind
@@ -168,6 +178,17 @@ class SourcePlanMatch:
     def counts(self) -> dict[str, int]:
         counter = Counter(entry.kind for entry in self.entries)
         return {kind: counter.get(kind, 0) for kind in _KIND_ORDER}
+
+
+@dataclass(slots=True)
+class _Budget:
+    remaining: int
+
+    def take(self, amount: int) -> bool:
+        if amount > self.remaining:
+            return False
+        self.remaining -= amount
+        return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,11 +349,17 @@ def _changes(old: _Signature, new: _Signature) -> tuple[DetailChange, ...]:
     return tuple(changes)
 
 
-def _referenceable_slots(block: TranslationBlock) -> list[str]:
+def _skeleton_slots(block: TranslationBlock) -> list[str]:
+    """Slots outside text runs, in the order the text key lists them."""
+
+    ordered = sorted(
+        enumerate(block.slots),
+        key=lambda item: (item[1].raw_start, item[1].raw_end, item[0]),
+    )
     return [
         slot.id
-        for slot in sorted(block.slots, key=lambda item: (item.raw_start, item.raw_end))
-        if slot.disposition in {"literal-preserved", "structural-only"}
+        for _index, slot in ordered
+        if not (slot.disposition == "translatable" and slot.kind in _RUN_KINDS)
     ]
 
 
@@ -379,7 +406,7 @@ def _carried(
         changes=changes,
         token_map=MappingProxyType(dict(zip(_tokens(old), _tokens(new), strict=True))),
         slot_map=MappingProxyType(
-            dict(zip(_referenceable_slots(old), _referenceable_slots(new), strict=True))
+            dict(zip(_skeleton_slots(old), _skeleton_slots(new), strict=True))
         ),
         anchor_map=_anchor_map(old, new),
     )
@@ -459,15 +486,16 @@ def _lcs_pairs(
 
 
 def _align(
-    old: Sequence[str], new: Sequence[str]
+    old: Sequence[str], new: Sequence[str], budget: _Budget | None = None
 ) -> tuple[list[tuple[int, int]], set[tuple[int, int]]]:
     """Monotonic index pairs of equal keys, patience-style.
 
     Also returns the start ``(old, new)`` of every gap left unanalysed because
-    it exceeded ``MAX_FALLBACK_CELLS``; such a gap contains no pairs, so it
-    starts exactly where the preceding pair ends.
+    it exceeded ``MAX_FALLBACK_CELLS`` or the remaining work budget; such a gap
+    contains no pairs, so it starts exactly where the preceding pair ends.
     """
 
+    work = budget if budget is not None else _Budget(MAX_ALIGNMENT_WORK)
     pairs: list[tuple[int, int]] = []
     unanalysed: set[tuple[int, int]] = set()
     stack: list[tuple[int, int, int, int]] = [(0, len(old), 0, len(new))]
@@ -489,6 +517,9 @@ def _align(
             pairs.append((old_high, new_high))
         if old_low >= old_high or new_low >= new_high:
             continue
+        if not work.take((old_high - old_low) + (new_high - new_low)):
+            unanalysed.add((old_low, new_low))
+            continue
         anchors = _unique_anchors(old, new, (old_low, old_high), (new_low, new_high))
         if anchors:
             previous_old, previous_new = old_low, new_low
@@ -497,7 +528,9 @@ def _align(
                 stack.append((previous_old, old_index, previous_new, new_index))
                 previous_old, previous_new = old_index + 1, new_index + 1
             stack.append((previous_old, old_high, previous_new, new_high))
-        elif (old_high - old_low) * (new_high - new_low) > MAX_FALLBACK_CELLS:
+        elif (cells := (old_high - old_low) * (new_high - new_low)) > (
+            MAX_FALLBACK_CELLS
+        ) or not work.take(cells):
             unanalysed.add((old_low, new_low))
         else:
             pairs.extend(
@@ -518,21 +551,25 @@ def _key_lcs(
     ]
 
 
-@lru_cache(maxsize=4096)
 def _bigrams(text: str) -> Counter[str]:
-    # Callers only read the result; it is never mutated.
     folded = " ".join(text.casefold().split())
     if len(folded) < 2:
         return Counter([folded]) if folded else Counter()
     return Counter(folded[index : index + 2] for index in range(len(folded) - 1))
 
 
-def _similar(left: str, right: str) -> bool:
+def _similar(
+    left: str,
+    right: str,
+    left_grams: Counter[str] | None = None,
+    right_grams: Counter[str] | None = None,
+) -> bool:
     if not left or not right:
         return left == right
     if min(len(left), len(right)) / max(len(left), len(right)) < MIN_LENGTH_RATIO:
         return False
-    left_grams, right_grams = _bigrams(left), _bigrams(right)
+    left_grams = _bigrams(left) if left_grams is None else left_grams
+    right_grams = _bigrams(right) if right_grams is None else right_grams
     total = left_grams.total() + right_grams.total()
     shared = (left_grams & right_grams).total()
     return total > 0 and 2 * shared / total >= MIN_DICE
@@ -570,11 +607,13 @@ def _gap_entries(
     new_blocks: Sequence[TranslationBlock],
     *,
     analysed: bool,
+    budget: _Budget,
 ) -> list[BlockCorrespondence]:
+    cells = len(old_blocks) * len(new_blocks)
     if (
         old_blocks
         and new_blocks
-        and (not analysed or len(old_blocks) * len(new_blocks) > MAX_SIMILARITY_CELLS)
+        and (not analysed or cells > MAX_SIMILARITY_CELLS or not budget.take(cells))
     ):
         return [
             BlockCorrespondence(
@@ -583,11 +622,16 @@ def _gap_entries(
                 tuple(block.id for block in new_blocks),
             )
         ]
+    old_grams = [_bigrams(block.projection) for block in old_blocks]
+    new_grams = [_bigrams(block.projection) for block in new_blocks]
     pairs = _lcs_pairs(
         len(old_blocks),
         len(new_blocks),
         lambda left, right: _similar(
-            old_blocks[left].projection, new_blocks[right].projection
+            old_blocks[left].projection,
+            new_blocks[right].projection,
+            old_grams[left],
+            new_grams[right],
         ),
     )
     entries: list[BlockCorrespondence] = []
@@ -679,6 +723,7 @@ def match_source_plans(
         [signature.text for signature in new_signatures],
     )
     entries: list[BlockCorrespondence] = []
+    similarity = _Budget(MAX_SIMILARITY_WORK)
     old_cursor = new_cursor = 0
     for old_index, new_index in [*pairs, (len(old.blocks), len(new.blocks))]:
         entries.extend(
@@ -686,6 +731,7 @@ def match_source_plans(
                 old.blocks[old_cursor:old_index],
                 new.blocks[new_cursor:new_index],
                 analysed=(old_cursor, new_cursor) not in unanalysed,
+                budget=similarity,
             )
         )
         if old_index < len(old.blocks) and new_index < len(new.blocks):
@@ -719,8 +765,10 @@ def match_source_plans(
 
 __all__ = [
     "CARRYABLE_KINDS",
+    "MAX_ALIGNMENT_WORK",
     "MAX_FALLBACK_CELLS",
     "MAX_SIMILARITY_CELLS",
+    "MAX_SIMILARITY_WORK",
     "MIN_DICE",
     "MIN_LENGTH_RATIO",
     "SOURCE_MATCH_CONTRACT",

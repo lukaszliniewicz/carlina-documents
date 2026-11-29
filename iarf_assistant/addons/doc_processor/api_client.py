@@ -493,6 +493,8 @@ class DocProcessorClient:
         completed, or has blank output, reports ``review_revision`` ``None``.
         """
 
+        from sqlalchemy.orm import load_only
+
         from .mcp_review import REVIEW_SCHEMA, current_review_revision
         from .models import ProcessedDocument
 
@@ -500,9 +502,18 @@ class DocProcessorClient:
         if not normalized_id:
             raise LookupError("Document was not found.")
         # Read the row fresh, as the review fence does, so a revision reported
-        # here is one an edit could fence on.
+        # here is one an edit could fence on. Only the columns the revision
+        # needs are loaded; the other outputs are large and encrypted.
         document = (
-            ProcessedDocument.query.populate_existing()
+            ProcessedDocument.query.options(
+                load_only(
+                    ProcessedDocument.id,
+                    ProcessedDocument.user_id,
+                    ProcessedDocument.status,
+                    ProcessedDocument.output_html,
+                )
+            )
+            .populate_existing()
             .filter_by(id=normalized_id, user_id=self._user_id())
             .first()
         )

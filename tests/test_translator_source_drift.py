@@ -3,6 +3,7 @@ from __future__ import annotations
 from iarf_assistant.addons.translator.source_drift import (
     SOURCE_SYNC_CONTRACT,
     not_compared,
+    revision_recorded,
     source_sync_state,
 )
 
@@ -68,3 +69,10 @@ def test_missing_or_incomplete_documents_are_unavailable() -> None:
         "document_not_completed",
     )
     assert "current_revision" not in processing
+
+
+def test_revision_recorded_needs_both_revision_and_schema() -> None:
+    assert revision_recorded(CAPTURED)
+    assert not revision_recorded({"review_revision": "a" * 64})
+    assert not revision_recorded({"review_schema": "schema-v1", "review_revision": ""})
+    assert not revision_recorded(None)
