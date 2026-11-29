@@ -182,6 +182,7 @@ def _block_project_and_plan(
     user: User,
     *,
     source_html: str = "<html><body><p>Dao is a term.</p><p>Second source.</p></body></html>",
+    provenance: dict[str, object] | None = None,
 ) -> tuple[TranslationProject, object, list[object]]:
     source_document_id = f"doc-{user.id}"
     source_hash = hashlib.sha256(source_html.encode()).hexdigest()
@@ -215,7 +216,7 @@ def _block_project_and_plan(
         content_hash=source_hash,
         semantic_content_hash=source_hash,
         metadata={},
-        provenance={},
+        provenance=provenance or {},
         captured_at="2026-09-07T12:00:00+00:00",
         semantic_contract_version=SEMANTIC_HTML_CONTRACT_VERSION,
     )
@@ -563,6 +564,82 @@ def test_mcp_projection_maps_states_and_redacts_private_fields(
     assert "private source" not in serialized
     assert "/private/path" not in serialized
     assert "error_detail" not in serialized
+
+
+def test_project_projection_reports_source_corrections_after_capture(app):
+    owner = _user("source-sync@example.test")
+    schema = "carlina.document-review.v1"
+    project, record, _blocks = _block_project_and_plan(
+        owner,
+        provenance={
+            "review_revision": "a" * 64,
+            "review_schema": schema,
+            "source_pdf_sha256": "f" * 64,
+        },
+    )
+    # Only allow-listed provenance is persisted with the plan.
+    assert record.source_provenance == {
+        "review_revision": "a" * 64,
+        "review_schema": schema,
+    }
+    current = {"review_revision": "a" * 64}
+    calls = []
+
+    class _Documents:
+        def get_document_revision(self, document_id):
+            calls.append(document_id)
+            return {
+                "document_id": document_id,
+                "status": "completed",
+                "review_revision": current["review_revision"],
+                "review_schema": schema,
+            }
+
+    def provider(_reference):
+        return SimpleNamespace(client=_Documents())
+
+    def failing(_reference):
+        raise RuntimeError("provider unavailable")
+
+    client = api_client.TranslatorClient(
+        _Context(),
+        {"current_user_id": owner.id},
+        document_provider_factory=provider,
+    )
+
+    assert client.mcp_job_projection(project.id)["source_sync"]["state"] == "current"
+    current["review_revision"] = "b" * 64
+    changed = client.mcp_job_projection(project.id)["source_sync"]
+    assert changed["state"] == "changed"
+    assert changed["captured_revision"] == "a" * 64
+    assert changed["current_revision"] == "b" * 64
+    assert calls == [project.document_id, project.document_id]
+
+    unavailable = api_client.TranslatorClient(
+        _Context(),
+        {"current_user_id": owner.id},
+        document_provider_factory=failing,
+    ).mcp_job_projection(project.id)["source_sync"]
+    assert (unavailable["state"], unavailable["reason"]) == (
+        "unavailable",
+        "document_unavailable",
+    )
+
+    # An older provider without the method is not mistaken for a lost document.
+    older = api_client.TranslatorClient(
+        _Context(),
+        {"current_user_id": owner.id},
+        document_provider_factory=lambda _reference: SimpleNamespace(
+            client=SimpleNamespace()
+        ),
+    ).mcp_job_projection(project.id)["source_sync"]
+    assert (older["state"], older["reason"]) == ("unknown", "revision_unsupported")
+
+    # Progress polling during a run never reads the provider.
+    _block_operation(project, record, key="source-sync-active")
+    active = client.mcp_job_projection(project.id)["source_sync"]
+    assert (active["state"], active["reason"]) == ("unknown", "operation_active")
+    assert len(calls) == 2
 
 
 def test_partial_project_without_operation_is_not_mcp_success(app):

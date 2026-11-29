@@ -458,6 +458,16 @@ class DocProcessorClient:
             "provenance": self._snapshot_provenance(document.settings),
             "resources": resources,
         }
+        # The review revision identifies the stored output that MCP review and
+        # get_document_revision fence on, so a consumer can later tell whether
+        # the extraction changed after this capture without capturing again.
+        from .mcp_review import current_review_revision
+
+        review_revision, review_schema = current_review_revision(
+            str(document.output_html)
+        )
+        snapshot["provenance"]["review_revision"] = review_revision
+        snapshot["provenance"]["review_schema"] = review_schema
         if str(document.file_path or "").lower().endswith(".pdf"):
             from .cover_source import owned_pdf_source
             from .epub_cover import pdf_source_sha256
@@ -471,6 +481,46 @@ class DocProcessorClient:
                 # semantic target remains usable without a PDF cover.
                 pass
         return snapshot
+
+    def get_document_revision(self, document_id: str) -> dict:
+        """Return the owner's current review revision without capturing a snapshot.
+
+        Unlike ``get_document_snapshot`` this reads no upload, rewrites no
+        resource index and returns no text, so callers may use it to ask
+        cheaply whether an extraction changed after an earlier capture. The
+        revision is the one MCP review fences on. Missing and unowned
+        documents raise the same ``LookupError``; a document that has not
+        completed, or has blank output, reports ``review_revision`` ``None``.
+        """
+
+        from .mcp_review import REVIEW_SCHEMA, current_review_revision
+        from .models import ProcessedDocument
+
+        normalized_id = str(document_id or "").strip()
+        if not normalized_id:
+            raise LookupError("Document was not found.")
+        # Read the row fresh, as the review fence does, so a revision reported
+        # here is one an edit could fence on.
+        document = (
+            ProcessedDocument.query.populate_existing()
+            .filter_by(id=normalized_id, user_id=self._user_id())
+            .first()
+        )
+        if document is None:
+            raise LookupError("Document was not found.")
+        review_revision = None
+        review_schema = REVIEW_SCHEMA
+        # The same predicates as the review fence (mcp_review._snapshot).
+        if document.status == "completed" and document.output_html:
+            review_revision, review_schema = current_review_revision(
+                str(document.output_html)
+            )
+        return {
+            "document_id": document.id,
+            "status": str(document.status or ""),
+            "review_revision": review_revision,
+            "review_schema": review_schema,
+        }
 
     def semantic_export_preflight(self, request: dict) -> dict:
         """Review an immutable EPUB projection without reading resource files."""

@@ -19,6 +19,7 @@ from iarf_assistant import extensions as app_extensions, models as app_models
 from iarf_assistant.addons.doc_processor import (
     api_client as doc_processor_api,
     docx_preprocessor as docx_preprocessor_module,
+    mcp_review as mcp_review_module,
     models as doc_processor_models,
     semantic_export as semantic_export_module,
     semantic_document as semantic_document_module,
@@ -194,6 +195,8 @@ def test_document_snapshot_is_owned_hash_exact_html_and_allowlisted_provenance(
             "knowledge_source_version_id": "knowledge-version-7",
             "knowledge_source_version_number": 3,
             "knowledge_source_content_hash": "provider-hash",
+            "review_revision": mcp_review_module.current_review_revision(html)[0],
+            "review_schema": mcp_review_module.REVIEW_SCHEMA,
         }
         assert "private_path" not in snapshot["provenance"]
 
@@ -482,6 +485,69 @@ def test_document_snapshot_is_detached_when_provider_document_changes(tmp_path):
         assert first["content_hash"] == hashlib.sha256(b"<p>first</p>").hexdigest()
         assert second["output_html"] == "<p>second</p>"
         assert second["content_hash"] != first["content_hash"]
+
+        db.session.remove()
+        db.drop_all()
+        db.engine.dispose()
+
+
+def test_document_revision_matches_capture_and_follows_corrections(tmp_path):
+    app = _make_app(tmp_path)
+
+    with app.app_context():
+        db.create_all()
+        db.session.add(User(id=1, email="owner@example.test", password_hash="test"))
+        db.session.add(User(id=2, email="other@example.test", password_hash="test"))
+        document = ProcessedDocument(
+            id="doc-revised",
+            user_id=1,
+            filename="source.html",
+            file_path="/uploads/source.html",
+            status="completed",
+            output_html="<p>Misread wrod.</p>",
+            settings={"kept": "unchanged"},
+        )
+        db.session.add(document)
+        db.session.commit()
+
+        client = DocProcessorClient(None, {"current_user_id": 1})
+        captured = client.get_document_snapshot(document.id)
+        before = client.get_document_revision(document.id)
+
+        assert before == {
+            "document_id": "doc-revised",
+            "status": "completed",
+            "review_revision": captured["provenance"]["review_revision"],
+            "review_schema": captured["provenance"]["review_schema"],
+        }
+        assert before["review_schema"] == mcp_review_module.REVIEW_SCHEMA
+        # The same revision MCP review fences its edits on.
+        assert (
+            before["review_revision"]
+            == mcp_review_module.current_review_revision("<p>Misread wrod.</p>")[0]
+        )
+
+        document.output_html = "<p>Misread word.</p>"
+        db.session.commit()
+        settings_before = dict(document.settings)
+        after = client.get_document_revision(document.id)
+
+        assert after["review_revision"] != before["review_revision"]
+        assert captured["output_html"] == "<p>Misread wrod.</p>"
+        # Reading a revision captures nothing and rewrites no settings.
+        db.session.refresh(document)
+        assert document.settings == settings_before
+
+        document.status = "processing"
+        db.session.commit()
+        assert client.get_document_revision(document.id)["review_revision"] is None
+
+        with pytest.raises(LookupError):
+            DocProcessorClient(None, {"current_user_id": 2}).get_document_revision(
+                document.id
+            )
+        with pytest.raises(LookupError):
+            client.get_document_revision("missing")
 
         db.session.remove()
         db.drop_all()

@@ -60,6 +60,15 @@ def _revision(html: str) -> str:
     return _digest(REVIEW_SCHEMA + "\0" + html)
 
 
+def current_review_revision(html: str) -> tuple[str, str]:
+    """Return the review revision of stored output and the schema that defines it.
+
+    Other add-ons compare revisions only within one schema; a schema change
+    alone must not be reported as a content change.
+    """
+    return _revision(html), REVIEW_SCHEMA
+
+
 class DocumentReviewError(DocProcessorMcpServiceError):
     def __init__(self, message: str, *, code: str, diagnostics=None):
         super().__init__(message, code=code)

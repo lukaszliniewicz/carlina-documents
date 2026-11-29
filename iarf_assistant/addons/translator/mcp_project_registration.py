@@ -121,7 +121,12 @@ def register_project_tools(
             "Read a safe owner-scoped document-block Translator projection; use "
             "include_output=true to retrieve verified semantic target HTML after completion, "
             "include_glossary=true to read saved terms and reviewable suggestions, "
-            "or include_export_metadata=true to read the saved export defaults and version."
+            "or include_export_metadata=true to read the saved export defaults and version. "
+            "source_sync.state says whether the source document changed after capture: "
+            "current, changed (corrected in Document Processor; this project still "
+            "translates the captured text), unknown (not recorded, not comparable, or "
+            "not checked while an operation is active; see source_sync.reason) or "
+            "unavailable."
         ),
     )
     async def translator_get(
