@@ -23,6 +23,7 @@ SourceSyncReason = Literal[
     "revision_unsupported",
     "review_schema_changed",
     "source_plan_pending",
+    "source_plan_unreadable",
 ]
 
 
@@ -39,6 +40,15 @@ def _text(mapping: Mapping[str, object] | None, key: str) -> str | None:
         return None
     value = mapping.get(key)
     return value if isinstance(value, str) and value else None
+
+
+def revision_recorded(captured_provenance: Mapping[str, object] | None) -> bool:
+    """Whether the snapshot recorded a review revision that can be compared."""
+
+    return (
+        _text(captured_provenance, "review_revision") is not None
+        and _text(captured_provenance, "review_schema") is not None
+    )
 
 
 def not_compared(reason: SourceSyncReason) -> SourceSyncState:
@@ -91,5 +101,6 @@ __all__ = [
     "SourceSyncState",
     "SourceSyncStateName",
     "not_compared",
+    "revision_recorded",
     "source_sync_state",
 ]

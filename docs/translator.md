@@ -226,7 +226,8 @@ do not reach it. Snapshots record the document's review revision and
 - `current` or `changed`, with the captured and current revisions;
 - `unknown` with a `reason`: `revision_not_recorded` (captured before revisions
   were recorded), `review_schema_changed`, `revision_unsupported` (an older
-  Document Processor), `source_plan_pending` or `operation_active`;
+  Document Processor), `source_plan_pending`, `source_plan_unreadable` or
+  `operation_active`;
 - `unavailable` with `document_unavailable` or `document_not_completed`.
 
 The comparison loads and hashes the document's output, so it is skipped while an
