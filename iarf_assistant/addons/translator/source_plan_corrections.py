@@ -78,7 +78,6 @@ _DETERMINISTIC_FORMAT_TAGS = frozenset({"b", "em", "i", "strong", "sub", "sup", 
 class CorrectionPlanResult:
     plan: TranslationSourcePlan
     block_map: Mapping[str, str | None]
-    unchanged_block_map: Mapping[str, str]
     affected_block_ids: tuple[str, ...]
     result_block_id: str | None
 
@@ -614,7 +613,6 @@ def _apply_step(
 
     transformed: list[TranslationBlock] = []
     block_map: dict[str, str | None] = {}
-    unchanged: dict[str, str] = {}
     merged_id: str | None = None
     for block in blocks:
         if block.id in removed_ids:
@@ -642,7 +640,6 @@ def _apply_step(
         )
         transformed.append(copied)
         block_map[block.id] = copied.id
-        unchanged[block.id] = copied.id
 
     coverage_entries: list[CoverageEntry] = []
     for coverage in current.coverage.entries:
@@ -681,7 +678,6 @@ def _apply_step(
     return CorrectionPlanResult(
         plan=plan,
         block_map=block_map,
-        unchanged_block_map=unchanged,
         affected_block_ids=tuple(sorted(removed_ids)),
         result_block_id=merged_id,
     )

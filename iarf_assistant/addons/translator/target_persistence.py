@@ -424,7 +424,10 @@ def _persist_target_notes(
         return
     if not notes_allowed_for_block(block):
         raise BlockContractError("block-note-attribute")
-    if revision.author_type != "model":
+    # Translator notes belong to model output. A ``system`` revision is a
+    # verbatim carry of an active revision onto a successor plan, and its
+    # model notes travel with it.
+    if revision.author_type not in {"model", "system"}:
         raise BlockContractError("block-note-author")
     normalized = tuple(
         _coerce_note(value, block.id, index) for index, value in enumerate(notes)

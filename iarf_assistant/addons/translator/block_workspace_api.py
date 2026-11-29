@@ -19,7 +19,6 @@ from sqlalchemy.orm import joinedload, selectinload
 from carlina.core.utc import utc_iso, utc_now_db
 
 from ...extensions import db
-from ...models import RuntimeApprovalRequest
 from .alignment_contract import AlignmentGroup
 from .alignment_persistence import (
     persist_alignment_revision,
@@ -57,11 +56,9 @@ from .compact_markup import (
     normalize_editor_candidate,
 )
 from .glossary_persistence import (
-    activate_glossary_revision,
-    approve_glossary_proposal,
     create_glossary_concept,
     find_glossary_revisions_for_term,
-    glossary_lock_preview,
+    lock_glossary_proposal_as_owner,
     persist_glossary_revision,
     rehydrate_glossary_revision,
     verify_glossary_active,
@@ -1286,28 +1283,12 @@ def persist_human_glossary_entry(
                     author_type="system",
                     revision_state="proposal",
                 )
-            approval = RuntimeApprovalRequest(
-                requester_user_id=author_user_id,
-                approver_user_id=None,
-                subject_type="translator.glossary-lock.v1",
-                subject_id=proposal.id,
-                preview_payload=glossary_lock_preview(
-                    record, concept, proposal, payload
-                ),
-                status="pending",
-                resolved_at=None,
-            )
-            db.session.add(approval)
-            db.session.flush()
-            locked = approve_glossary_proposal(
+            lock_glossary_proposal_as_owner(
                 record,
+                concept,
                 proposal,
-                approved_payload=payload,
-                approval=approval.id,
-            )
-            activate_glossary_revision(
-                locked,
-                expected_version=expected_active_version,
+                payload,
+                expected_active_version=expected_active_version,
             )
         db.session.commit()
     except BlockWorkspaceIntegrityError:
