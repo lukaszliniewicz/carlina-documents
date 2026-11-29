@@ -72,7 +72,8 @@ project.
    glossary entries are copied as new records. Provenance lives in the seed
    receipt, because target and flag rows have no citation column. Reviews,
    approvals, coverage, QA decisions and translation memory stay with the
-   project they describe.
+   project they describe. Terminology locks are re-minted under the owner,
+   as owner merges already do.
 6. Changed blocks start untranslated. Afterwards `carlina_translator_start`
    (pending mode) translates exactly those blocks, and
    `carlina_translator_target_update` with `expected_active_version=0` can write
@@ -132,7 +133,9 @@ The steps run in this order:
    through a factored, non-committing step function. The plan at each old step
    comes from iterating the recorded corrections. A step replays only if every
    block it references matched, and if for a merge the new neighbour is the
-   match of the old neighbour. Otherwise it is reported as not replayed.
+   match of the old neighbour. Otherwise it is reported as not replayed. A
+   replayed merge joins its parts' targets by the rule owner merges use: only
+   when both parts carry and the first ends a sentence.
 2. **Targets.** Parts are rewritten through the token and slot maps and
    re-validated against the new structure. Translator notes are copied with the annotation
    profile, which is inherited. Activation re-derives span sets, alignments
@@ -153,12 +156,20 @@ The steps run in this order:
    does. Open flags go on carried and kept blocks. On other revised blocks an
    open `source_defect` flag is created and then resolved with a note saying the
    source was revised.
-6. **Glossary.**
-   - Concepts and current revisions are copied as `system` proposals, the only
-     unlocked authorship the persistence layer accepts.
-   - Terms that were locked are listed in the receipt, and the owner is offered
-     one batch re-lock before `start`. Until then those terms are proposals and
-     do not bind. The seed report and the `start` result say so.
+6. **Glossary.** The seed uses the routine that owner merges use
+   (`source_plan_carry.py`).
+   - Each visible concept carries its current revision. Unlocked proposals
+     keep their authorship.
+   - Locked terms are locked again under the owner. A terminology decision
+     does not depend on the corrected text, and the owner asked for the
+     revision. Copying them as unlocked `system` proposals is not possible:
+     the workspace treats any pending proposal not authored by `model` as
+     corrupt (`block_workspace_api.py`) and can only lock `model` proposals.
+     The seed runs in the planning worker, so the create call must capture the
+     owner's authority for it. The seed report lists locked terms that no
+     longer occur in the corrected document.
+   - Pending reviewer glossary suggestions carry; dossier suggestions and
+     resolved ones stay.
    - Concepts adopted from a shared glossary are not copied. The shared binding
      is written directly instead.
    - Occurrences are recomputed with the existing occurrence writer.
@@ -204,7 +215,7 @@ the seed report says that analysis was not inherited.
     schema;
   - per-block results and the block map;
   - carried counts by kind, kept and incompatible blocks, replayed and dropped
-    corrections, and terms awaiting re-lock;
+    corrections, and locked terms that no longer occur;
   - the previous source projection and target of each revised or restructured
     block, as `ContentType`, so `previous` survives edits to or deletion of the
     source project;
@@ -242,24 +253,25 @@ operation is active, and job reads never make it. Provider errors read as
 - **MCP and HTTP:**
   - the create parameters;
   - the `get` fields;
-  - a `previous` field on revised blocks in `review_fetch`;
-  - a paged `carlina_translator_seed_report`;
-  - the batch re-lock.
+  - `previous_translation` on revised and restructured blocks in the
+    workspace and `review_fetch`, in the shape owner merges already use
+    (`reason: "source_revised"`, plain-text source and target parts);
+  - a paged `carlina_translator_seed_report`.
 
   Results keep one compact text block plus `structuredContent`; excerpts are
   trimmed only at the MCP layer.
 - **Workspace:**
   - a banner when the source changed, with an *Update to corrected source*
     dialog (a new revision is created and the current one is kept);
-  - job progress, then a summary with links and the re-lock offer;
+  - job progress, then a summary with links;
   - a *Source revised* badge with the previous translation on affected blocks;
   - superseded projects grouped under their newest revision;
   - a source-page link on every block card.
 - **Guidance** (server instructions and the Carlina skill): when a block looks
   wrong, check the page, correct the document with a minimal `review_apply`,
   translate from the page and flag `source_defect`. After the run, create the
-  revised project with those blocks in `keep_previous_block_ids`, re-lock terms
-  if asked, then start it.
+  revised project with those blocks in `keep_previous_block_ids`, then start
+  it.
 - **Prompts.** Any packet prompt change, such as offering the previous target
   as context, goes behind a frozen per-execution policy marker.
 
@@ -275,7 +287,7 @@ operation is active, and job reads never make it. Provider errors read as
    - incomparable plans and large repetitive documents.
 2. Seed stage, receipt and failure states. Carrying of targets, notes, flags
    and glossary. Keep-previous, correction replay, the create parameters, the
-   seed report, `previous`, and re-lock.
+   seed report and `previous_translation`.
 3. Evidence inheritance for analysis and research.
 4. Workspace UI and guidance.
 5. Optional: report `source_defect` flags to the Document Processor issue
@@ -288,8 +300,9 @@ operation is active, and job reads never make it. Provider errors read as
 - Each revision is a new project ID. Clients follow `superseded_by`; share
   grants must be granted again; old projects stay until the owner deletes them.
 - Reviews, approvals, QA decisions and memory do not transfer. Carried work
-  arrives as `needs_review`, and locked terms need re-locking. That is the
-  honest state for work checked against a different source revision.
+  arrives as `needs_review`. That is the honest state for work checked
+  against a different source revision. Terminology locks are the exception:
+  they are the owner's decisions about terms, not about the corrected text.
 - A revision adopts the document's whole current state. To leave an edit out,
   undo it in Document Processor first. During a run the translator corrects
   the document, translates from the page and flags, and revises the project
@@ -297,5 +310,7 @@ operation is active, and job reads never make it. Provider errors read as
 - Out of scope: editing source text inside Translator, choosing individual
   edits, legacy segment-engine projects, synchronous HTTP creation and page
   images for non-PDF sources.
-- The merge and exclude state loss is fixed separately. Its copy routines and
-  the seed's should be shared.
+- The merge and exclude state loss is fixed separately, in
+  `source_plan_carry.py` and the per-module copy routines it drives. The seed
+  reuses them, and its block map comes from the matcher instead of a
+  correction.
