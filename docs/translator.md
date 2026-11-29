@@ -519,9 +519,28 @@ in one transaction, so a failure leaves the active plan unchanged.
 
 - **Targets.** A block whose semantic source identity is unchanged carries its
   verified active target, repersisted as a `system` revision with a reuse
-  receipt. Its alignment is re-derived and needs review. Merged and excluded
-  blocks become pending.
-- **Translator notes** travel with the carried target. Activation recreates the
+  receipt. Its alignment is re-derived and needs review. Excluded blocks become
+  pending.
+- **Merged targets.** When both merged blocks have a verified target and the
+  first block ends a sentence, the two targets are joined: the first target, a
+  space, then the second. References to the outer formatting the two blocks
+  shared are dropped, because the merge keeps that wrapper in the source. The
+  joined target is validated like any carried target and saved with the reuse
+  reason `joined`. If a part is untranslated, the first block stops
+  mid-sentence, or the join does not validate, the merged block starts
+  untranslated. `carried.merged_target` gives the outcome as `state` (`joined`
+  or `retranslate`) and `reason` (`joined`, `mid_sentence`,
+  `part_untranslated` or `validation_failed`).
+- **Earlier translations.** A merged block left untranslated records the
+  targets its parts had. The workspace block and the review fetch then show
+  them as `previous_translation`: `reason` `merged` and one plain-text
+  `source_text` and `target_text` per part, each capped at 4,000 characters
+  with a `truncated` flag. A later correction passes the record on while the
+  block maps unchanged and stays untranslated, so the receipt that created the
+  active plan always holds it. Translating the block ends it. Model packets do
+  not include it.
+- **Translator notes** travel with the carried target, and a joined target
+  takes the notes of both parts. Activation recreates the
   reader notes that mirror them, and each takes the state, body, citations and,
   where it still fits, the anchor of its predecessor.
 - **Glossary.** Every visible concept carries its current revision. Its
@@ -540,26 +559,37 @@ in one transaction, so a failure leaves the active plan unchanged.
   authorship. A source anchor keeps its exact occurrence inside a merged block,
   and a target anchor follows a carried target. An anchor that cannot be kept
   exactly becomes a block anchor, and an active note then needs review. That
-  includes a note mirroring a translator note whose target did not carry (a
-  merged block starts untranslated). A note mirroring a translator note of an
-  earlier target revision is carried like any other note.
+  includes a note mirroring a translator note whose target did not carry. A
+  note mirroring a translator note of an earlier target revision is carried
+  like any other note. A target anchor on either part of a joined target falls
+  back to the block.
 - **Flags** are reopened with the owner as actor, as flags returned by a
   translating model are. They keep their kind, origin, body, excerpt and current
   state.
+- **Reviewer glossary suggestions** still pending are copied in queue order,
+  with their terms, notes, reviewer and creation time, and start again at
+  version 1. The workspace and `list_glossary_suggestions` show pending
+  suggestions of the active plan only. Deciding a suggestion left on an earlier
+  plan fails with `glossary-suggestion-plan-superseded`. Resolved suggestions
+  stay as history and remain listable with `include_resolved`.
 
 The reader notes and flags of an excluded block are not carried, and nor are
 the glossary observations inside it. The result lists those notes and flags
-under `carried.not_carried`, and `carried.reanchored_reader_notes` names the
-notes whose anchor fell back to the block.
+under `carried.not_carried`, at most 50 of them, with `not_carried_total`.
+`carried.reanchored_reader_notes` names the notes whose anchor fell back to the
+block. For display, each item adds the block's 1-based `block_order` and an
+`excerpt` of at most 160 characters. A flag also adds `flag_kind` and `state`,
+and a re-anchored note adds its new `block_id`. These are read from the
+receipt's identities when the result is built, so an idempotent replay returns
+the same result.
 
 Attestations stay with the plan they describe: review decisions, coverage, QA
 dispositions, share attributions, edit reasons and retranslation requests.
 Operation, analysis and research evidence and translation memory stay too, and
-the next operation runs analysis again for the successor. A pending reviewer
-glossary suggestion stays with the predecessor plan too, because it is tied to
-dossier revisions and per-project idempotency keys. Its term still carries, as
-the ordinary model proposal the working glossary already treated it as, but the
-workspace no longer shows it as the reviewer's suggestion.
+the next operation runs analysis again for the successor. An external
+glossary suggestion from a research dossier stays with its dossier revision.
+The term it proposed still carries, as the ordinary model proposal the working
+glossary already treated it as.
 `source_plan_carry.PLAN_SCOPED_TABLE_POLICY`
 records the decision for every plan-scoped table, and a test fails when a new
 table is not classified.

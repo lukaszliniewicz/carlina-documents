@@ -6,11 +6,12 @@ move with it, or the active project silently loses them. A ``PlanCarryMap``
 says where each predecessor block went. The owning modules copy their own
 records through it:
 
-* ``carry_active_targets`` in ``source_plan_correction_persistence`` (targets
-  and their translator notes);
+* ``carry_active_targets`` in ``source_plan_correction_persistence`` (targets,
+  joined targets of merged blocks, and their translator notes);
 * ``working_glossary.carry_glossary`` (concepts, current revisions, locks and
   occurrences);
 * ``shared_glossary.carry_binding``;
+* ``scholarly_review.carry_glossary_suggestions``;
 * ``scholarly_review.carry_reader_notes``;
 * ``review_records.carry_flags``.
 
@@ -236,8 +237,8 @@ PLAN_SCOPED_TABLE_POLICY: Mapping[str, TablePolicy] = {
     ),
     # Targets and their derived alignment.
     "translation_target_block_revision": _carry(
-        "the active revision of a whole block is copied as a system revision; "
-        "earlier revisions stay"
+        "the active revision of a whole block, or the joined revisions of two "
+        "merged blocks, is copied as a system revision; earlier revisions stay"
     ),
     "translation_target_block_note": _carry(
         "translator notes are copied with the carried revision"
@@ -271,9 +272,10 @@ PLAN_SCOPED_TABLE_POLICY: Mapping[str, TablePolicy] = {
     "translation_project_glossary_binding": _carry(
         "rebound to the successor through the concept map"
     ),
-    "translation_block_glossary_suggestion": _leave(
-        "a review queue tied to dossier revisions and per-project idempotency "
-        "keys; the linked term carries as an ordinary model proposal"
+    "translation_block_glossary_suggestion": _carry(
+        "pending reviewer suggestions are copied in queue order; external "
+        "(dossier) suggestions stay with their dossier revision and resolved "
+        "ones stay as history"
     ),
     "translation_research_dossier_glossary_proposal": _leave(_RESEARCH),
     "translation_context_impact": _leave(

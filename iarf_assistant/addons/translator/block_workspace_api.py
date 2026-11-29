@@ -722,10 +722,11 @@ def serialize_block_item(
     *,
     reader_notes: list[dict[str, Any]] | None = None,
     review: dict[str, Any] | None = None,
+    previous_translation: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     from .scholarly_wire import block_review
 
-    return {
+    item = {
         "id": block.id,
         "order": block.order,
         "role": block.role,
@@ -734,6 +735,28 @@ def serialize_block_item(
         "reader_notes": list(reader_notes or []),
         "review": review if review is not None else block_review(None),
     }
+    if previous_translation is not None:
+        item["previous_translation"] = dict(previous_translation)
+    return item
+
+
+def _previous_translations(
+    project: Any,
+    workspace_plan: WorkspacePlan,
+    blocks: Sequence[Any],
+    target_projections: Mapping[str, Any],
+) -> dict[str, dict[str, object]]:
+    """Earlier translations recorded for the untranslated blocks shown."""
+
+    # Local import: the correction service imports this module's helpers.
+    from .source_plan_correction_persistence import previous_translations
+
+    return previous_translations(
+        str(project.id),
+        workspace_plan.record.id,
+        [str(block.id) for block in blocks if target_projections.get(block.id) is None],
+        planner_version=workspace_plan.plan.planner_version,
+    )
 
 
 def _page_review_projections(
@@ -839,6 +862,9 @@ def build_workspace_payload(
         include_proposed=access_role != "viewer",
         target_pointers=target_pointers,
     )
+    previous = _previous_translations(
+        project, workspace_plan, page, target_projections
+    )
     payload = {
         "contract": (
             ALIGNED_SENTENCES_WORKSPACE_CONTRACT
@@ -859,6 +885,7 @@ def build_workspace_payload(
                 target_projections.get(block.id),
                 reader_notes=notes_by_block.get(block.id),
                 review=reviews_by_block.get(block.id),
+                previous_translation=previous.get(block.id),
             )
             for block in page
         ],
@@ -903,6 +930,9 @@ def current_block_projection(project: Any, block_id: str) -> dict[str, Any]:
         target_projections.get(block.id),
         reader_notes=notes_by_block.get(block.id),
         review=reviews_by_block.get(block.id),
+        previous_translation=_previous_translations(
+            project, workspace_plan, [block], target_projections
+        ).get(block.id),
     )
 
 

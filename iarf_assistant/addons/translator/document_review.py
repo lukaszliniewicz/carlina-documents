@@ -1492,6 +1492,22 @@ def review_fetch(
             fingerprint=fingerprint,
         ),
     }
+    # Local import: the correction service sits above the review projections.
+    from .source_plan_correction_persistence import previous_translations
+
+    previous = previous_translations(
+        str(getattr(project, "id", "")),
+        context.workspace_plan.record.id,
+        [
+            block.id
+            for block in page
+            if context.target_projections.get(block.id) is None
+        ],
+        planner_version=context.workspace_plan.plan.planner_version,
+    )
+    for item in cast(list[dict[str, Any]], result["items"]):
+        if item["id"] in previous:
+            item["previous_translation"] = previous[item["id"]]
     if include_research and context.dossier_summary is not None:
         result["research_dossier"] = context.dossier_summary
     return _bounded_result(result)

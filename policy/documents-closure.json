@@ -8,7 +8,7 @@
       },
       "iarf_assistant.host": {
         "member_count": 247,
-        "bytes": 4200000
+        "bytes": 4300000
       },
       "iarf_assistant.addons.doc_processor": {
         "member_count": 87,
@@ -20,7 +20,7 @@
       },
       "iarf_assistant.addons.translator": {
         "member_count": 144,
-        "bytes": 4200000
+        "bytes": 4300000
       }
     }
   },
