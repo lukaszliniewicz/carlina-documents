@@ -5364,16 +5364,6 @@
         }
       }
     ],
-    "./iarf_assistant/addons/translator/glossary_persistence.py": [
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 33,
-          "endColumn": 62,
-          "lineCount": 1
-        }
-      }
-    ],
     "./iarf_assistant/addons/translator/mcp_exports.py": [
       {
         "code": "reportPossiblyUnboundVariable",

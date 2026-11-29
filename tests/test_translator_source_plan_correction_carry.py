@@ -1013,6 +1013,62 @@ def test_mid_sentence_merge_leaves_the_block_to_retranslate_with_earlier_text():
     assert fetched["items"][0]["previous_translation"] == expected
 
 
+def test_previous_translations_verify_a_receipt_and_an_earlier_plan_once(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    project, plan, _record = _translated(
+        "PreviousOnce",
+        _SPLIT_HTML,
+        {0: "Widżet się obraca", 1: "i potem czeka.", 2: "Gamma idzie dalej."},
+    )
+    _apply(
+        current_app,
+        project,
+        block_id=plan.blocks[0].id,
+        action="merge_next",
+        key="once",
+    )
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+
+    def read() -> dict[str, Any]:
+        return _corrections.previous_translations(
+            project.id,
+            successor_record.id,
+            [merged.id],
+            planner_version=successor_plan.planner_version,
+        )
+
+    first = read()
+    assert [part["target_text"] for part in first[merged.id]["parts"]] == [
+        "Widżet się obraca",
+        "i potem czeka.",
+    ]
+    calls: list[str] = []
+    for name in ("_verify_correction", "rehydrate_source_plan"):
+        original = getattr(_corrections, name)
+
+        def counted(
+            *args: Any, _original: Any = original, _name: str = name, **kw: Any
+        ):
+            calls.append(_name)
+            return _original(*args, **kw)
+
+        monkeypatch.setattr(_corrections, name, counted)
+    assert read() == first
+    assert calls == []
+
+    # A row changed in place, receipt untouched, is not the one verified.
+    receipt = _creating_receipt(successor_record)
+    receipt.change_json = {**receipt.change_json, "affected_block_count": 9}
+    db.session.commit()
+    with pytest.raises(
+        _block_contract.BlockContractError, match="source-plan-correction-corrupt"
+    ):
+        read()
+    assert calls == ["_verify_correction"]
+
+
 def test_merge_with_an_untranslated_part_keeps_the_other_for_reference():
     project, plan, record = _translated(
         "PartUntranslated", _HTML, {0: "Alfa widżet obraca się."}

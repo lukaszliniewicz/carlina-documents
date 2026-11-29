@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
+import threading
 import unicodedata
 import uuid
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload, selectinload
 
 from carlina.core.utc import utc_iso, utc_now_db
 
 from ...extensions import db
 from .alignment_persistence import (
-    persist_alignment_revision,
-    persist_target_span_set,
+    build_alignment_revision,
+    build_target_span_set,
     rehydrate_alignment_revision,
 )
 from .block_contract import (
@@ -30,9 +34,11 @@ from .block_contract import (
 from .block_contract import TranslationSourcePlan as TranslationSourcePlanValue
 from .block_notes import ANNOTATION_PROFILE_STUDY, BlockNoteCandidate
 from .block_persistence import (
+    ensure_database_transaction,
     persist_source_plan,
     rehydrate_source_plan,
     require_active_source_plan,
+    verify_source_plan_identity,
 )
 from .integrity_receipts import make_receipt, verify_receipt
 from .models import (
@@ -43,11 +49,13 @@ from .models import (
     TranslationTargetBlockActive,
     TranslationTargetBlockNote,
     TranslationTargetBlockRevision,
+    TranslationTargetSpanSet,
 )
 from .models import TranslationBlock as TranslationBlockRecord
 from .models import TranslationSourcePlan as TranslationSourcePlanRecord
 from .operations import (
     canonical_request_fingerprint,
+    find_active_operation,
     reconcile_expired_active_operation,
 )
 from .rehydration_cache import TranslationRehydrationCache
@@ -59,6 +67,7 @@ from .scholarly_review import (
     reader_note_summaries,
 )
 from .shared_glossary import SharedGlossaryError, carry_binding
+from .source_indexes import shared_source_indexes
 from .source_plan_carry import (
     CARRY_RECEIPT_CONTRACT,
     PlanCarryMap,
@@ -79,7 +88,7 @@ from .target_contract import (
 )
 from .target_persistence import (
     activate_initial_target_revisions,
-    persist_target_revision,
+    build_target_revision,
     rehydrate_target_block_notes,
     rehydrate_target_revision,
     verify_active_pair,
@@ -484,6 +493,11 @@ def carry_active_targets(
 
     predecessor_blocks = {block.id: block for block in predecessor.blocks}
     successor_blocks = {block.id: block for block in successor.blocks}
+    # Everything verification reads is loaded here, a few statements for the
+    # whole plan, and kept referenced so the session holds it: every
+    # revision of the plan (a revision's parents are verified with it), the
+    # active alignments with their groups and spans, and the translator
+    # notes of the active revisions.
     pointers = list(
         TranslationTargetBlockActive.query.populate_existing()
         .filter_by(source_plan_id=predecessor_record.id)
@@ -491,56 +505,58 @@ def carry_active_targets(
         .all()
     )
     pointer_by_block = {pointer.block_id: pointer for pointer in pointers}
-    pointer_block_ids = list(pointer_by_block)
-    alignment_pointers = (
-        {
-            pointer.block_id: pointer
-            for pointer in TranslationTargetAlignmentActive.query.populate_existing()
-            .filter(
-                TranslationTargetAlignmentActive.source_plan_id
-                == predecessor_record.id,
-                TranslationTargetAlignmentActive.block_id.in_(pointer_block_ids),
-            )
-            .all()
-        }
-        if pointer_block_ids
-        else {}
-    )
-    revision_ids = [pointer.revision_id for pointer in pointers]
+    alignment_pointers = {
+        pointer.block_id: pointer
+        for pointer in TranslationTargetAlignmentActive.query.populate_existing()
+        .filter(
+            TranslationTargetAlignmentActive.source_plan_id == predecessor_record.id
+        )
+        .all()
+        if pointer.block_id in pointer_by_block
+    }
     revisions = (
         {
             row.id: row
             for row in TranslationTargetBlockRevision.query.populate_existing()
-            .filter(TranslationTargetBlockRevision.id.in_(revision_ids))
+            .filter(TranslationTargetBlockRevision.source_plan_id == predecessor_record.id)
             .all()
         }
         if pointers
         else {}
     )
+    active_revision_ids = {pointer.revision_id for pointer in pointers}
     note_rows: dict[str, list[TranslationTargetBlockNote]] = {}
-    if revision_ids:
+    if pointers:
         for row in (
             TranslationTargetBlockNote.query.filter(
-                TranslationTargetBlockNote.source_plan_id == predecessor_record.id,
-                TranslationTargetBlockNote.revision_id.in_(revision_ids),
+                TranslationTargetBlockNote.source_plan_id == predecessor_record.id
             )
             .order_by(
                 TranslationTargetBlockNote.order_index, TranslationTargetBlockNote.id
             )
             .all()
         ):
-            note_rows.setdefault(row.revision_id, []).append(row)
+            if row.revision_id in active_revision_ids:
+                note_rows.setdefault(row.revision_id, []).append(row)
     alignments = (
         {
             row.id: row
             for row in TranslationAlignmentRevision.query.populate_existing()
+            .join(
+                TranslationTargetAlignmentActive,
+                TranslationTargetAlignmentActive.alignment_revision_id
+                == TranslationAlignmentRevision.id,
+            )
             .filter(
-                TranslationAlignmentRevision.id.in_(
-                    [
-                        pointer.alignment_revision_id
-                        for pointer in alignment_pointers.values()
-                    ]
-                )
+                TranslationTargetAlignmentActive.source_plan_id
+                == predecessor_record.id,
+                TranslationAlignmentRevision.source_plan_id == predecessor_record.id,
+            )
+            .options(
+                selectinload(cast(Any, TranslationAlignmentRevision).groups),
+                joinedload(cast(Any, TranslationAlignmentRevision).span_set).selectinload(
+                    cast(Any, TranslationTargetSpanSet).spans
+                ),
             )
             .all()
         }
@@ -689,27 +705,22 @@ def carry_active_targets(
             )
         )
 
-    activations: list[
-        tuple[TranslationTargetBlockRevision, TranslationAlignmentRevision]
-    ] = []
-    reused: list[dict[str, object]] = []
-    revision_map: dict[str, str] = {}
-    carried_notes: list[tuple[str, tuple[TranslationTargetBlockNote, ...]]] = []
-    carried_candidates: list[
+    built: list[
         tuple[
-            tuple[str, ...], TranslationTargetBlockRevision, TargetBlockCandidate
+            _CarriedTarget,
+            TranslationTargetBlockRevision,
+            tuple[TranslationTargetBlockNote, ...],
         ]
     ] = []
     for item in planned:
         sources = [target for _block_id, target in item.predecessors]
         notes = [note for target in sources for note in target.notes]
-        rows = tuple(row for target in sources for row in target.note_rows)
         try:
             # Notes were checked against the frozen profile when generated;
             # the structural Study ceiling is the same bound rehydration
-            # applies. Writes happen in a savepoint, so a joined target whose
-            # notes no longer fit leaves nothing behind.
-            successor_revision = persist_target_revision(
+            # applies. Everything is validated before anything is written,
+            # so a joined target whose notes no longer fit leaves nothing.
+            successor_revision, successor_notes = build_target_revision(
                 successor_record,
                 item.candidate,
                 target_language=sources[0].revision.target_language,
@@ -747,21 +758,58 @@ def carry_active_targets(
                 for outcome in merged
             ]
             continue
-        if rows:
-            carried_notes.append((successor_revision.id, rows))
-        span_set = persist_target_span_set(
+        built.append((item, successor_revision, successor_notes))
+
+    # One flush per table, parents first. Span sets and alignments are built
+    # from the written revisions, and each new row is verified once with the
+    # shared cache before activation relies on it.
+    ensure_database_transaction()
+    db.session.add_all([revision for _item, revision, _notes in built])
+    db.session.flush()
+    db.session.add_all([note for _item, _revision, notes in built for note in notes])
+    db.session.flush()
+    span_sets = [
+        build_target_span_set(
             successor_record,
-            successor_revision,
+            revision,
             verified_plan=successor,
             verification_cache=verification_cache,
         )
-        successor_alignment = persist_alignment_revision(
+        for _item, revision, _notes in built
+    ]
+    db.session.add_all(span_sets)
+    db.session.flush()
+    successor_alignments = [
+        build_alignment_revision(
             successor_record,
             span_set,
             review_state="needs_review",
             verified_plan=successor,
             verification_cache=verification_cache,
         )
+        for span_set in span_sets
+    ]
+    db.session.add_all(successor_alignments)
+    db.session.flush()
+
+    activations: list[
+        tuple[TranslationTargetBlockRevision, TranslationAlignmentRevision]
+    ] = []
+    reused: list[dict[str, object]] = []
+    revision_map: dict[str, str] = {}
+    note_ids: dict[str, str] = {}
+    carried_candidates: list[
+        tuple[
+            tuple[str, ...], TranslationTargetBlockRevision, TargetBlockCandidate
+        ]
+    ] = []
+    for (item, successor_revision, successor_notes), successor_alignment in zip(
+        built, successor_alignments, strict=True
+    ):
+        sources = [target for _block_id, target in item.predecessors]
+        rows = tuple(row for target in sources for row in target.note_rows)
+        for old, new in zip(rows, successor_notes, strict=True):
+            note_ids[old.id] = new.id
         activations.append((successor_revision, successor_alignment))
         carried_candidates.append(
             (
@@ -802,22 +850,6 @@ def carry_active_targets(
                     "successor_revision_receipt": successor_revision.revision_record_hash,
                 }
             )
-    note_ids: dict[str, str] = {}
-    if carried_notes:
-        written: dict[str, list[TranslationTargetBlockNote]] = {}
-        for row in (
-            TranslationTargetBlockNote.query.filter(
-                TranslationTargetBlockNote.revision_id.in_(
-                    [revision_id for revision_id, _rows in carried_notes]
-                )
-            )
-            .order_by(TranslationTargetBlockNote.order_index)
-            .all()
-        ):
-            written.setdefault(row.revision_id, []).append(row)
-        for revision_id, rows in carried_notes:
-            for old, new in zip(rows, written.get(revision_id, []), strict=True):
-                note_ids[old.id] = new.id
     active = {
         pointer.block_id: pointer
         for pointer in activate_initial_target_revisions(
@@ -851,21 +883,122 @@ def carry_active_targets(
     )
 
 
-def _creating_correction(
-    project_id: str, source_plan_id: str
-) -> TranslationSourcePlanCorrection | None:
-    """The verified correction that made ``source_plan_id`` the active plan."""
+# Verified, immutable inputs of ``previous_translations``, which runs on every
+# workspace page and review fetch that shows an untranslated merged block.
+# A creating receipt is keyed by its plan and a digest of every stored column
+# of its row, so a hit returns refs verified from exactly those bytes and any
+# change to the row misses and verifies afresh. An earlier plan is keyed by
+# its row and plan hash; verification proved the plan it returns has that
+# hash, and the project snapshot it binds is immutable. A correction never
+# reads these caches: it verifies the receipt it carries forward.
+_PREVIOUS_REFS_CACHE_SIZE = 64
+_PREVIOUS_PLANS_CACHE_SIZE = 4
+_previous_refs_cache: OrderedDict[
+    tuple[str, str, str, str | None], dict[str, list[dict[str, str]]]
+] = OrderedDict()
+_previous_plans_cache: OrderedDict[
+    tuple[str, str, str], TranslationSourcePlanValue
+] = OrderedDict()
+_previous_cache_lock = threading.Lock()
 
-    row = (
-        TranslationSourcePlanCorrection.query.filter_by(
-            project_id=project_id, successor_source_plan_id=source_plan_id
-        )
+
+def _cached(cache: OrderedDict[Any, Any], key: object) -> Any | None:
+    with _previous_cache_lock:
+        value = cache.get(key)
+        if value is not None:
+            cache.move_to_end(key)
+        return value
+
+
+def _remember(cache: OrderedDict[Any, Any], key: object, value: object, size: int) -> None:
+    with _previous_cache_lock:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > size:
+            cache.popitem(last=False)
+
+
+def _stored_correction_digest(correction_id: str) -> str | None:
+    """SHA-256 of every stored column of one receipt row, as stored."""
+
+    model = cast(Any, TranslationSourcePlanCorrection)
+    table = model.__table__
+    quote = db.session.get_bind(mapper=model).dialect.identifier_preparer.quote
+    names = sorted(column.name for column in table.columns)
+    # Raw text, so no column type decodes, decrypts or normalises a value.
+    stored = db.session.execute(
+        text(
+            f"SELECT {', '.join(quote(name) for name in names)} "
+            f"FROM {quote(table.name)} WHERE {quote('id')} = :id"
+        ),
+        {"id": correction_id},
+        bind_arguments={"mapper": model},
+    ).first()
+    if stored is None:
+        return None
+    return hashlib.sha256(repr((names, tuple(stored))).encode("utf-8")).hexdigest()
+
+
+def _creating_correction_refs(
+    project_id: str, source_plan_id: str, *, reuse_verified: bool = True
+) -> dict[str, list[dict[str, str]]]:
+    """``previous_translation`` of the verified receipt that created a plan.
+
+    The receipt holds the whole block map and carry record, so verifying it
+    grows with the book. With ``reuse_verified`` a receipt whose stored row
+    is byte for byte one already verified for this plan is not verified
+    again; a correction passes ``False``.
+    """
+
+    identity = (
+        db.session.query(TranslationSourcePlanCorrection.id)
+        .filter_by(project_id=project_id, successor_source_plan_id=source_plan_id)
         .order_by(TranslationSourcePlanCorrection.active_version.desc())
         .first()
     )
-    if row is not None:
-        _verify_correction(row)
-    return row
+    if identity is None:
+        return {}
+    key = (
+        (project_id, source_plan_id, str(identity[0]), _stored_correction_digest(identity[0]))
+        if reuse_verified
+        else None
+    )
+    if key is not None:
+        cached = _cached(_previous_refs_cache, key)
+        if cached is not None:
+            return _copied_refs(cached)
+    row = db.session.get(TranslationSourcePlanCorrection, identity[0])
+    if (
+        row is None
+        or row.project_id != project_id
+        or row.successor_source_plan_id != source_plan_id
+    ):
+        raise BlockContractError("source-plan-correction-corrupt")
+    _verify_correction(row)
+    refs = _previous_translation_refs(row)
+    if key is not None and key[3] is not None:
+        _remember(_previous_refs_cache, key, _copied_refs(refs), _PREVIOUS_REFS_CACHE_SIZE)
+    return refs
+
+
+def _copied_refs(
+    refs: Mapping[str, list[dict[str, str]]],
+) -> dict[str, list[dict[str, str]]]:
+    return {block_id: [dict(part) for part in parts] for block_id, parts in refs.items()}
+
+
+def _verified_earlier_plan(
+    project_id: str, record: TranslationSourcePlanRecord
+) -> TranslationSourcePlanValue:
+    """A rehydrated earlier plan, verified once per record and plan hash."""
+
+    key = (project_id, str(record.id), str(record.plan_hash))
+    cached = _cached(_previous_plans_cache, key)
+    if cached is not None:
+        return cast(TranslationSourcePlanValue, cached)
+    plan = rehydrate_source_plan(record)
+    _remember(_previous_plans_cache, key, plan, _PREVIOUS_PLANS_CACHE_SIZE)
+    return plan
 
 
 def _previous_translation_refs(
@@ -932,8 +1065,8 @@ def previous_translations(
         return {}
     refs = {
         block_id: parts
-        for block_id, parts in _previous_translation_refs(
-            _creating_correction(project_id, source_plan_id)
+        for block_id, parts in _creating_correction_refs(
+            project_id, source_plan_id
         ).items()
         if block_id in wanted
     }
@@ -954,6 +1087,7 @@ def previous_translations(
     plans: dict[
         str, tuple[TranslationSourcePlanRecord, TranslationSourcePlanValue] | None
     ] = {}
+    blocks_by_plan: dict[str, dict[str, TranslationBlock]] = {}
     result: dict[str, dict[str, object]] = {}
     for block_id, parts in refs.items():
         shown: list[dict[str, object]] = []
@@ -969,18 +1103,19 @@ def previous_translations(
                     plans[revision.source_plan_id] = (
                         None
                         if record is None or record.project_id != project_id
-                        else (record, rehydrate_source_plan(record))
+                        else (record, _verified_earlier_plan(project_id, record))
                     )
                 except BlockContractError:
                     plans[revision.source_plan_id] = None
             loaded = plans[revision.source_plan_id]
+            if loaded is not None and revision.source_plan_id not in blocks_by_plan:
+                blocks_by_plan[revision.source_plan_id] = {
+                    item.id: item for item in loaded[1].blocks
+                }
             block = (
                 None
                 if loaded is None
-                else next(
-                    (item for item in loaded[1].blocks if item.id == revision.block_id),
-                    None,
-                )
+                else blocks_by_plan[revision.source_plan_id].get(revision.block_id)
             )
             if loaded is None or block is None:
                 continue
@@ -1064,10 +1199,12 @@ def _carry_plan_state(
     # An untranslated block that maps unchanged keeps the earlier
     # translations it was shown. A merge that could not join lists, part by
     # part, each translated part's target or what an untranslated part showed.
-    earlier = _previous_translation_refs(
-        _creating_correction(str(project.id), predecessor_record.id)
+    earlier = (
+        _creating_correction_refs(
+            str(project.id), predecessor_record.id, reuse_verified=False
+        )
         if predecessor.planner_version == CORRECTED_BLOCK_PLANNER_VERSION
-        else None
+        else {}
     )
     previous: dict[str, list[dict[str, str]]] = {}
     for block_id, parts in earlier.items():
@@ -1156,15 +1293,15 @@ def correct_active_source_plan(
         active_operation = reconcile_expired_active_operation(project.id, owner_user_id)
         if active_operation is not None:
             raise SourcePlanCorrectionError("source-plan-correction-active-operation")
-        pointer = require_active_source_plan(
-            project.id,
-            expected_source_plan_id,
-            lock=True,
-        )
-        if pointer.version != expected_active_version:
+        # Source plans are immutable, so the successor is built and its source
+        # identity verified (a replay of every correction over the whole
+        # document) before the writer lock is taken. Under the lock only the
+        # pointer and the active operation have to be checked again.
+        unlocked = require_active_source_plan(project.id, expected_source_plan_id)
+        if unlocked.version != expected_active_version:
             raise SourcePlanCorrectionError("source-plan-correction-conflict")
         predecessor_record = db.session.get(
-            TranslationSourcePlanRecord, pointer.source_plan_id
+            TranslationSourcePlanRecord, unlocked.source_plan_id
         )
         if predecessor_record is None:
             raise BlockContractError("source-plan-active-missing")
@@ -1174,22 +1311,35 @@ def correct_active_source_plan(
             block_id=block_id,
             action=action,
         )
+        verify_source_plan_identity(result.plan)
+        pointer = require_active_source_plan(
+            project.id,
+            expected_source_plan_id,
+            lock=True,
+        )
+        if pointer.version != expected_active_version:
+            raise SourcePlanCorrectionError("source-plan-correction-conflict")
+        if find_active_operation(project.id, owner_user_id=owner_user_id) is not None:
+            raise SourcePlanCorrectionError("source-plan-correction-active-operation")
         successor_record, _created = persist_source_plan(project, result.plan)
         successor = rehydrate_source_plan(successor_record)
-        reused, carried = _carry_plan_state(
-            project,
-            predecessor_record=predecessor_record,
-            successor_record=successor_record,
-            predecessor=predecessor,
-            successor=successor,
-            carry=build_plan_carry_map(
-                predecessor,
-                successor,
-                result.block_map,
-                predecessor_plan_id=predecessor_record.id,
-                successor_plan_id=successor_record.id,
-            ),
-        )
+        # Block lookups and structural fingerprints are indexed once per plan
+        # for the whole carry instead of once per carried record.
+        with shared_source_indexes(predecessor, successor):
+            reused, carried = _carry_plan_state(
+                project,
+                predecessor_record=predecessor_record,
+                successor_record=successor_record,
+                predecessor=predecessor,
+                successor=successor,
+                carry=build_plan_carry_map(
+                    predecessor,
+                    successor,
+                    result.block_map,
+                    predecessor_plan_id=predecessor_record.id,
+                    successor_plan_id=successor_record.id,
+                ),
+            )
         next_version = pointer.version + 1
         now = utc_now_db()
         changed = db.session.execute(

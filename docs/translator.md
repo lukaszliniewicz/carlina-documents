@@ -561,7 +561,10 @@ in one transaction, so a failure leaves the active plan unchanged.
   block maps unchanged and stays untranslated, so the receipt that created the
   active plan always holds it. Merging such a block again lists its earlier
   parts in place of its own target. Translating the block ends it. Model
-  packets do not include it.
+  packets do not include it. A process verifies the creating receipt and each
+  earlier plan once, then reuses them while every stored column of the
+  receipt's row, or the plan's row and hash, stay the same. A correction
+  always verifies the receipt it carries forward.
 - **Translator notes** travel with the carried target, and a joined target
   takes the notes of both parts. Activation recreates the
   reader notes that mirror them, and each takes the state, body, citations and,
@@ -622,6 +625,32 @@ Correction receipts keep the `translation-source-plan-correction-v1` contract.
 A receipt written since per-block state is carried also holds a `carried`
 section in its `change`. Older receipts have none, and they still verify and
 replay.
+
+### Cost of a correction
+
+SQLite has one writer for the whole database, so every other write waits while
+a correction holds it, and a correction holds it briefly. The successor plan is
+built and verified before the writer is taken. The correction then takes the active-plan pointer lock,
+checks again that the plan, its version and the absence of an active operation
+still hold, and writes. Each carry routine reads the predecessor's rows table by
+table, verifies them in memory and writes each table in one batch. Every carried
+record keeps its own receipt bound to the successor plan, built by the same code
+that persists a single record, and the checks that follow a write, such as
+activating the carried targets or confirming each reopened flag's state, run
+once over the whole plan. Block lookups and structural fingerprints are indexed
+once per plan for the whole correction. The number of statements therefore does
+not grow with the book, and the work grows with the records carried.
+Locked glossary terms are the exception: each is locked again through the
+owner's approval path, one concept at a time.
+
+Block identities stay plan-scoped. Every carried receipt binds its plan, and an
+anchor must not cross plan versions, so a stable block identity across plans
+would weaken those receipts rather than save work.
+
+`tests/test_translator_correction_scaling.py` pins the statement count against
+book size. With `CARLINA_CORRECTION_BENCHMARK=100,300` it also corrects dense
+synthetic books, every block translated with a glossary concept, a flag and one
+or two reader notes, and prints how long the writer was held.
 
 ## Durable workflow
 
@@ -1637,6 +1666,12 @@ search may inspect every block, but calls the scholarly note and review boundary
 in chunks of at most 512 verified block IDs. This keeps a 725-block book inside
 the same bounded service contract instead of weakening the downstream scope
 guard.
+
+A fetch result is also held to 1 MiB of JSON. A page that would exceed it, for
+example merged blocks showing long earlier translations, is shortened from its
+end, and `pagination.next_cursor` resumes at the first block left out, so
+following the cursor still reads every block. Only a single block that alone
+exceeds the bound fails with `review-result-too-large`.
 
 Read, annotation, target-edit, glossary-proposal, review-decision and
 run-request authority are separate scopes. All mutations require an idempotency

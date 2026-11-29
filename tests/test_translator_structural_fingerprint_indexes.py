@@ -338,3 +338,49 @@ def test_membership_scales_without_tuple_eq_scans(monkeypatch):
     )
     assert calls["eq"] == 2
     assert source_indexes._scope.get() is None
+
+
+def test_shared_scope_serves_two_plans_and_releases(monkeypatch):
+    plan = _synthetic_plan("<html><body><p>Alpha.</p><p>Beta.</p></body></html>")
+    other = _synthetic_plan(
+        "<html><body><p>Gamma.</p><p>Delta.</p></body></html>",
+        project_id="synthetic-other",
+    )
+    builds = {"canonical_json": 0}
+    original = target_contract.canonical_json
+
+    def _counting(value):
+        builds["canonical_json"] += 1
+        return original(value)
+
+    monkeypatch.setattr(target_contract, "canonical_json", _counting)
+
+    @source_indexes.reuse_source_indexes
+    def _nested(*, plan):
+        return structural_fingerprint(plan, plan.blocks[0])
+
+    with source_indexes.shared_source_indexes(plan, other):
+        first = structural_fingerprint(plan, plan.blocks[0])
+        second = structural_fingerprint(other, other.blocks[1])
+        assert builds["canonical_json"] == 2
+        # Both plans keep their memo, and a keyword-plan call joins the
+        # shared scope instead of opening its own.
+        assert structural_fingerprint(plan, plan.blocks[0]) == first
+        assert structural_fingerprint(other, other.blocks[1]) == second
+        assert _nested(plan=plan) == first
+        assert builds["canonical_json"] == 2
+        assert source_indexes.plan_block(other, other.blocks[1].id) is other.blocks[1]
+        assert source_indexes.plan_block(other, plan.blocks[0].id) is None
+        assert source_indexes.plan_block(other, None) is None
+    assert first == _independent_digest(plan, plan.blocks[0])
+    assert source_indexes._shared_scopes.get() == ()
+    assert source_indexes._scope.get() is None
+    # Outside a scope nothing is retained and lookups still answer.
+    assert source_indexes.plan_block(plan, plan.blocks[1].id) is plan.blocks[1]
+    structural_fingerprint(plan, plan.blocks[0])
+    assert builds["canonical_json"] == 3
+
+    with pytest.raises(RuntimeError, match="stop-shared"):
+        with source_indexes.shared_source_indexes(plan):
+            raise RuntimeError("stop-shared")
+    assert source_indexes._shared_scopes.get() == ()

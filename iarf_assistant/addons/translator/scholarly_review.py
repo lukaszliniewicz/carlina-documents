@@ -1931,14 +1931,62 @@ def _persist_note_revision(
         raise ScholarlyReviewError("note-state-transition")
     revision_number = current_version + 1
     now = utc_now_db()
+    revision = _note_revision_row(
+        project,
+        source_plan,
+        note,
+        revision_id=revision_id or str(uuid.uuid4()),
+        revision_number=revision_number,
+        parent_revision_id=_get(previous, "id"),
+        body=body,
+        citations=citations,
+        anchor=anchor,
+        state=state,
+        actor=actor,
+        author_type=effective_author_type,
+        created_at=now,
+    )
+    db.session.add(revision)
+    _flush()
+    if head is None:
+        head = _note_head_row(project, note, revision, updated_at=now)
+        db.session.add(head)
+    else:
+        _set_fields(
+            head,
+            {"revision_id": revision.id, "version": revision_number, "updated_at": now},
+        )
+    _flush()
+    return note, revision
+
+
+def _note_revision_row(
+    project: Any,
+    source_plan: Any,
+    note: Any,
+    *,
+    revision_id: str,
+    revision_number: int,
+    parent_revision_id: Any,
+    body: str,
+    citations: list[str],
+    anchor: Mapping[str, Any],
+    state: str,
+    actor: ReviewActor,
+    author_type: str,
+    created_at: Any,
+) -> Any:
+    """One sealed note revision, not yet added to the session."""
+
+    revision_model = _model("TranslationReaderNoteRevision")
     values = {
-        "id": revision_id or str(uuid.uuid4()),
+        "id": revision_id,
         "note_id": note.id,
         "project_id": project.id,
         "source_plan_id": source_plan.id,
         "block_id": note.block_id,
         "revision_number": revision_number,
-        "parent_revision_id": _get(previous, "id"),
+        "parent_revision_id": parent_revision_id,
         "state": state,
         "body": body,
         "citations_json": citations,
@@ -1948,10 +1996,10 @@ def _persist_note_revision(
         "witness_before": anchor["witness_before"],
         "witness_after": anchor["witness_after"],
         "target_revision_id": anchor["target_revision_id"],
-        "author_type": effective_author_type,
+        "author_type": author_type,
         "author_user_id": actor.user_id,
         "share_grant_id": actor.share_grant_id,
-        "created_at": now,
+        "created_at": created_at,
     }
     _set_integrity_fields(
         revision_model,
@@ -1960,28 +2008,75 @@ def _persist_note_revision(
         receipt_purpose=_NOTE_RECEIPT_PURPOSE,
         receipt_values=values,
     )
-    revision = _new(revision_model, values)
-    db.session.add(revision)
-    _flush()
-    if head is None:
-        head = _new(
-            _model("TranslationReaderNoteHead"),
-            {
-                "note_id": note.id,
-                "project_id": project.id,
-                "revision_id": revision.id,
-                "version": 1,
-                "updated_at": now,
-            },
+    return _new(revision_model, values)
+
+
+def _note_head_row(project: Any, note: Any, revision: Any, *, updated_at: Any) -> Any:
+    """The version-one head of a new note, not yet added to the session."""
+
+    return _new(
+        _model("TranslationReaderNoteHead"),
+        {
+            "note_id": note.id,
+            "project_id": project.id,
+            "revision_id": revision.id,
+            "version": 1,
+            "updated_at": updated_at,
+        },
+    )
+
+
+def _plan_note_heads(project_id: Any, source_plan_id: str) -> dict[str, tuple[Any, Any]]:
+    """Each note of one plan with its head and head revision, in one read.
+
+    The same pairs ``_note_head`` returns note by note; a note whose head or
+    head revision is missing is absent.
+    """
+
+    note_model = _model("TranslationReaderNote")
+    head_model = _model("TranslationReaderNoteHead")
+    revision_model = _model("TranslationReaderNoteRevision")
+    rows = (
+        db.session.query(head_model, revision_model)
+        .join(note_model, note_model.id == head_model.note_id)
+        .join(revision_model, revision_model.id == head_model.revision_id)
+        .filter(
+            note_model.project_id == project_id,
+            note_model.source_plan_id == source_plan_id,
         )
-        db.session.add(head)
-    else:
-        _set_fields(
-            head,
-            {"revision_id": revision.id, "version": revision_number, "updated_at": now},
+        .all()
+    )
+    return {str(head.note_id): (head, revision) for head, revision in rows}
+
+
+def _plan_citation_index(
+    project_id: Any, source_plan_id: str
+) -> dict[tuple[str, str], Any]:
+    """Notes of one plan by ``(block ID, citation)``, over every revision.
+
+    The lookup ``_find_note_by_citation`` makes for one block and citation.
+    """
+
+    note_model = _model("TranslationReaderNote")
+    revision_model = _model("TranslationReaderNoteRevision")
+    rows = (
+        db.session.query(note_model, revision_model)
+        .join(revision_model, revision_model.note_id == note_model.id)
+        .filter(
+            note_model.project_id == project_id,
+            note_model.source_plan_id == source_plan_id,
         )
-    _flush()
-    return note, revision
+        .all()
+    )
+    index: dict[tuple[str, str], Any] = {}
+    for note, revision in rows:
+        citations = _get(revision, "citations_json", "citations", default=[])
+        if not isinstance(citations, list):
+            continue
+        for citation in citations:
+            if isinstance(citation, str):
+                index.setdefault((str(note.block_id), citation), note)
+    return index
 
 
 def create_reader_note(
@@ -2390,6 +2485,71 @@ def revalidate_reader_notes_for_target(
     return results
 
 
+def maintain_reader_notes_after_initial_activations(
+    project: Any,
+    source_plan: Any,
+    plan: TranslationSourcePlan,
+    items: Sequence[tuple[Any, Any, Any, Any]],
+) -> None:
+    """Note maintenance for several first targets of one plan.
+
+    Each item is ``(block, revision, candidate, pointer)`` for a target just
+    activated at version one. It runs ``materialize_model_reader_notes`` and
+    then ``revalidate_reader_notes_for_target``, as a single activation does,
+    with the translator notes of every revision and the blocks that hold
+    reader notes each read once. A revision without translator notes has
+    nothing to materialize, and a block that holds no reader notes, before or
+    after materialization, has nothing to revalidate, so neither is visited.
+    """
+
+    if not items:
+        return
+    legacy_model = _model("TranslationTargetBlockNote", optional=True)
+    translator_notes: dict[str, list[Any]] = {}
+    if legacy_model is not None:
+        for row in legacy_model.query.filter(
+            legacy_model.source_plan_id == source_plan.id,
+            legacy_model.revision_id.in_(
+                [str(_get(revision, "id")) for _block, revision, _c, _p in items]
+            ),
+        ).all():
+            translator_notes.setdefault(str(row.revision_id), []).append(row)
+    note_model = _model("TranslationReaderNote")
+    noted = {
+        str(block_id)
+        for (block_id,) in db.session.query(note_model.block_id)
+        .filter(
+            note_model.project_id == project.id,
+            note_model.source_plan_id == source_plan.id,
+        )
+        .distinct()
+    }
+    for block, revision, candidate, pointer in items:
+        current = (pointer, revision, candidate)
+        rows = translator_notes.get(str(_get(revision, "id")))
+        if rows:
+            materialize_model_reader_notes(
+                project,
+                revision,
+                rows,
+                _source_plan=source_plan,
+                _blocks=plan.blocks,
+                _current_target=current,
+                _verified_plan=plan,
+            )
+            noted.add(str(block.id))
+        if str(block.id) in noted:
+            revalidate_reader_notes_for_target(
+                project,
+                block_id=str(block.id),
+                target_revision_id=str(_get(revision, "id")),
+                target_version=int(pointer.version),
+                _source_plan=source_plan,
+                _blocks=plan.blocks,
+                _current_target=current,
+            )
+
+
 def materialize_model_reader_notes(
     project: Any,
     target_revision: Any,
@@ -2665,6 +2825,9 @@ def carry_reader_notes(
     anchor are applied to that counterpart. A note that mirrors a translator
     note of an older revision is an ordinary note by now and is copied like
     one. Run this after the targets are active.
+
+    Heads, revisions and the successor's mirrored notes are each read once
+    for the whole plan, and the copies are written in one flush per table.
     """
 
     actor = ReviewActor("owner", project.user_id)
@@ -2678,10 +2841,15 @@ def carry_reader_notes(
         ),
         key=lambda row: (_get(row, "created_at"), str(_get(row, "id"))),
     )
+    heads = _plan_note_heads(project.id, carry.predecessor_plan_id)
+    mirrors: dict[tuple[str, str], Any] | None = None
+    new_notes: list[Any] = []
+    new_revisions: list[Any] = []
+    new_heads: list[Any] = []
     carried: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for note in notes:
-        head, revision = _note_head(str(note.id))
+        head, revision = heads.get(str(note.id), (None, None))
         if head is None or revision is None:
             continue
         _verify_revision_receipt(
@@ -2726,9 +2894,11 @@ def carry_reader_notes(
                 f"{_NOTE_LEGACY_SENTINEL}"
                 f"{translator_notes[mirrored[len(_NOTE_LEGACY_SENTINEL) :]]}"
             )
-            counterpart = _find_note_by_citation(
-                project.id, carry.successor_plan_id, moved.successor_block_id, sentinel
-            )
+            if mirrors is None:
+                # Activation created the counterparts before this ran, and
+                # only a mirrored note below writes to one.
+                mirrors = _plan_citation_index(project.id, carry.successor_plan_id)
+            counterpart = mirrors.get((moved.successor_block_id, sentinel))
             counterpart_head, current = (
                 _note_head(str(counterpart.id)) if counterpart is not None else (None, None)
             )
@@ -2773,6 +2943,9 @@ def carry_reader_notes(
         state = str(_get(revision, "state"))
         if not exact and state == "active":
             state = "needs_review"
+        if state not in {"proposed", "active", "needs_review", "retired"}:
+            raise ScholarlyReviewError("note-state")
+        now = utc_now_db()
         successor_note = _new(
             note_model,
             {
@@ -2782,22 +2955,28 @@ def carry_reader_notes(
                 "project_id": project.id,
                 "source_plan_id": carry.successor_plan_id,
                 "block_id": moved.successor_block_id,
-                "created_at": utc_now_db(),
+                "created_at": now,
             },
         )
-        db.session.add(successor_note)
-        _flush()
-        _note, successor_revision = _persist_note_revision(
+        successor_revision = _note_revision_row(
             project,
             successor_record,
             successor_note,
+            revision_id=str(uuid.uuid4()),
+            revision_number=1,
+            parent_revision_id=None,
             body=str(_get(revision, "body")),
             citations=citations,
             anchor=anchor,
             state=state,
             actor=actor,
-            expected_head_version=0,
             author_type="system",
+            created_at=now,
+        )
+        new_notes.append(successor_note)
+        new_revisions.append(successor_revision)
+        new_heads.append(
+            _note_head_row(project, successor_note, successor_revision, updated_at=now)
         )
         carried.append(
             {
@@ -2808,6 +2987,11 @@ def carry_reader_notes(
                 "anchor": "kept" if exact else "block",
             }
         )
+    # Parents before children: notes, then their revisions, then the heads.
+    for rows in (new_notes, new_revisions, new_heads):
+        if rows:
+            db.session.add_all(rows)
+            _flush()
     return carried, dropped
 
 
@@ -4182,6 +4366,7 @@ __all__ = [
     "block_translation_dossier_pin",
     "carry_glossary_suggestions",
     "carry_reader_notes",
+    "maintain_reader_notes_after_initial_activations",
     "create_glossary_suggestion",
     "create_reader_note",
     "create_retranslation_request",
