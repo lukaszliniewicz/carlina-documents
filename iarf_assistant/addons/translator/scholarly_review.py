@@ -30,7 +30,7 @@ from carlina.core.utc import utc_now_db
 from ...core.encryption import keyed_lookup_candidates, keyed_lookup_digest
 from ...extensions import db
 from .block_contract import BlockContractError, TranslationSourcePlan, canonical_json
-from .block_persistence import active_source_plan_pointer
+from .block_persistence import active_source_plan_pointer, require_active_source_plan
 from .block_workspace_api import load_block_source_plan
 from .glossary_persistence import (
     GlossaryPayload,
@@ -2012,6 +2012,7 @@ def create_reader_note(
     )
     if _source_plan is None:
         _workspace_obj, source_plan, blocks = _workspace(project)
+        _fence_active_plan(project, str(source_plan.id))
     else:
         source_project_id = _get(_source_plan, "project_id", default=None)
         if (
@@ -2142,6 +2143,7 @@ def revise_reader_note(
         raise ScholarlyReviewError("note-version")
     note = _find_note(project, note_id)
     _workspace_obj, source_plan, blocks = _workspace(project)
+    _fence_active_plan(project, str(source_plan.id))
     block = _block_map(blocks).get(str(note.block_id))
     if block is None:
         raise ScholarlyReviewError("note-block")
@@ -3477,6 +3479,21 @@ def _suggestion_projection(row: Any) -> dict[str, Any]:
     }
 
 
+def _fence_active_plan(project: Any, source_plan_id: str) -> None:
+    """Hold the active-plan pointer lock for a write to ``source_plan_id``.
+
+    A source-plan correction takes the same lock before it carries the plan's
+    records, and target saves take it first too, so a write either lands
+    before the carry reads it or finds its plan superseded and writes
+    nothing.
+    """
+
+    try:
+        require_active_source_plan(str(project.id), source_plan_id, lock=True)
+    except BlockContractError as exc:
+        raise ScholarlyReviewError(exc.code) from exc
+
+
 def _active_plan_id(project: Any) -> str | None:
     pointer = active_source_plan_pointer(str(project.id))
     return None if pointer is None else str(pointer.source_plan_id)
@@ -3540,6 +3557,7 @@ def create_glossary_suggestion(
     ):
         raise ScholarlyReviewError("glossary-suggestion-shape")
     _workspace_obj, source_plan, _blocks = _workspace(project)
+    _fence_active_plan(project, str(source_plan.id))
     model = _model("TranslationGlossarySuggestion")
     fingerprint = _sha(
         {
@@ -3612,10 +3630,12 @@ def resolve_glossary_suggestion(
     row = db.session.get(model, suggestion_id)
     if row is None or _get(row, "project_id") != project.id:
         raise ScholarlyReviewError("glossary-suggestion-missing")
-    if str(_get(row, "source_plan_id")) != _active_plan_id(project):
+    try:
+        _fence_active_plan(project, str(_get(row, "source_plan_id")))
+    except ScholarlyReviewError as exc:
         # A correction carried the pending row to the successor plan; deciding
         # this copy would write terminology to a plan nobody works on.
-        raise ScholarlyReviewError("glossary-suggestion-plan-superseded")
+        raise ScholarlyReviewError("glossary-suggestion-plan-superseded") from exc
     if _get(row, "version", default=1) != expected_version:
         raise ScholarlyReviewError(
             "glossary-suggestion-version-conflict", latest=_suggestion_projection(row)

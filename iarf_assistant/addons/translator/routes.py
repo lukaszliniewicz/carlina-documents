@@ -2301,6 +2301,7 @@ def _block_glossary_write(concept_id: str | None):
                 "glossary-duplicate",
                 "glossary-owner",
                 "glossary-proposal-conflict",
+                "source-plan-active-conflict",
             }
             else 400
         )

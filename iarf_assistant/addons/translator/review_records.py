@@ -26,7 +26,7 @@ from carlina.core.utc import utc_now_db
 
 from ...extensions import db
 from .block_contract import BlockContractError, canonical_json
-from .block_persistence import ensure_database_transaction
+from .block_persistence import ensure_database_transaction, require_active_source_plan
 from .block_workspace_api import load_block_source_plan
 from .integrity_receipts import make_receipt, verify_receipt
 from .models import (
@@ -265,6 +265,19 @@ def _source_plan(project: Any) -> tuple[Any, list[Any]]:
     return record, blocks
 
 
+def _fence_active_plan(project: Any, source_plan_id: str) -> None:
+    """Hold the active-plan pointer lock before writing to ``source_plan_id``.
+
+    A source-plan correction holds the same lock while it carries flags, so a
+    write lands either before the carry or not at all.
+    """
+
+    try:
+        require_active_source_plan(str(project.id), source_plan_id, lock=True)
+    except BlockContractError as exc:
+        raise _error(exc.code) from exc
+
+
 def _block_order(blocks: Sequence[Any]) -> dict[str, int]:
     return {str(block.id): int(block.order) for block in blocks}
 
@@ -494,6 +507,7 @@ def create_flag(
 
     _require_mutator(project, actor)
     source_plan, blocks = _source_plan(project)
+    _fence_active_plan(project, str(source_plan.id))
     return _open_flag(
         project,
         source_plan_id=str(source_plan.id),
@@ -641,6 +655,7 @@ def transition_flag(
     )
     key = _idempotency_key(idempotency_key, "review-flag-idempotency")
     source_plan, blocks = _source_plan(project)
+    _fence_active_plan(project, str(source_plan.id))
     order = _block_order(blocks)
     event_id = _write_id("review-flag-event", project.id, flag_id, key=key)
 
