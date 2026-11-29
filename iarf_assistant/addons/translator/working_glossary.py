@@ -10,6 +10,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -33,6 +34,7 @@ from .glossary_contract import (
 from .glossary_persistence import (
     create_glossary_concept,
     find_glossary_revisions_for_term,
+    lock_glossary_proposal_as_owner,
     persist_glossary_occurrences,
     persist_glossary_revision,
     rehydrate_glossary_revision,
@@ -46,6 +48,7 @@ from .models import (
     TranslationResearchDossierGlossaryProposal,
     TranslationWindowAttempt,
 )
+from .source_plan_carry import PlanCarryMap
 from .window_contract import ContextSlot
 
 GLOSSARY_CONTRACT = "translator-working-glossary-v1"
@@ -157,7 +160,7 @@ def _latest_revisions(record: Any) -> list[Any]:
     ))
 
 
-def _entries(record: Any) -> list[dict[str, Any]]:
+def _current_revisions(record: Any) -> list[tuple[Any, bool]]:
     """Only current proposals and human decisions; never resurrect rejects.
 
     Pinned dossier terminology remains discoverable for subsequent edits via
@@ -168,19 +171,28 @@ def _entries(record: Any) -> list[dict[str, Any]]:
     rows, other dossiers, or different targets never hide it, and an identical
     proposal reused by another still-proposed dossier stays visible.
     Superseded revisions are hidden because only the latest per concept lists.
+    Each item is ``(revision, locked)``; a locked revision is the verified
+    active human lock.
     """
+    latest = _latest_revisions(record)
+    if not latest:
+        return []
     link_map = _dossier_links_map(record)
     rejected_keys = _rejected_suggestion_keys(record)
-    result = []
-    for revision in _latest_revisions(record):
+    result: list[tuple[Any, bool]] = []
+    for revision in latest:
         active = db.session.get(TranslationGlossaryActive, revision.concept_id)
         if active is not None:
-            result.append(_entry(verify_glossary_active(active), record, locked=True))
+            result.append((verify_glossary_active(active), True))
         elif revision.revision_state != "proposal" or _is_hidden_link(revision, record, link_map, rejected_keys):
             continue
         else:
-            result.append(_entry(revision, record))
+            result.append((revision, False))
     return result
+
+
+def _entries(record: Any) -> list[dict[str, Any]]:
+    return [_entry(revision, record, locked=locked) for revision, locked in _current_revisions(record)]
 
 
 def _dossier_links_map(record: Any) -> dict[str, set[str]]:
@@ -665,3 +677,141 @@ def glossary_slot_for_window(operation: Any, record: Any, plan: Any, window: Any
             raise BlockContractError("glossary-window-snapshot")
         return snapshots[0]
     return build_glossary_slot(record, plan, window)
+
+
+@dataclass(frozen=True, slots=True)
+class CarriedGlossaryConcept:
+    """One concept carried from a predecessor plan, as its receipt records it."""
+
+    predecessor_concept_id: str
+    predecessor_revision_id: str
+    predecessor_record_hash: str
+    successor_concept_id: str
+    successor_revision_id: str
+    successor_revision_number: int
+    locked: bool
+    relocked: bool
+    occurrence_count: int
+    dropped_observation_count: int
+    skipped_occurrence_count: int
+
+    def receipt(self) -> dict[str, object]:
+        return {
+            "predecessor_concept_id": self.predecessor_concept_id,
+            "predecessor_revision_id": self.predecessor_revision_id,
+            "predecessor_record_hash": self.predecessor_record_hash,
+            "successor_concept_id": self.successor_concept_id,
+            "successor_revision_id": self.successor_revision_id,
+            "locked": self.locked,
+            "relocked": self.relocked,
+            "occurrences": self.occurrence_count,
+            "dropped_observations": self.dropped_observation_count,
+            "skipped_occurrences": self.skipped_occurrence_count,
+        }
+
+
+def _carried_usage(
+    usage: dict[str, object] | None, carry: PlanCarryMap
+) -> tuple[dict[str, object] | None, int]:
+    """Move retained source observations through the block map."""
+    if usage is None:
+        return None, 0
+    moved: list[dict[str, object]] = []
+    dropped = 0
+    for observation in cast(list[dict[str, Any]], usage.get("observations") or []):
+        span = carry.source_span(str(observation["block_id"]),
+                                 int(observation["start_offset"]), int(observation["end_offset"]))
+        if span is None:
+            dropped += 1
+            continue
+        block, start, end = span
+        anchor_id = observation.get("anchor_id")
+        moved.append({**observation, "block_id": block.successor_block_id,
+                      "anchor_id": block.anchor_map.get(anchor_id) if isinstance(anchor_id, str) else None,
+                      "start_offset": start, "end_offset": end})
+    return {**copy.deepcopy(usage), "observations": moved}, dropped
+
+
+# Validation failures of one span, raised before anything is written.
+_STALE_OCCURRENCE_CODES = frozenset({
+    "glossary-occurrence-owner", "glossary-occurrence-range",
+    "glossary-occurrence-term", "glossary-occurrence-anchor",
+})
+
+
+def _carried_occurrences(revision: Any, usage: dict[str, object] | None, plan: Any) -> tuple[int, int]:
+    """Rewrite occurrence rows from the carried observations.
+
+    An observation can outlive a later edit of the source term, and such a
+    span no longer validates. It is skipped, not carried, and counted. Any
+    other failure, such as a corrupt revision or a locked database, aborts.
+    """
+    coordinates = [
+        {"coordinate_system": "source_projection", "block_id": item["block_id"],
+         "anchor_id": item.get("anchor_id"), "start_offset": item["start_offset"],
+         "end_offset": item["end_offset"]}
+        for item in cast(list[dict[str, Any]], (usage or {}).get("observations") or [])
+    ]
+    if not coordinates:
+        return 0, 0
+    try:
+        return len(persist_glossary_occurrences(revision, coordinates, verified_plan=plan)), 0
+    except BlockContractError as exc:
+        if exc.code not in _STALE_OCCURRENCE_CODES:
+            raise
+    written = skipped = 0
+    for coordinate in coordinates:
+        try:
+            written += len(persist_glossary_occurrences(revision, [coordinate], verified_plan=plan))
+        except BlockContractError as exc:
+            if exc.code not in _STALE_OCCURRENCE_CODES:
+                raise
+            skipped += 1
+    return written, skipped
+
+
+def carry_glossary(predecessor_record: Any, successor_record: Any, *, successor_plan: Any,
+                   carry: PlanCarryMap) -> tuple[CarriedGlossaryConcept, ...]:
+    """Copy the visible working glossary of one plan onto another plan.
+
+    Each concept's current revision becomes revision 1 of a new concept on the
+    successor, with its observations moved through ``carry``. Unlocked
+    proposals keep their authorship. A human lock is carried as a ``system``
+    proposal, the only unlocked authorship the persistence layer accepts for
+    it, and is then locked again by the owner's own save, which refuses
+    unless the current request is authenticated as the project owner. It is
+    never left unlocked: the workspace treats an unlocked ``system`` proposal
+    as corrupt. Superseded, reviewed and rejected revisions are not carried;
+    they stay on the predecessor plan. The caller owns the transaction and
+    records the returned provenance.
+    """
+    if (successor_record.project_id != predecessor_record.project_id
+            or successor_record.id == predecessor_record.id
+            or carry.predecessor_plan_id != predecessor_record.id
+            or carry.successor_plan_id != successor_record.id):
+        raise BlockContractError("glossary-carry-scope")
+    current = _current_revisions(predecessor_record)
+    if current and TranslationGlossaryConcept.query.filter_by(
+            source_plan_id=successor_record.id).first() is not None:
+        raise BlockContractError("glossary-carry-target-not-empty")
+    carried: list[CarriedGlossaryConcept] = []
+    for revision, locked in current:
+        payload = rehydrate_glossary_revision(revision, predecessor_record)
+        usage, dropped = _carried_usage(payload.usage, carry)
+        moved = GlossaryPayload(source_term=payload.source_term, target_term=payload.target_term,
+                                notes=payload.notes, scope=payload.scope, usage=usage)
+        concept = create_glossary_concept(successor_record, scope=payload.scope)
+        head = persist_glossary_revision(successor_record, concept, payload=moved,
+                                         author_type="system" if locked else revision.author_type,
+                                         revision_state="proposal")
+        if locked:
+            head = lock_glossary_proposal_as_owner(successor_record, concept, head, moved,
+                                                   expected_active_version=0)
+        occurrences, skipped = _carried_occurrences(head, usage, successor_plan)
+        carried.append(CarriedGlossaryConcept(
+            predecessor_concept_id=revision.concept_id, predecessor_revision_id=revision.id,
+            predecessor_record_hash=revision.record_hash, successor_concept_id=concept.id,
+            successor_revision_id=head.id, successor_revision_number=head.revision_number,
+            locked=locked, relocked=locked, occurrence_count=occurrences,
+            dropped_observation_count=dropped, skipped_occurrence_count=skipped))
+    return tuple(carried)

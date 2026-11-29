@@ -42,6 +42,7 @@ from .glossary_persistence import (
     persist_glossary_revision,
 )
 from .integrity_receipts import make_receipt, verify_receipt
+from .source_plan_carry import BlockCarry, PlanCarryMap, carried_record_id
 from .target_contract import literal_reference_slots, target_text
 from .target_persistence import rehydrate_target_block_notes, rehydrate_target_revision
 
@@ -2525,6 +2526,288 @@ def materialize_model_reader_notes(
     return output
 
 
+def _carried_occurrence(
+    source: str, successor: str, offset: int, text: str, occurrence: Any
+) -> int | None:
+    """Index of the same literal occurrence after ``source`` moved into ``successor``.
+
+    Occurrences are counted in NFKC text, so the predecessor offset is
+    measured in the successor's normalised prefix. ``None`` means the anchor
+    cannot be located exactly and must not be guessed.
+    """
+
+    matches = _literal_occurrences(source, text)
+    if (
+        isinstance(occurrence, bool)
+        or not isinstance(occurrence, int)
+        or not 0 <= occurrence < len(matches)
+    ):
+        return None
+    start = matches[occurrence][0] + len(
+        unicodedata.normalize("NFKC", successor[:offset])
+    )
+    return next(
+        (
+            index
+            for index, (candidate, _end) in enumerate(
+                _literal_occurrences(successor, text)
+            )
+            if candidate == start
+        ),
+        None,
+    )
+
+
+def _carried_anchor(
+    project: Any,
+    successor_record: Any,
+    revision: Any,
+    source_block: Any,
+    successor_block: Any,
+    moved: BlockCarry,
+    targets: Mapping[str, tuple[Any, Any, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """The equivalent anchor on the successor, or a block anchor if none is exact."""
+
+    kind = _get(revision, "anchor_kind", "kind", default="block")
+    text = _get(revision, "anchor_text")
+    if kind == "source":
+        index = _carried_occurrence(
+            _source_projection(source_block),
+            _source_projection(successor_block),
+            moved.projection_offset,
+            str(text or ""),
+            _get(revision, "occurrence_index"),
+        )
+        if index is not None:
+            return (
+                _validate_anchor(
+                    {"kind": "source", "anchor_text": text, "occurrence_index": index},
+                    successor_block,
+                ),
+                True,
+            )
+    elif kind == "target":
+        context = targets.get(str(_get(revision, "target_revision_id")))
+        if context is not None and moved.whole:
+            try:
+                # The carrying caller hands over the verified target it just
+                # activated, so the successor plan is not rehydrated per note.
+                pointer, current, target = _verified_target_context(
+                    project,
+                    successor_record,
+                    successor_block,
+                    context,
+                    reader_projection=True,
+                )
+                return (
+                    _validate_anchor(
+                        {
+                            "kind": "target",
+                            "anchor_text": text,
+                            "occurrence_index": _get(revision, "occurrence_index"),
+                        },
+                        successor_block,
+                        target=target,
+                        target_revision_id=str(_get(current, "id")),
+                        target_version=int(_get(pointer, "version")),
+                    ),
+                    True,
+                )
+            except ScholarlyReviewError:
+                pass
+    elif kind == "block":
+        return _validate_anchor(None, successor_block), True
+    return _validate_anchor(None, successor_block), False
+
+
+def _anchor_fields(row: Any) -> dict[str, Any]:
+    """The persisted anchor columns of a note revision, as persistence takes them."""
+
+    return {
+        "kind": _get(row, "anchor_kind"),
+        "anchor_text": _get(row, "anchor_text"),
+        "occurrence_index": _get(row, "occurrence_index"),
+        "witness_before": _get(row, "witness_before"),
+        "witness_after": _get(row, "witness_after"),
+        "target_revision_id": _get(row, "target_revision_id"),
+    }
+
+
+def carry_reader_notes(
+    project: Any,
+    *,
+    predecessor_blocks: Sequence[Any],
+    successor_record: Any,
+    successor_blocks: Sequence[Any],
+    carry: PlanCarryMap,
+    targets: Mapping[str, tuple[Any, Any, Any]],
+    translator_notes: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Copy each reader note of the predecessor plan onto its successor.
+
+    A carried note is a new note whose single revision holds the predecessor
+    head's body, citations and state, with ``system`` authorship; the earlier
+    revisions and their authors stay on the predecessor plan. Anchors move
+    through ``carry``: a source anchor keeps its exact occurrence, and a
+    target anchor follows a carried target. ``targets`` maps a predecessor
+    target revision ID to the ``(pointer, revision, candidate)`` its carried
+    copy was activated with. An anchor that cannot be kept exactly becomes a
+    block anchor, and an active note then needs review.
+
+    A note that mirrors a translator note of a carried revision is not copied:
+    activating the carried target already created its counterpart
+    (``translator_notes`` maps old to new translator-note IDs), and the
+    predecessor head's state, body, citations and, where it still fits, its
+    anchor are applied to that counterpart. A note that mirrors a translator
+    note of an older revision is an ordinary note by now and is copied like
+    one. Run this after the targets are active.
+    """
+
+    actor = ReviewActor("owner", project.user_id)
+    note_model = _model("TranslationReaderNote")
+    sources = _block_map(predecessor_blocks)
+    successors = _block_map(successor_blocks)
+    notes = sorted(
+        _query_all(
+            note_model,
+            {"project_id": project.id, "source_plan_id": carry.predecessor_plan_id},
+        ),
+        key=lambda row: (_get(row, "created_at"), str(_get(row, "id"))),
+    )
+    carried: list[dict[str, Any]] = []
+    dropped: list[dict[str, Any]] = []
+    for note in notes:
+        head, revision = _note_head(str(note.id))
+        if head is None or revision is None:
+            continue
+        _verify_revision_receipt(
+            revision,
+            purpose=_NOTE_RECEIPT_PURPOSE,
+            fields=_NOTE_REVISION_RECEIPT_FIELDS,
+            code="note-integrity",
+        )
+        moved = carry.blocks.get(str(note.block_id))
+        if moved is None:
+            dropped.append(
+                {
+                    "kind": "reader_note",
+                    "predecessor_id": str(note.id),
+                    "reason": "block-excluded",
+                }
+            )
+            continue
+        successor_block = successors[moved.successor_block_id]
+        citations = list(_get(revision, "citations_json", "citations", default=[]))
+        anchor, exact = _carried_anchor(
+            project,
+            successor_record,
+            revision,
+            sources[str(note.block_id)],
+            successor_block,
+            moved,
+            targets,
+        )
+        mirrored = next(
+            (
+                citation
+                for citation in citations
+                if isinstance(citation, str)
+                and citation.startswith(_NOTE_LEGACY_SENTINEL)
+                and citation[len(_NOTE_LEGACY_SENTINEL) :] in translator_notes
+            ),
+            None,
+        )
+        if mirrored is not None:
+            sentinel = (
+                f"{_NOTE_LEGACY_SENTINEL}"
+                f"{translator_notes[mirrored[len(_NOTE_LEGACY_SENTINEL) :]]}"
+            )
+            counterpart = _find_note_by_citation(
+                project.id, carry.successor_plan_id, moved.successor_block_id, sentinel
+            )
+            counterpart_head, current = (
+                _note_head(str(counterpart.id)) if counterpart is not None else (None, None)
+            )
+            if counterpart is None or counterpart_head is None or current is None:
+                raise ScholarlyReviewError("note-carry-mirror")
+            wanted = [sentinel, *(item for item in citations if item != mirrored)]
+            # The counterpart starts on the translator note's own anchor; an
+            # owner's move to another occurrence carries when it still fits.
+            wanted_anchor = (
+                {key: anchor[key] for key in _anchor_fields(current)}
+                if exact
+                else _anchor_fields(current)
+            )
+            if (
+                _get(current, "state") != _get(revision, "state")
+                or _get(current, "body") != _get(revision, "body")
+                or list(_get(current, "citations_json", default=[])) != wanted
+                or _anchor_fields(current) != wanted_anchor
+            ):
+                _note, current = _persist_note_revision(
+                    project,
+                    successor_record,
+                    counterpart,
+                    body=str(_get(revision, "body")),
+                    citations=wanted,
+                    anchor=wanted_anchor,
+                    state=str(_get(revision, "state")),
+                    actor=actor,
+                    expected_head_version=int(counterpart_head.version),
+                    author_type="system",
+                )
+            carried.append(
+                {
+                    "predecessor_note_id": str(note.id),
+                    "predecessor_revision_id": str(revision.id),
+                    "successor_note_id": str(counterpart.id),
+                    "successor_revision_id": str(current.id),
+                    "anchor": "mirrored",
+                }
+            )
+            continue
+        state = str(_get(revision, "state"))
+        if not exact and state == "active":
+            state = "needs_review"
+        successor_note = _new(
+            note_model,
+            {
+                "id": carried_record_id(
+                    "reader-note", carry.successor_plan_id, str(note.id)
+                ),
+                "project_id": project.id,
+                "source_plan_id": carry.successor_plan_id,
+                "block_id": moved.successor_block_id,
+                "created_at": utc_now_db(),
+            },
+        )
+        db.session.add(successor_note)
+        _flush()
+        _note, successor_revision = _persist_note_revision(
+            project,
+            successor_record,
+            successor_note,
+            body=str(_get(revision, "body")),
+            citations=citations,
+            anchor=anchor,
+            state=state,
+            actor=actor,
+            expected_head_version=0,
+            author_type="system",
+        )
+        carried.append(
+            {
+                "predecessor_note_id": str(note.id),
+                "predecessor_revision_id": str(revision.id),
+                "successor_note_id": str(successor_note.id),
+                "successor_revision_id": str(successor_revision.id),
+                "anchor": "kept" if exact else "block",
+            }
+        )
+    return carried, dropped
+
+
 def _grant_projection(row: Any) -> dict[str, Any]:
     return {
         "id": str(_get(row, "id", default="")),
@@ -3772,6 +4055,7 @@ __all__ = [
     "annotation_profile_notes_enabled",
     "attach_retranslation_dossier",
     "block_translation_dossier_pin",
+    "carry_reader_notes",
     "create_glossary_suggestion",
     "create_reader_note",
     "create_retranslation_request",

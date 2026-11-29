@@ -692,6 +692,41 @@ def approve_glossary_proposal(
     return row
 
 
+def lock_glossary_proposal_as_owner(
+    source_plan: TranslationSourcePlanRecord,
+    concept: TranslationGlossaryConcept,
+    proposal: TranslationGlossaryRevision,
+    payload: GlossaryPayload,
+    *,
+    expected_active_version: int,
+) -> TranslationGlossaryRevision:
+    """Lock a proposal for the authenticated project owner and activate it.
+
+    This is the owner's own save: a fresh pending request is consumed at once
+    by :func:`approve_glossary_proposal`, which still refuses unless the
+    current request is authenticated as the project owner. The caller owns
+    the transaction. ``proposal`` is expunged from the session on return.
+    """
+
+    record = _record(source_plan)
+    approval = cast(Any, RuntimeApprovalRequest)(
+        requester_user_id=record.project.user_id,
+        approver_user_id=None,
+        subject_type=_GLOSSARY_LOCK_SUBJECT,
+        subject_id=proposal.id,
+        preview_payload=glossary_lock_preview(record, concept, proposal, payload),
+        status="pending",
+        resolved_at=None,
+    )
+    db.session.add(approval)
+    db.session.flush()
+    locked = approve_glossary_proposal(
+        record, proposal, approved_payload=payload, approval=approval.id
+    )
+    activate_glossary_revision(locked, expected_version=expected_active_version)
+    return locked
+
+
 def activate_glossary_revision(
     revision: TranslationGlossaryRevision, *, expected_version: int | None = None
 ) -> TranslationGlossaryActive:
@@ -1295,6 +1330,7 @@ __all__ = [
     "create_glossary_concept",
     "find_glossary_revisions_for_term",
     "glossary_lock_preview",
+    "lock_glossary_proposal_as_owner",
     "persist_analysis_glossary_proposals",
     "persist_glossary_occurrences",
     "persist_glossary_revision",

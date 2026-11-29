@@ -44,6 +44,7 @@ from .scholarly_review import (
     actor_can_mutate,
     actor_can_read,
 )
+from .source_plan_carry import PlanCarryMap
 
 _EDIT_REASON_MODEL: Any = TranslationTargetEditReason
 _FLAG_MODEL: Any = TranslationReviewFlagEvent
@@ -703,6 +704,92 @@ def transition_flag(
     return _flag_projection(history(), order)
 
 
+def carry_flags(
+    project: Any,
+    *,
+    successor_blocks: Sequence[Any],
+    carry: PlanCarryMap,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Reopen every flag of the predecessor plan on the successor plan.
+
+    A carried flag keeps its kind, origin, body and excerpt and arrives in its
+    current state. As with flags a translating model returns, the project
+    owner is the recorded actor; the event history and its actors stay with
+    the predecessor plan. Flag and event identities derive from the
+    predecessor flag, so a replay inside a retried transition is idempotent.
+    Returns the carried flags and those whose block left the plan.
+    """
+
+    actor = ReviewActor(role="owner", user_id=project.user_id)
+    order = _block_order(successor_blocks)
+    carried: list[dict[str, object]] = []
+    dropped: list[dict[str, object]] = []
+    histories = _flag_histories(project, carry.predecessor_plan_id)
+    for flag_id, events in sorted(
+        histories.items(), key=lambda item: (item[1][0].created_at or "", item[0])
+    ):
+        first, head = events[0], events[-1]
+        moved = carry.blocks.get(first.block_id)
+        if moved is None:
+            dropped.append(
+                {"kind": "flag", "predecessor_id": flag_id, "reason": "block-excluded"}
+            )
+            continue
+        opened = _open_flag(
+            project,
+            source_plan_id=carry.successor_plan_id,
+            order=order,
+            block_id=moved.successor_block_id,
+            kind=first.kind,
+            body=first.body,
+            actor=actor,
+            idempotency_key=f"carry:{flag_id}",
+            excerpt=first.excerpt or None,
+            origin=first.origin,
+        )
+        state = _STATE_AFTER[head.action]
+        if state != "open" and opened["state"] == "open":
+            successor_flag_id = str(opened["id"])
+            values: dict[str, Any] = {
+                "id": _write_id(
+                    "review-flag-event",
+                    project.id,
+                    successor_flag_id,
+                    key=f"carry:{head.id}",
+                ),
+                "flag_id": successor_flag_id,
+                "sequence": int(opened["sequence"]) + 1,
+                "project_id": str(project.id),
+                "source_plan_id": carry.successor_plan_id,
+                "block_id": moved.successor_block_id,
+                "owner_user_id": project.user_id,
+                "action": head.action,
+                "kind": first.kind,
+                "origin": first.origin,
+                **_actor_values(actor),
+                "payload_json": {
+                    "contract": _FLAG_CONTRACT,
+                    "body": "",
+                    "excerpt": "",
+                    "note": head.note,
+                    "target_revision_id": None,
+                    "target_version": None,
+                },
+                "created_at": utc_now_db(),
+            }
+            if not _insert(_seal(_FLAG_MODEL, values, _FLAG_RECEIPT)):
+                raise _error("review-flag-carry-conflict")
+        carried.append(
+            {
+                "predecessor_flag_id": flag_id,
+                "predecessor_sequence": head.sequence,
+                "successor_flag_id": str(opened["id"]),
+                "state": state,
+            }
+        )
+    return carried, dropped
+
+
 def _flag_filters(
     states: Sequence[str] | None, kinds: Sequence[str] | None
 ) -> tuple[frozenset[str], frozenset[str]]:
@@ -971,6 +1058,7 @@ __all__ = [
     "FLAG_ACTIONS",
     "FLAG_ORIGINS",
     "FLAG_STATES",
+    "carry_flags",
     "create_flag",
     "edit_reasons",
     "list_flags",

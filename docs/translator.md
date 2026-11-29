@@ -498,19 +498,76 @@ tags. Exclusion reclassifies the selected coverage as explicit owner marginalia
 and omits its exact standalone wrapper from target rendering. It is not
 deletion.
 
-The operation is unavailable while translation or export work is active or the
-browser has unsaved target drafts. An explicit active-plan ID and version
-provide the compare-and-set fence. Only blocks with identical semantic source
-identity may carry a verified active target into the successor, and each carried
-target is repersisted under the new plan with a reuse receipt. Merged or
-excluded blocks become pending. Existing plan-scoped analysis, research,
-generated glossary proposals, alignment and memory evidence remain historical
-and are never silently rebound. Current owner-locked project glossary terms
-remain available when the successor workspace reloads.
+The operation is unavailable while translation or export work is active, while
+the numbering projection has entries, or while the browser has unsaved target
+drafts. An explicit active-plan ID and version provide the compare-and-set
+fence.
 
 Translator is trusted native code owned by the Documents repository. Private
 Carlina consumes the same source through a pinned composition. Source ownership
 is separate from the later installed-generation ownership transfer.
+
+### What a correction preserves
+
+Nearly every per-block record is scoped to a source plan, so a correction
+carries the project's translation work to the successor explicitly. It first
+verifies a block map against the text and anchors of both plans. Each record is
+then copied in its current state as a new record on the successor. Its history
+and attribution stay on the predecessor plan, which is never written to, and the
+correction receipt links every old identity to the new one. Everything happens
+in one transaction, so a failure leaves the active plan unchanged.
+
+- **Targets.** A block whose semantic source identity is unchanged carries its
+  verified active target, repersisted as a `system` revision with a reuse
+  receipt. Its alignment is re-derived and needs review. Merged and excluded
+  blocks become pending.
+- **Translator notes** travel with the carried target. Activation recreates the
+  reader notes that mirror them, and each takes the state, body, citations and,
+  where it still fits, the anchor of its predecessor.
+- **Glossary.** Every visible concept carries its current revision. Its
+  observations and occurrences move through the block map. Unlocked proposals
+  keep their authorship. Superseded, reviewed and rejected revisions stay
+  behind.
+- **Locked terms** are locked again on the successor by the owner's own save,
+  the same approval path as a lock made in the workspace. The source text has
+  not changed, only its grouping, so the owner's decision still applies. The
+  correction therefore requires the authenticated owner and writes nothing
+  without one.
+- **Shared-glossary binding.** The binding is rebound to the successor through
+  the concept map. A binding already left stale by an earlier plan is not
+  touched.
+- **Reader notes** keep their body, citations and state, with `system`
+  authorship. A source anchor keeps its exact occurrence inside a merged block,
+  and a target anchor follows a carried target. An anchor that cannot be kept
+  exactly becomes a block anchor, and an active note then needs review. That
+  includes a note mirroring a translator note whose target did not carry (a
+  merged block starts untranslated). A note mirroring a translator note of an
+  earlier target revision is carried like any other note.
+- **Flags** are reopened with the owner as actor, as flags returned by a
+  translating model are. They keep their kind, origin, body, excerpt and current
+  state.
+
+The reader notes and flags of an excluded block are not carried, and nor are
+the glossary observations inside it. The result lists those notes and flags
+under `carried.not_carried`, and `carried.reanchored_reader_notes` names the
+notes whose anchor fell back to the block.
+
+Attestations stay with the plan they describe: review decisions, coverage, QA
+dispositions, share attributions, edit reasons and retranslation requests.
+Operation, analysis and research evidence and translation memory stay too, and
+the next operation runs analysis again for the successor. A pending reviewer
+glossary suggestion stays with the predecessor plan too, because it is tied to
+dossier revisions and per-project idempotency keys. Its term still carries, as
+the ordinary model proposal the working glossary already treated it as, but the
+workspace no longer shows it as the reviewer's suggestion.
+`source_plan_carry.PLAN_SCOPED_TABLE_POLICY`
+records the decision for every plan-scoped table, and a test fails when a new
+table is not classified.
+
+Correction receipts keep the `translation-source-plan-correction-v1` contract.
+A receipt written since per-block state is carried also holds a `carried`
+section in its `change`. Older receipts have none, and they still verify and
+replay.
 
 ## Durable workflow
 
@@ -1923,7 +1980,8 @@ still read current database state. A worker restart has no witness and therefore
 performs full durable rehydration again.
 
 Source-plan correction uses the same principle at a larger granularity:
-predecessor pointers, revisions and alignments are batch-loaded; immutable
+predecessor pointers, revisions, translator notes and alignments are
+batch-loaded; immutable
 rehydration is memoised for that transaction; and all successor version-one
 target and alignment pairs are sealed under one dependency lock and savepoint.
 Each carried target still receives its own successor-bound revision, alignment,

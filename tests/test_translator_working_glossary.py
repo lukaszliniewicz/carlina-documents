@@ -435,7 +435,7 @@ def _usage_payload(source, target, sense, policy="preferred"):
 def _lock_with_usage(app, record, source, target, sense, policy="preferred"):
     from flask_login import LoginManager, login_user, logout_user
 
-    from iarf_assistant.addons.translator.block_workspace_api import (
+    from iarf_assistant.addons.translator.glossary_persistence import (
         glossary_lock_preview,
     )
     from iarf_assistant.models import RuntimeApprovalRequest, User

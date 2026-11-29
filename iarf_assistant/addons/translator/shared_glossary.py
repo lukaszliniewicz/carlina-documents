@@ -529,6 +529,45 @@ def _binding_write(project: TranslationProject, record: Any,
     return binding
 
 
+def carry_binding(project: TranslationProject, *, predecessor_plan_id: str, successor_record: Any,
+                  concepts: dict[str, tuple[str, str, int]]) -> str:
+    """Move a binding written for the predecessor plan onto its successor.
+
+    ``concepts`` maps each carried predecessor concept to its successor
+    ``(concept_id, revision_id, revision_number)``. Origins and links are
+    rewritten through it; entries for concepts that did not carry keep their
+    old reference, which already resolved to nothing. A binding left stale by
+    an earlier transition is not touched. Returns ``none``, ``stale`` or
+    ``rebound``. The caller owns the transaction and the active-plan fence.
+    """
+    binding = db.session.get(TranslationProjectGlossaryBinding, project.id)
+    if binding is None:
+        return "none"
+    if binding.owner_user_id != project.user_id:
+        _fail("shared-glossary-binding-corrupt")
+    _verify_binding(binding)
+    if binding.source_plan_id != predecessor_plan_id:
+        return "stale"
+    payload = copy.deepcopy(binding.payload_json)
+    for mapping in payload.get("origins", {}).values():
+        for term_id, local in list(mapping.items()):
+            moved = concepts.get(_origin_local(local) or "")
+            if moved is None:
+                continue
+            concept_id, revision_id, revision = moved
+            mapping[term_id] = (
+                {"concept_id": concept_id, "revision_id": revision_id, "revision": revision}
+                if isinstance(local, dict) else concept_id
+            )
+    links = payload.get("links", {})
+    for term_id, local in list(links.items()):
+        if local in concepts:
+            links[term_id] = concepts[local][0]
+    _binding_write(project, successor_record, binding, asset_id=binding.asset_id,
+                   adopted_revision=binding.adopted_revision, payload=payload)
+    return "rebound"
+
+
 def apply_import(owner_user_id: int, *, project_id: str, asset_id: str,
                  revision: int, mode: str, preview_token: str,
                  decisions: list[dict[str, str]], idempotency_key: str) -> dict[str, Any]:
