@@ -11,8 +11,10 @@
   export let onclose = () => {};
 </script>
 
-<Dialog {open} {title} {description} onclose={onclose}>
-  <div class="confirmation-copy">{description}</div>
+<!-- The body shows the description at reading size; passing it to Dialog as
+     well printed it twice, once as a small subtitle. -->
+<Dialog {open} {title} onclose={onclose}>
+  {#if description}<div class="confirmation-copy">{description}</div>{/if}
   <div class="confirmation-actions">
     <button class="btn btn-ghost" type="button" disabled={busy} on:click={onclose}>Cancel</button>
     <button class:btn-danger={destructive} class:btn-primary={!destructive} class="btn" type="button" disabled={busy} on:click={onconfirm}>{busy ? "Working..." : confirmLabel}</button>
