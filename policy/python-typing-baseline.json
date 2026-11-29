@@ -5366,22 +5366,6 @@
     ],
     "./iarf_assistant/addons/translator/glossary_persistence.py": [
       {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 76,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 41,
-          "endColumn": 75,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportArgumentType",
         "range": {
           "startColumn": 33,

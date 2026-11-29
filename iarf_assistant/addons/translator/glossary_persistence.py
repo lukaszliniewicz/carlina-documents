@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 from flask import has_request_context
@@ -1091,28 +1092,62 @@ def persist_analysis_glossary_proposals(
     return tuple(persisted)
 
 
+@dataclass(frozen=True, slots=True)
+class GlossaryOccurrenceIndex:
+    """Block and anchor lookups of one verified plan, built once for many writes."""
+
+    source_plan_id: str
+    plan_hash: str
+    blocks: Mapping[str, Any]
+    anchors: Mapping[str, Any]
+
+
+def glossary_occurrence_index(
+    source_plan: TranslationSourcePlanRecord, verified_plan: Any
+) -> GlossaryOccurrenceIndex:
+    """Index a verified plan for a run of ``persist_glossary_occurrences`` calls."""
+
+    record = _record(source_plan)
+    if (
+        verified_plan.project_id != record.project_id
+        or verified_plan.plan_hash != record.plan_hash
+    ):
+        raise BlockContractError("glossary-occurrence-plan")
+    return GlossaryOccurrenceIndex(
+        source_plan_id=record.id,
+        plan_hash=verified_plan.plan_hash,
+        blocks={block.id: block for block in verified_plan.blocks},
+        anchors={anchor.id: anchor for anchor in cast(Any, record.anchors)},
+    )
+
+
 def persist_glossary_occurrences(
     revision: TranslationGlossaryRevision,
     occurrences: Iterable[dict[str, object]],
     *,
     verified_plan: Any = None,
+    index: GlossaryOccurrenceIndex | None = None,
 ) -> tuple[TranslationGlossaryOccurrence, ...]:
     """Persist only exact terminology-eligible source-projection spans.
 
     Offsets are explicitly measured in the owning block's ``source_projection``;
     accepting raw HTML, template, literal, protected, or identifier positions would
     make a glossary claim about text the translator is not allowed to rewrite.
+    ``index`` reuses the block and anchor lookups of the same verified plan
+    across calls; it must belong to the revision's plan and plan hash.
     """
     record = _record(
         db.session.get(TranslationSourcePlanRecord, revision.source_plan_id)
     )
-    rehydrate_glossary_revision(revision, record)
+    payload = rehydrate_glossary_revision(revision, record)
     plan = verified_plan if verified_plan is not None else rehydrate_source_plan(record)
     if plan.project_id != record.project_id or plan.plan_hash != record.plan_hash:
         raise BlockContractError("glossary-occurrence-plan")
-    payload = rehydrate_glossary_revision(revision, record)
-    blocks = {block.id: block for block in plan.blocks}
-    anchors = {anchor.id: anchor for anchor in cast(Any, record.anchors)}
+    if index is None:
+        index = glossary_occurrence_index(record, plan)
+    elif index.source_plan_id != record.id or index.plan_hash != plan.plan_hash:
+        raise BlockContractError("glossary-occurrence-plan")
+    blocks, anchors = index.blocks, index.anchors
     validated: list[tuple[str, str | None, int, int, str]] = []
     seen: set[str] = set()
     for occurrence in occurrences:
@@ -1332,6 +1367,8 @@ __all__ = [
     "glossary_lock_preview",
     "lock_glossary_proposal_as_owner",
     "persist_analysis_glossary_proposals",
+    "GlossaryOccurrenceIndex",
+    "glossary_occurrence_index",
     "persist_glossary_occurrences",
     "persist_glossary_revision",
     "record_glossary_impact",

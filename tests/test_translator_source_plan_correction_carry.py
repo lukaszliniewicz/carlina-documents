@@ -23,11 +23,13 @@ from iarf_assistant.models import User
 
 _TRANSLATOR = "iarf_assistant.addons.translator"
 _alignment_persistence = import_module(f"{_TRANSLATOR}.alignment_persistence")
+_block_contract = import_module(f"{_TRANSLATOR}.block_contract")
 _block_persistence = import_module(f"{_TRANSLATOR}.block_persistence")
 _block_workspace = import_module(f"{_TRANSLATOR}.block_workspace_api")
 _carry = import_module(f"{_TRANSLATOR}.source_plan_carry")
 _corrections = import_module(f"{_TRANSLATOR}.source_plan_correction_persistence")
 _document_review = import_module(f"{_TRANSLATOR}.document_review")
+_plan_corrections = import_module(f"{_TRANSLATOR}.source_plan_corrections")
 _integrity = import_module(f"{_TRANSLATOR}.integrity_receipts")
 _models = import_module(f"{_TRANSLATOR}.models")
 _review_records = import_module(f"{_TRANSLATOR}.review_records")
@@ -1240,6 +1242,70 @@ def test_sentence_end_detection():
     assert not ends("It turns")
     assert not ends("It turns,")
     assert not ends("")
+
+
+_DUPLICATE_HTML = (
+    "<html><body><p>Same words.</p><p>Same words.</p><p>Other words.</p></body></html>"
+)
+
+
+def test_block_map_rejects_a_swap_of_identical_blocks():
+    project = _project("SwapDuplicates")
+    plan, record = _plan(project, _DUPLICATE_HTML)
+    first, second, third = plan.blocks
+    swapped = {first.id: second.id, second.id: first.id, third.id: third.id}
+    with pytest.raises(
+        _block_contract.BlockContractError, match="plan-carry-block-map"
+    ):
+        _carry.build_plan_carry_map(
+            plan,
+            plan,
+            swapped,
+            predecessor_plan_id=record.id,
+            successor_plan_id="successor",
+        )
+    kept = _carry.build_plan_carry_map(
+        plan,
+        plan,
+        {block.id: block.id for block in plan.blocks},
+        predecessor_plan_id=record.id,
+        successor_plan_id="successor",
+    )
+    assert all(moved.whole for moved in kept.blocks.values())
+
+
+def test_block_map_accepts_a_declared_move():
+    project = _project("DeclaredMove")
+    plan, record = _plan(project, _DUPLICATE_HTML)
+    first, second, third = plan.blocks
+    carry = _carry.build_plan_carry_map(
+        plan,
+        plan,
+        {first.id: second.id, second.id: first.id, third.id: third.id},
+        predecessor_plan_id=record.id,
+        successor_plan_id="successor",
+        moved_block_ids=frozenset({first.id}),
+    )
+    assert carry.blocks[first.id].successor_block_id == second.id
+
+
+def test_block_map_rejects_a_declared_move_into_a_merged_block():
+    project = _project("MovedMerge")
+    plan, record = _plan(project, _HTML)
+    result = _plan_corrections.build_successor_plan(
+        plan, block_id=plan.blocks[0].id, action="merge_next"
+    )
+    with pytest.raises(
+        _block_contract.BlockContractError, match="plan-carry-block-map"
+    ):
+        _carry.build_plan_carry_map(
+            plan,
+            result.plan,
+            result.block_map,
+            predecessor_plan_id=record.id,
+            successor_plan_id="successor",
+            moved_block_ids=frozenset({plan.blocks[0].id}),
+        )
 
 
 def test_every_plan_scoped_table_is_classified():
