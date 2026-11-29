@@ -1787,11 +1787,14 @@ def _attribute_owner_index(
             span = (attr.value_start, attr.value_end)
             if (
                 span in index
-                or not (node.start < span[0] < span[1] < node.start_tag_end)
+                or not (node.start < span[0] <= span[1] < node.start_tag_end)
                 or source[span[0] : span[1]] != (attr.value or "")
             ):
                 raise BlockContractError("target-render-attribute-owner")
-            index[span] = node
+            # The planner keeps empty values structural-only, so no block can
+            # own one; a block pointing at an empty span finds no owner.
+            if span[0] < span[1]:
+                index[span] = node
     return index
 
 
