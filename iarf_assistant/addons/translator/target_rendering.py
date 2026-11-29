@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -36,7 +37,7 @@ from .block_notes import (
     stable_reader_note_ids,
     validate_note_candidates,
 )
-from .block_planner import _LosslessParser, _Node, _source_offsets, _Text
+from .block_planner import _VOID, _LosslessParser, _Node, _source_offsets, _Text
 from .target_contract import (
     TargetBlockCandidate,
     lexical_slots,
@@ -148,6 +149,23 @@ def _render_token(
     return _derive_outer_language(value, target_language)
 
 
+# Where a restored inline object goes relative to one candidate part.
+_BEFORE_PART, _INSIDE_PART, _AFTER_PART = 0, 1, 2
+# Clause punctuation after which an object may follow, also in scripts that do
+# not separate words with spaces.
+_CLAUSE_PUNCTUATION = frozenset(
+    ".,;:!?\u060c\u061b\u061f\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f"
+)
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class _Placement:
+    phase: int
+    offset: int
+    order: int
+    markup: str
+
+
 def _target_core(
     block: TranslationBlock,
     candidate: TargetBlockCandidate,
@@ -155,22 +173,34 @@ def _target_core(
     lexical_replacements: Mapping[tuple[int, int], str],
     *,
     ignored_token_ids: frozenset[str] = frozenset(),
+    placements: Mapping[int, Sequence[_Placement]] | None = None,
 ) -> str:
     tokens = token_map(block)
     literals = {slot.id: slot for slot in literal_reference_slots(block)}
+    placements = placements or {}
     pieces: list[str] = []
-    for part in candidate.parts:
+    for index, part in enumerate(candidate.parts):
+        placed = sorted(placements.get(index, ()))
+        pieces.extend(item.markup for item in placed if item.phase == _BEFORE_PART)
         if part.kind == "text":
-            pieces.append(html.escape(part.text or "", quote=False))
+            text = part.text or ""
+            cursor = 0
+            for item in placed:
+                if item.phase == _INSIDE_PART:
+                    pieces.append(html.escape(text[cursor : item.offset], quote=False))
+                    pieces.append(item.markup)
+                    cursor = item.offset
+            pieces.append(html.escape(text[cursor:], quote=False))
         elif part.kind == "token":
-            if (part.token_id or "") in ignored_token_ids:
-                continue
-            token = tokens.get(part.token_id or "")
-            if token is None:
-                raise BlockContractError("target-render-token")
-            pieces.append(
-                _render_token(block, token.id, target_language, lexical_replacements)
-            )
+            if (part.token_id or "") not in ignored_token_ids:
+                token = tokens.get(part.token_id or "")
+                if token is None:
+                    raise BlockContractError("target-render-token")
+                pieces.append(
+                    _render_token(
+                        block, token.id, target_language, lexical_replacements
+                    )
+                )
         elif part.kind == "format":
             tag = part.format_tag or ""
             pieces.append(f"<{tag}>" if part.format_boundary == "open" else f"</{tag}>")
@@ -181,7 +211,230 @@ def _target_core(
             # The source span is an immutable exact witness.  It is not a
             # provider string and must not be escaped or normalized again.
             pieces.append(literal.source_value)
+        pieces.extend(item.markup for item in placed if item.phase == _AFTER_PART)
+    pieces.extend(
+        item.markup for item in sorted(placements.get(len(candidate.parts), ()))
+    )
     return "".join(pieces)
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceItem:
+    """One wire item near a restored object: a protected token or source text."""
+
+    start: int
+    end: int
+    token_id: str | None
+    text: str
+
+
+def _source_items(
+    block: TranslationBlock, ignored_token_ids: frozenset[str]
+) -> list[_SourceItem]:
+    tokens = token_map(block)
+    slots = {slot.id: slot for slot in block.slots}
+    items: list[_SourceItem] = []
+    for wire_part in block.wire:
+        if wire_part.kind == "token":
+            token = tokens.get(wire_part.ref_id)
+            if token is not None and token.id not in ignored_token_ids:
+                items.append(_SourceItem(token.raw_start, token.raw_end, token.id, ""))
+            continue
+        slot = slots[wire_part.ref_id]
+        if slot.kind != "attribute" and slot.disposition != "excluded-with-reason":
+            items.append(
+                _SourceItem(
+                    slot.raw_start, slot.raw_end, None, html.unescape(slot.source_value)
+                )
+            )
+    return sorted(items, key=lambda item: (item.start, item.end))
+
+
+def _text_up_to_token(items: Sequence[_SourceItem]) -> list[str]:
+    result: list[str] = []
+    for item in items:
+        if item.token_id is not None:
+            break
+        result.append(item.text)
+    return result
+
+
+def _word_boundary(text: str, position: int) -> bool:
+    if position in {0, len(text)}:
+        return True
+    before, after = text[position - 1], text[position]
+    if before.isspace() != after.isspace():
+        return True
+    return (
+        before in _CLAUSE_PUNCTUATION
+        and not after.isspace()
+        and after not in _CLAUSE_PUNCTUATION
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _TargetText:
+    """A candidate's visible text, part offsets and note-anchor interiors."""
+
+    splittable: tuple[bool, ...]
+    values: tuple[str, ...]
+    starts: tuple[int, ...]
+    text: str
+    forbidden: frozenset[int]
+
+    @classmethod
+    def of(
+        cls,
+        block: TranslationBlock,
+        candidate: TargetBlockCandidate,
+        note_anchor_texts: Sequence[str],
+    ) -> _TargetText:
+        literals = {slot.id: slot for slot in literal_reference_slots(block)}
+        values: list[str] = []
+        for part in candidate.parts:
+            if part.kind == "text":
+                values.append(part.text or "")
+            elif part.kind == "literal":
+                literal = literals[part.literal_slot_id or ""]
+                values.append(html.unescape(literal.source_value))
+            else:
+                values.append("")
+        starts: list[int] = []
+        cursor = 0
+        for value in values:
+            starts.append(cursor)
+            cursor += len(value)
+        text = "".join(values)
+        return cls(
+            splittable=tuple(part.kind == "text" for part in candidate.parts),
+            values=tuple(values),
+            starts=tuple(starts),
+            text=text,
+            forbidden=frozenset(
+                position
+                for anchor in note_anchor_texts
+                if anchor
+                for found, end in _text_occurrences(text, anchor)
+                for position in range(found + 1, end)
+            ),
+        )
+
+
+def _nearest_text_boundary(
+    target: _TargetText,
+    *,
+    low: int,
+    high: int,
+    share: float,
+    spacing: str | None,
+) -> tuple[int, int] | None:
+    """Return the text part and offset nearest ``share`` of the span between parts.
+
+    ``spacing`` says which side of a word the object sat on in the source:
+    ``"word-start"`` or ``"word-end"``. A matching boundary wins over a nearer
+    one; ties take the earlier boundary.
+    """
+
+    text = target.text
+    lowest = target.starts[low] if low >= 0 else 0
+    highest = target.starts[high] if high < len(target.values) else len(text)
+    goal = lowest + share * (highest - lowest)
+    best: tuple[tuple[bool, float, int], int, int] | None = None
+    for index in range(low + 1, high):
+        if not target.splittable[index]:
+            continue
+        for offset in range(len(target.values[index]) + 1):
+            position = target.starts[index] + offset
+            if position in target.forbidden or not (
+                position in {lowest, highest} or _word_boundary(text, position)
+            ):
+                continue
+            if spacing == "word-start":
+                matches = position == 0 or text[position - 1].isspace()
+            elif spacing == "word-end":
+                matches = position == len(text) or text[position].isspace()
+            else:
+                matches = True
+            rank = (not matches, abs(position - goal), position)
+            if best is None or rank < best[0]:
+                best = (rank, index, offset)
+    return None if best is None else (best[1], best[2])
+
+
+def _inline_object_placements(
+    block: TranslationBlock,
+    candidate: TargetBlockCandidate,
+    objects: Sequence[tuple[int, int, str]],
+    *,
+    ignored_token_ids: frozenset[str],
+    note_anchor_texts: Sequence[str],
+) -> dict[int, list[_Placement]]:
+    """Place source inline objects that the candidate cannot express.
+
+    The planner shows translators an inline image only through its alt text,
+    so a candidate never says where the image belongs. An object that touches
+    a protected inline tag in the source stays against that tag, which keeps
+    it inside or outside a link or emphasis exactly. Otherwise it goes to the
+    word boundary nearest its relative position in the source text between
+    the same tags. A boundary inside a translator note's anchor is never used,
+    because a note anchor must stay within one text node.
+    """
+
+    items = _source_items(block, ignored_token_ids)
+    total = sum(len(item.text) for item in items)
+    parts = candidate.parts
+    token_index = {
+        part.token_id: index for index, part in enumerate(parts) if part.kind == "token"
+    }
+    target = _TargetText.of(block, candidate, note_anchor_texts)
+
+    placements: dict[int, list[_Placement]] = {}
+    for order, (object_start, object_end, markup) in enumerate(objects):
+        previous = [item for item in items if item.end <= object_start]
+        following = [item for item in items if item.start >= object_end]
+        previous_token = next(
+            (item.token_id for item in reversed(previous) if item.token_id), None
+        )
+        next_token = next((item.token_id for item in following if item.token_id), None)
+        before = "".join(reversed(_text_up_to_token(previous[::-1])))
+        after = "".join(_text_up_to_token(following))
+        if not before:
+            key, placement = (
+                (token_index[previous_token], _Placement(_AFTER_PART, 0, order, markup))
+                if previous_token is not None
+                else (0, _Placement(_BEFORE_PART, 0, order, markup))
+            )
+        elif not after:
+            key = len(parts) if next_token is None else token_index[next_token]
+            placement = _Placement(_BEFORE_PART, 0, order, markup)
+        else:
+            low = -1 if previous_token is None else token_index[previous_token]
+            high = len(parts) if next_token is None else token_index[next_token]
+            share = len(before) / (len(before) + len(after))
+            if low >= high:
+                # The translator reordered the surrounding tags, so use the
+                # object's share of the whole block instead.
+                low, high = -1, len(parts)
+                share = sum(len(item.text) for item in previous) / total
+            spacing = (
+                "word-start"
+                if before[-1].isspace() and not after[0].isspace()
+                else "word-end"
+                if after[0].isspace() and not before[-1].isspace()
+                else None
+            )
+            found = _nearest_text_boundary(
+                target, low=low, high=high, share=share, spacing=spacing
+            )
+            if found is not None:
+                key = found[0]
+                placement = _Placement(_INSIDE_PART, found[1], order, markup)
+            elif low >= 0:
+                key, placement = low, _Placement(_AFTER_PART, 0, order, markup)
+            else:
+                key, placement = high, _Placement(_BEFORE_PART, 0, order, markup)
+        placements.setdefault(key, []).append(placement)
+    return placements
 
 
 def _source_only_wrapper_tokens(
@@ -248,8 +501,13 @@ def _render_source_only_wrapper(
 
 
 def _apply_replacements(value: str, replacements: list[tuple[int, int, str]]) -> str:
+    ordered = sorted(replacements)
+    # Offsets address the original value. Overlapping spans would be applied
+    # against already shifted text and splice leftovers into the output.
+    if any(left[1] > right[0] for left, right in pairwise(ordered)):
+        raise BlockContractError("target-render-replacement-overlap")
     result = value
-    for start, end, replacement in sorted(replacements, reverse=True):
+    for start, end, replacement in reversed(ordered):
         if start < 0 or end <= start or end > len(result):
             raise BlockContractError("target-render-replacement")
         result = result[:start] + replacement + result[end:]
@@ -285,8 +543,18 @@ def render_target_block_fragment(
     nested_lexical_replacements: Mapping[tuple[int, int], str] | None = None,
     fixed_token_ids: frozenset[str] = frozenset(),
     legacy_direct_prose: bool = False,
+    inline_object_spans: Sequence[tuple[int, int]] = (),
+    note_anchor_texts: Sequence[str] = (),
 ) -> str:
-    """Render one validated target block while retaining source wrappers exactly."""
+    """Render one validated target block while retaining source wrappers exactly.
+
+    Called without ``inline_object_spans`` this is the fragment witness stored
+    with every target revision and re-rendered byte for byte when the revision
+    is read, so its output must not change. Document assembly passes the
+    sorted source spans of void elements so that inline images the candidate
+    cannot express are restored, and the anchors of the block's translator
+    notes so that no image splits one.
+    """
 
     if not isinstance(target_language, str) or not SAFE_LANGUAGE_RE.fullmatch(
         target_language
@@ -311,11 +579,23 @@ def render_target_block_fragment(
             raise BlockContractError("target-render-accessibility")
         return html.escape(lexical[attr_slots[0].id], quote=True)
 
-    token_spans = [
-        (token.raw_start, token.raw_end)
-        for token in block.protected_inline
-        if token.id not in fixed_token_ids
+    non_attribute = [
+        (item.raw_start, item.raw_end)
+        for item in [*block.slots, *block.protected_inline]
+        if getattr(item, "kind", None) != "attribute"
+        and not (isinstance(item, ProtectedInlineToken) and item.id in fixed_token_ids)
+        and not (
+            legacy_direct_prose
+            and getattr(item, "disposition", None) == "structural-only"
+        )
     ]
+    core_span: tuple[int, int] | None = None
+    if non_attribute:
+        start = min(item[0] for item in non_attribute)
+        end = max(item[1] for item in non_attribute)
+        if not (render_start <= start < end <= render_end):
+            raise BlockContractError("target-render-core-span")
+        core_span = _cover_ruby_elements(fragment, start, end, render_start)
     replacements: list[tuple[int, int, str]] = []
     for slot in attr_slots:
         if not (render_start <= slot.raw_start < slot.raw_end <= render_end):
@@ -330,13 +610,10 @@ def render_target_block_fragment(
     for (start, end), value in nested_lexical_replacements.items():
         if not (render_start <= start < end <= render_end):
             continue
-        if any(
-            token_start <= start < end <= token_end
-            for token_start, token_end in token_spans
-        ):
-            # The core replacement renders this opening token from its source
-            # witness, so inject the nested lexical value there instead of
-            # creating an overlapping fragment replacement.
+        if core_span is not None and core_span[0] <= start and end <= core_span[1]:
+            # The core replacement owns this span. A token or restored inline
+            # object renders the value from its source witness, and markup the
+            # target deliberately omits (such as ruby) takes it along.
             continue
         replacements.append(
             (
@@ -345,28 +622,26 @@ def render_target_block_fragment(
                 html.escape(value, quote=True),
             )
         )
-    non_attribute = [
-        (item.raw_start, item.raw_end)
-        for item in [*block.slots, *block.protected_inline]
-        if getattr(item, "kind", None) != "attribute"
-        and not (isinstance(item, ProtectedInlineToken) and item.id in fixed_token_ids)
-        and not (
-            legacy_direct_prose
-            and getattr(item, "disposition", None) == "structural-only"
+    if core_span is not None:
+        start, end = core_span
+        objects = _inline_objects(
+            plan, block, core_span, inline_object_spans, nested_lexical_replacements
         )
-    ]
-    if non_attribute:
-        start = min(item[0] for item in non_attribute)
-        end = max(item[1] for item in non_attribute)
-        if not (render_start <= start < end <= render_end):
-            raise BlockContractError("target-render-core-span")
-        start, end = _cover_ruby_elements(fragment, start, end, render_start)
         core = _target_core(
             block,
             candidate,
             target_language,
             nested_lexical_replacements,
             ignored_token_ids=fixed_token_ids,
+            placements=_inline_object_placements(
+                block,
+                candidate,
+                objects,
+                ignored_token_ids=fixed_token_ids,
+                note_anchor_texts=note_anchor_texts,
+            )
+            if objects
+            else None,
         )
         wrapper_openings, wrapper_closings = _source_only_wrapper_tokens(block)
         if wrapper_openings:
@@ -398,6 +673,58 @@ def render_target_block_fragment(
         )
     rendered = _apply_replacements(fragment, replacements)
     return _derive_outer_language(rendered, target_language)
+
+
+def _inline_objects(
+    plan: TranslationSourcePlan,
+    block: TranslationBlock,
+    core_span: tuple[int, int],
+    spans: Sequence[tuple[int, int]],
+    lexical_replacements: Mapping[tuple[int, int], str],
+) -> list[tuple[int, int, str]]:
+    """Return void elements inside a core span that no protected token owns."""
+
+    start, end = core_span
+    source = plan.snapshot.output_html
+    token_starts = {token.raw_start for token in block.protected_inline}
+    objects: list[tuple[int, int, str]] = []
+    for object_start, object_end in spans[bisect_left(spans, (start, start)) :]:
+        if object_start >= end:
+            break
+        if object_end > end or object_start in token_starts:
+            continue
+        objects.append(
+            (
+                object_start,
+                object_end,
+                _rewrite_token_attributes(
+                    source[object_start:object_end],
+                    object_start,
+                    object_end,
+                    lexical_replacements,
+                ),
+            )
+        )
+    return objects
+
+
+def _inline_object_spans(nodes: Sequence[_Node]) -> tuple[tuple[int, int], ...]:
+    """Source spans of void elements that a target core may have to restore.
+
+    Ruby readings are left out of the target by design, so anything inside
+    one stays out with it.
+    """
+
+    spans: list[tuple[int, int]] = []
+    for node in nodes:
+        if node.tag not in _VOID:
+            continue
+        ancestor = node.parent
+        while ancestor is not None and ancestor.tag not in {"rt", "rp"}:
+            ancestor = ancestor.parent
+        if ancestor is None:
+            spans.append((node.start, node.start_tag_end))
+    return tuple(sorted(spans))
 
 
 def _cover_ruby_elements(
@@ -967,6 +1294,8 @@ def render_target_document(
     _require_target_replacement_spans_non_overlapping(
         content_blocks, fixed_tokens, legacy_direct_prose
     )
+    source_nodes = _source_nodes(plan)
+    object_spans = _inline_object_spans(source_nodes)
     consumed_attribute_blocks: set[str] = set()
     replacements: list[tuple[int, int, str]] = []
     note_endnotes: list[
@@ -994,16 +1323,6 @@ def render_target_document(
             candidates_by_block,
         )
         consumed_attribute_blocks.update(nested[1])
-        fragment = render_target_block_fragment(
-            plan,
-            plan_id,
-            block,
-            candidate,
-            target_language=target_language,
-            nested_lexical_replacements=nested[0],
-            fixed_token_ids=fixed_tokens.get(block.id, frozenset()),
-            legacy_direct_prose=legacy_direct_prose.get(block.id, False),
-        )
         block_notes: list[BlockNoteCandidate] = []
         reader_notes: list[ReaderNoteCandidate] = []
         raw_block_notes = notes.get(block.id, ())
@@ -1047,6 +1366,18 @@ def render_target_document(
             if note.order_index != len(block_notes):
                 raise BlockContractError("target-document-note-order")
             block_notes.append(note)
+        fragment = render_target_block_fragment(
+            plan,
+            plan_id,
+            block,
+            candidate,
+            target_language=target_language,
+            nested_lexical_replacements=nested[0],
+            fixed_token_ids=fixed_tokens.get(block.id, frozenset()),
+            legacy_direct_prose=legacy_direct_prose.get(block.id, False),
+            inline_object_spans=object_spans,
+            note_anchor_texts=tuple(note.anchor_text for note in block_notes),
+        )
         if block_notes:
             # Rendering verifies already accepted notes independently of the
             # generation profile, which was enforced against the frozen packet.
@@ -1106,6 +1437,7 @@ def render_target_document(
             ],
             candidates_by_block,
             target_language,
+            source_nodes=source_nodes,
         )
     )
     from .source_plan_corrections import corrected_exclusion_spans
@@ -1195,24 +1527,31 @@ def _contained_attribute_values(
     return values, consumed
 
 
-def _attribute_owner_index(plan: TranslationSourcePlan) -> dict[tuple[int, int], _Node]:
-    """Index canonical attribute-value spans by their verified opening tag.
-
-    Accessibility blocks only retain the value span, so target reconstruction
-    reparses the immutable source once to recover their owning element.  This
-    keeps language derivation element-scoped without guessing from source text.
-    """
+def _source_nodes(plan: TranslationSourcePlan) -> list[_Node]:
+    """Parse the immutable source once for document assembly."""
 
     source = plan.snapshot.output_html
     try:
-        parser = _LosslessParser(source)
-        roots, _texts = parser.parse()
-        nodes = _nodes(roots)
+        roots, _texts = _LosslessParser(source).parse()
         for root in roots:
             if isinstance(root, _Node):
                 _source_offsets(root, source)
     except BlockContractError as exc:
-        raise BlockContractError("target-render-attribute-owner") from exc
+        raise BlockContractError("target-render-source") from exc
+    return _nodes(roots)
+
+
+def _attribute_owner_index(
+    plan: TranslationSourcePlan, nodes: Sequence[_Node]
+) -> dict[tuple[int, int], _Node]:
+    """Index canonical attribute-value spans by their verified opening tag.
+
+    Accessibility blocks only retain the value span, so target reconstruction
+    uses the parsed immutable source to recover their owning element.  This
+    keeps language derivation element-scoped without guessing from source text.
+    """
+
+    source = plan.snapshot.output_html
     index: dict[tuple[int, int], _Node] = {}
     for node in nodes:
         for attr in node.attrs:
@@ -1235,10 +1574,12 @@ def _render_standalone_attribute_opening_tags(
     blocks: Sequence[TranslationBlock],
     candidates: Mapping[str, TargetBlockCandidate],
     target_language: str,
+    *,
+    source_nodes: Sequence[_Node],
 ) -> list[tuple[int, int, str]]:
     """Replace all translated standalone attributes of each owner atomically."""
 
-    owners = _attribute_owner_index(plan)
+    owners = _attribute_owner_index(plan, source_nodes)
     grouped: dict[tuple[int, int], tuple[_Node, dict[tuple[int, int], str]]] = {}
     for block in blocks:
         slots = lexical_slots(block)
