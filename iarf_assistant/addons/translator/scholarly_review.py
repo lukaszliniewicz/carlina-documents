@@ -30,6 +30,7 @@ from carlina.core.utc import utc_now_db
 from ...core.encryption import keyed_lookup_candidates, keyed_lookup_digest
 from ...extensions import db
 from .block_contract import BlockContractError, TranslationSourcePlan, canonical_json
+from .block_persistence import active_source_plan_pointer
 from .block_workspace_api import load_block_source_plan
 from .glossary_persistence import (
     GlossaryPayload,
@@ -2808,6 +2809,87 @@ def carry_reader_notes(
     return carried, dropped
 
 
+def carry_glossary_suggestions(
+    project: Any, *, carry: PlanCarryMap
+) -> list[dict[str, str]]:
+    """Copy each pending reviewer suggestion of the predecessor plan.
+
+    The copy keeps the terms, notes, proposer and queue position
+    (``created_at``) and starts again at version 1; the predecessor row is
+    left as it is. External suggestions belong to a dossier revision of the
+    predecessor plan and resolved ones are history, so neither moves.
+    """
+
+    model = _model("TranslationGlossarySuggestion")
+    rows = sorted(
+        _query_all(
+            model,
+            {
+                "project_id": project.id,
+                "source_plan_id": carry.predecessor_plan_id,
+                "state": "proposed",
+                "proposer_kind": "reviewer",
+            },
+        ),
+        key=lambda row: (_iso(_get(row, "created_at")) or "", str(_get(row, "id"))),
+    )
+    carried: list[dict[str, str]] = []
+    now = utc_now_db()
+    for row in rows:
+        successor_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "carlina:translator-glossary-suggestion-carry:"
+                f"{_get(row, 'id')}:{carry.successor_plan_id}",
+            )
+        )
+        db.session.add(
+            _new(
+                model,
+                {
+                    "id": successor_id,
+                    "project_id": project.id,
+                    "source_plan_id": carry.successor_plan_id,
+                    "proposer_kind": "reviewer",
+                    "proposer_user_id": _get(row, "proposer_user_id"),
+                    "share_grant_id": _get(row, "share_grant_id"),
+                    "source_term": _get(row, "source_term"),
+                    "target_term": _get(row, "target_term"),
+                    "notes": _get(row, "notes"),
+                    "state": "proposed",
+                    "version": 1,
+                    "created_at": _get(row, "created_at"),
+                    "updated_at": now,
+                },
+            )
+        )
+        carried.append(
+            {
+                "predecessor_suggestion_id": str(_get(row, "id")),
+                "successor_suggestion_id": successor_id,
+            }
+        )
+    _flush()
+    return carried
+
+
+def reader_note_summaries(note_ids: Sequence[str]) -> dict[str, dict[str, str]]:
+    """The block and current body of each note, for display beside a receipt."""
+
+    result: dict[str, dict[str, str]] = {}
+    note_model = _model("TranslationReaderNote")
+    for note_id in note_ids:
+        note = db.session.get(note_model, note_id)
+        _head, revision = _note_head(note_id)
+        if note is None or revision is None:
+            continue
+        result[note_id] = {
+            "block_id": str(_get(note, "block_id")),
+            "body": str(_get(revision, "body", default="")),
+        }
+    return result
+
+
 def _grant_projection(row: Any) -> dict[str, Any]:
     return {
         "id": str(_get(row, "id", default="")),
@@ -3395,17 +3477,36 @@ def _suggestion_projection(row: Any) -> dict[str, Any]:
     }
 
 
+def _active_plan_id(project: Any) -> str | None:
+    pointer = active_source_plan_pointer(str(project.id))
+    return None if pointer is None else str(pointer.source_plan_id)
+
+
 def list_glossary_suggestions(
     project: Any, *, include_resolved: bool = False
 ) -> list[dict[str, Any]]:
+    """Proposed suggestions of the active plan, and resolved ones on request.
+
+    A correction carries a pending reviewer suggestion to the successor plan,
+    so a proposed row left on an earlier plan is history, not a second
+    pending entry. Resolved rows of every plan stay listable.
+    """
+
     model = _model("TranslationGlossarySuggestion")
     rows = _query_all(model, {"project_id": project.id})
-    if not include_resolved:
-        rows = [
-            row
-            for row in rows
-            if _get(row, "state", default="proposed") not in {"accepted", "rejected"}
-        ]
+    active_plan_id = _active_plan_id(project)
+    rows = [
+        row
+        for row in rows
+        if (
+            _get(row, "state", default="proposed") in {"accepted", "rejected"}
+            and include_resolved
+        )
+        or (
+            _get(row, "state", default="proposed") not in {"accepted", "rejected"}
+            and str(_get(row, "source_plan_id")) == active_plan_id
+        )
+    ]
     rows.sort(
         key=lambda row: (
             _iso(_get(row, "created_at")) or "",
@@ -3511,6 +3612,10 @@ def resolve_glossary_suggestion(
     row = db.session.get(model, suggestion_id)
     if row is None or _get(row, "project_id") != project.id:
         raise ScholarlyReviewError("glossary-suggestion-missing")
+    if str(_get(row, "source_plan_id")) != _active_plan_id(project):
+        # A correction carried the pending row to the successor plan; deciding
+        # this copy would write terminology to a plan nobody works on.
+        raise ScholarlyReviewError("glossary-suggestion-plan-superseded")
     if _get(row, "version", default=1) != expected_version:
         raise ScholarlyReviewError(
             "glossary-suggestion-version-conflict", latest=_suggestion_projection(row)
@@ -4055,6 +4160,7 @@ __all__ = [
     "annotation_profile_notes_enabled",
     "attach_retranslation_dossier",
     "block_translation_dossier_pin",
+    "carry_glossary_suggestions",
     "carry_reader_notes",
     "create_glossary_suggestion",
     "create_reader_note",
@@ -4071,6 +4177,7 @@ __all__ = [
     "materialize_model_reader_notes",
     "normalize_annotation_profile",
     "record_block_review",
+    "reader_note_summaries",
     "recover_retranslation_request",
     "redeem_share_grant",
     "resolve_glossary_suggestion",

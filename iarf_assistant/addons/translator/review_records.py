@@ -704,6 +704,24 @@ def transition_flag(
     return _flag_projection(history(), order)
 
 
+def flag_summaries(
+    project: Any, source_plan_id: str, flag_ids: Iterable[str]
+) -> dict[str, dict[str, str]]:
+    """Block, kind, current state and body of verified flags on one plan."""
+
+    return {
+        flag_id: {
+            "block_id": events[0].block_id,
+            "kind": events[0].kind,
+            "state": _STATE_AFTER[events[-1].action],
+            "body": events[0].body,
+        }
+        for flag_id, events in _flag_histories(
+            project, source_plan_id, flag_ids
+        ).items()
+    }
+
+
 def carry_flags(
     project: Any,
     *,
@@ -1061,6 +1079,7 @@ __all__ = [
     "carry_flags",
     "create_flag",
     "edit_reasons",
+    "flag_summaries",
     "list_flags",
     "normalize_edit_reason",
     "open_flags_by_block",

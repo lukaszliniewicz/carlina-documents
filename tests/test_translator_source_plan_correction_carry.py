@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import import_module
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,11 +27,13 @@ _block_persistence = import_module(f"{_TRANSLATOR}.block_persistence")
 _block_workspace = import_module(f"{_TRANSLATOR}.block_workspace_api")
 _carry = import_module(f"{_TRANSLATOR}.source_plan_carry")
 _corrections = import_module(f"{_TRANSLATOR}.source_plan_correction_persistence")
+_document_review = import_module(f"{_TRANSLATOR}.document_review")
 _integrity = import_module(f"{_TRANSLATOR}.integrity_receipts")
 _models = import_module(f"{_TRANSLATOR}.models")
 _review_records = import_module(f"{_TRANSLATOR}.review_records")
 _scholarly = import_module(f"{_TRANSLATOR}.scholarly_review")
 _shared = import_module(f"{_TRANSLATOR}.shared_glossary")
+_target_contract = import_module(f"{_TRANSLATOR}.target_contract")
 _target_persistence = import_module(f"{_TRANSLATOR}.target_persistence")
 _working_glossary = import_module(f"{_TRANSLATOR}.working_glossary")
 
@@ -599,6 +602,25 @@ def test_exclude_carries_state_and_reports_records_of_the_excluded_block():
         ("flag", flag["id"]),
     }
     assert all(item["reason"] == "block-excluded" for item in carried["not_carried"])
+    assert carried["not_carried_total"] == 2
+    by_kind = {item["kind"]: item for item in carried["not_carried"]}
+    assert by_kind["reader_note"]["block_order"] == 4
+    assert by_kind["reader_note"]["excerpt"] == "Printed in the margin."
+    assert by_kind["flag"]["block_order"] == 4
+    assert by_kind["flag"]["excerpt"] == "Marginalia, not text."
+    assert (by_kind["flag"]["flag_kind"], by_kind["flag"]["state"]) == (
+        "source_defect",
+        "open",
+    )
+    # Display context is read from identities, so a replay matches exactly.
+    replay = _correct(
+        current_app,
+        scenario,
+        block_id=delta.id,
+        action="exclude",
+        key="exclude-delta",
+    )
+    assert replay == result
 
 
 def test_correction_receipt_records_carried_state_and_replays_identically():
@@ -606,10 +628,11 @@ def test_correction_receipt_records_carried_state_and_replays_identically():
     result = _merge_alpha_beta(current_app, scenario)
     counts = result["carried"]["counts"]
     assert counts == {
-        "targets": 2,
+        "targets": 3,
         "translator_notes": 1,
         "glossary_concepts": 3,
         "glossary_relocked": 1,
+        "glossary_suggestions": 0,
         "reader_notes": 5,
         "flags": 2,
         "shared_glossary_binding": "rebound",
@@ -707,6 +730,516 @@ def test_successive_corrections_keep_carrying():
         scenario.project.user_id, project_id=scenario.project.id
     )
     assert state["stale_source_plan"] is False
+
+
+_SPLIT_HTML = (
+    "<html><body>"
+    "<p>The widget turns</p>"
+    "<p>and then it waits.</p>"
+    "<p>Gamma keeps going.</p>"
+    "<p>Delta is marginal.</p>"
+    "</body></html>"
+)
+
+
+def _translated(name: str, html: str, texts: dict[int, str]) -> tuple[Any, Any, Any]:
+    """A synthetic project whose listed blocks carry an owner translation."""
+
+    project = _project(name)
+    plan, record = _plan(project, html)
+    for index, text in texts.items():
+        block = plan.blocks[index]
+        _block_workspace.persist_manual_candidate(
+            project,
+            block.id,
+            _candidate(plan, record, block, text),
+            0,
+            author_user_id=project.user_id,
+        )
+    db.session.commit()
+    return project, plan, record
+
+
+def _model_target(
+    project: Any, plan: Any, record: Any, block: Any, text: str, note: dict[str, str]
+) -> Any:
+    candidate = _candidate(plan, record, block, text)
+    revision = _target_persistence.persist_target_revision(
+        record,
+        candidate,
+        target_language=project.target_lang,
+        author_type="model",
+        notes=[note],
+    )
+    span_set = _alignment_persistence.persist_target_span_set(
+        record, revision, verified_plan=plan
+    )
+    alignment = _alignment_persistence.persist_alignment_revision(
+        record, span_set, review_state="needs_review", verified_plan=plan
+    )
+    _target_persistence.activate_target_revision(
+        record,
+        block_id=block.id,
+        revision_id=revision.id,
+        alignment_revision_id=alignment.id,
+        expected_version=0,
+        verified_plan=plan,
+    )
+    db.session.commit()
+    return revision
+
+
+def _apply(app: Flask, project: Any, *, block_id: str, action: str, key: str) -> Any:
+    pointer = _block_persistence.active_source_plan_pointer(project.id)
+    owner = db.session.get(User, project.user_id)
+    with app.test_request_context("/correct"):
+        login_user(owner)
+        try:
+            return _corrections.correct_active_source_plan(
+                project,
+                block_id=block_id,
+                action=action,
+                expected_source_plan_id=pointer.source_plan_id,
+                expected_active_version=pointer.version,
+                idempotency_key=key,
+                owner_user_id=project.user_id,
+            )
+        finally:
+            logout_user()
+
+
+def _active_target(record: Any, block_id: str) -> Any:
+    return db.session.get(
+        _models.TranslationTargetBlockActive,
+        {"source_plan_id": record.id, "block_id": block_id},
+    )
+
+
+def _creating_receipt(record: Any) -> Any:
+    return _models.TranslationSourcePlanCorrection.query.filter_by(
+        successor_source_plan_id=record.id
+    ).one()
+
+
+def _revision_id(record: Any, block: Any) -> str:
+    return str(_active_target(record, block.id).revision_id)
+
+
+def test_merge_joins_the_targets_of_two_complete_sentences():
+    project, plan, record = _translated("JoinTargets", _HTML, {})
+    alpha, beta = plan.blocks[0], plan.blocks[1]
+    left = _model_target(
+        project,
+        plan,
+        record,
+        alpha,
+        "Alfa widżet obraca się.",
+        {"anchor": "obraca", "body": "Turns, as a wheel does."},
+    )
+    right = _model_target(
+        project,
+        plan,
+        record,
+        beta,
+        "Beta widżet czeka.",
+        {"anchor": "czeka", "body": "Waits patiently."},
+    )
+
+    result = _apply(
+        current_app, project, block_id=alpha.id, action="merge_next", key="join"
+    )
+
+    assert result["carried"]["merged_target"] == {"state": "joined", "reason": "joined"}
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    revision = db.session.get(
+        _models.TranslationTargetBlockRevision,
+        _revision_id(successor_record, merged),
+    )
+    candidate = _target_persistence.rehydrate_target_revision(
+        revision, successor_record, verified_plan=successor_plan
+    )
+    assert _target_contract.target_text(candidate) == (
+        "Alfa widżet obraca się. Beta widżet czeka."
+    )
+    assert revision.author_type == "system"
+    notes = (
+        _models.TranslationTargetBlockNote.query.filter_by(revision_id=revision.id)
+        .order_by(_models.TranslationTargetBlockNote.order_index)
+        .all()
+    )
+    assert [(row.anchor_text, row.body) for row in notes] == [
+        ("obraca", "Turns, as a wheel does."),
+        ("czeka", "Waits patiently."),
+    ]
+    mirrored = {
+        note["body"]
+        for note in _scholarly.list_reader_notes(project)
+        if note["block_id"] == merged.id
+    }
+    assert mirrored == {"Turns, as a wheel does.", "Waits patiently."}
+    joined = [
+        item
+        for item in _creating_receipt(successor_record).target_reuse_json
+        if item["reason"] == "joined"
+    ]
+    assert joined == [
+        {
+            "reason": "joined",
+            "predecessor_block_ids": [alpha.id, beta.id],
+            "successor_block_id": merged.id,
+            "predecessor_revision_ids": [left.id, right.id],
+            "predecessor_revision_receipts": [
+                left.revision_record_hash,
+                right.revision_record_hash,
+            ],
+            "successor_revision_id": revision.id,
+            "successor_revision_receipt": revision.revision_record_hash,
+        }
+    ]
+    payload = _block_workspace.build_workspace_payload(project, offset=0, limit=10)
+    assert "previous_translation" not in payload["blocks"][0]
+
+
+def test_formatted_blocks_join_without_their_shared_wrapper():
+    html = (
+        "<html><body><p><em>Alpha turns.</em></p><p><em>Beta waits.</em></p>"
+        "</body></html>"
+    )
+    project = _project("JoinFormatted")
+    plan, record = _plan(project, html)
+    for block, text in zip(
+        plan.blocks, ("Alfa się obraca.", "Beta czeka."), strict=True
+    ):
+        opening, closing = block.protected_inline
+        _block_workspace.persist_manual_candidate(
+            project,
+            block.id,
+            _target_contract.TargetBlockCandidate(
+                source_plan_id=record.id,
+                source_plan_hash=plan.plan_hash,
+                block_id=block.id,
+                structural_fingerprint=_target_contract.structural_fingerprint(
+                    plan, block
+                ),
+                parts=(
+                    _target_contract.TargetTextPart(kind="token", token_id=opening.id),
+                    _target_contract.TargetTextPart(kind="text", text=text),
+                    _target_contract.TargetTextPart(kind="token", token_id=closing.id),
+                ),
+                lexical_attributes=(),
+            ),
+            0,
+            author_user_id=project.user_id,
+        )
+    db.session.commit()
+
+    result = _apply(
+        current_app,
+        project,
+        block_id=plan.blocks[0].id,
+        action="merge_next",
+        key="join-formatted",
+    )
+
+    assert result["carried"]["merged_target"] == {"state": "joined", "reason": "joined"}
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    revision = db.session.get(
+        _models.TranslationTargetBlockRevision,
+        _revision_id(successor_record, merged),
+    )
+    candidate = _target_persistence.rehydrate_target_revision(
+        revision, successor_record, verified_plan=successor_plan
+    )
+    assert [part.kind for part in candidate.parts] == ["text"]
+    assert _target_contract.target_text(candidate) == "Alfa się obraca. Beta czeka."
+
+
+def test_mid_sentence_merge_leaves_the_block_to_retranslate_with_earlier_text():
+    project, plan, record = _translated(
+        "MidSentence",
+        _SPLIT_HTML,
+        {0: "Widżet się obraca", 1: "i potem czeka.", 2: "Gamma idzie dalej."},
+    )
+    left, right = plan.blocks[0], plan.blocks[1]
+    revisions = [_revision_id(record, left), _revision_id(record, right)]
+
+    result = _apply(
+        current_app, project, block_id=left.id, action="merge_next", key="mid"
+    )
+
+    assert result["carried"]["merged_target"] == {
+        "state": "retranslate",
+        "reason": "mid_sentence",
+    }
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    assert _active_target(successor_record, merged.id) is None
+    carried = _creating_receipt(successor_record).change_json["carried"]
+    assert carried["previous_translation"] == {
+        merged.id: [
+            {
+                "predecessor_block_id": left.id,
+                "predecessor_target_revision_id": revisions[0],
+            },
+            {
+                "predecessor_block_id": right.id,
+                "predecessor_target_revision_id": revisions[1],
+            },
+        ]
+    }
+    expected = {
+        "reason": "merged",
+        "parts": [
+            {
+                "source_text": left.projection,
+                "target_text": "Widżet się obraca",
+                "truncated": False,
+            },
+            {
+                "source_text": right.projection,
+                "target_text": "i potem czeka.",
+                "truncated": False,
+            },
+        ],
+    }
+    payload = _block_workspace.build_workspace_payload(project, offset=0, limit=10)
+    assert payload["blocks"][0]["previous_translation"] == expected
+    assert "previous_translation" not in payload["blocks"][1]
+    fetched = _document_review.review_fetch(project, block_ids=[merged.id])
+    assert fetched["items"][0]["previous_translation"] == expected
+
+
+def test_merge_with_an_untranslated_part_keeps_the_other_for_reference():
+    project, plan, record = _translated(
+        "PartUntranslated", _HTML, {0: "Alfa widżet obraca się."}
+    )
+    alpha = plan.blocks[0]
+    revision_id = _revision_id(record, alpha)
+
+    result = _apply(
+        current_app, project, block_id=alpha.id, action="merge_next", key="part"
+    )
+
+    assert result["carried"]["merged_target"] == {
+        "state": "retranslate",
+        "reason": "part_untranslated",
+    }
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    assert _active_target(successor_record, merged.id) is None
+    assert _creating_receipt(successor_record).change_json["carried"][
+        "previous_translation"
+    ] == {
+        merged.id: [
+            {
+                "predecessor_block_id": alpha.id,
+                "predecessor_target_revision_id": revision_id,
+            }
+        ]
+    }
+
+
+def test_join_that_fails_validation_falls_back_to_retranslation(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    project, plan, record = _translated(
+        "JoinInvalid", _HTML, {0: "Alfa widżet obraca się.", 1: "Beta widżet czeka."}
+    )
+    alpha, beta = plan.blocks[0], plan.blocks[1]
+    revisions = [_revision_id(record, alpha), _revision_id(record, beta)]
+    monkeypatch.setattr(
+        _corrections,
+        "validate_target_candidate",
+        lambda *_args: SimpleNamespace(valid=False),
+    )
+
+    result = _apply(
+        current_app, project, block_id=alpha.id, action="merge_next", key="invalid"
+    )
+
+    assert result["carried"]["merged_target"] == {
+        "state": "retranslate",
+        "reason": "validation_failed",
+    }
+    assert result["carried"]["counts"]["targets"] == 0
+    successor_record, successor_plan = _active(project)
+    merged = successor_plan.blocks[0]
+    assert _active_target(successor_record, merged.id) is None
+    assert [
+        part["predecessor_target_revision_id"]
+        for part in _creating_receipt(successor_record).change_json["carried"][
+            "previous_translation"
+        ][merged.id]
+    ] == revisions
+
+
+def test_previous_translation_follows_the_block_until_it_is_translated():
+    project, plan, _record = _translated(
+        "PreviousPropagates",
+        _SPLIT_HTML,
+        {0: "Widżet się obraca", 1: "i potem czeka."},
+    )
+    _apply(
+        current_app, project, block_id=plan.blocks[0].id, action="merge_next", key="m1"
+    )
+    first_record, first_plan = _active(project)
+    refs = _creating_receipt(first_record).change_json["carried"][
+        "previous_translation"
+    ][first_plan.blocks[0].id]
+
+    _apply(
+        current_app,
+        project,
+        block_id=first_plan.blocks[2].id,
+        action="exclude",
+        key="exclude-delta",
+    )
+    second_record, second_plan = _active(project)
+    merged = second_plan.blocks[0]
+    assert _creating_receipt(second_record).change_json["carried"][
+        "previous_translation"
+    ] == {merged.id: refs}
+    payload = _block_workspace.build_workspace_payload(project, offset=0, limit=10)
+    assert payload["blocks"][0]["previous_translation"]["reason"] == "merged"
+
+    _block_workspace.persist_manual_candidate(
+        project,
+        merged.id,
+        _candidate(second_plan, second_record, merged, "Widżet się obraca i czeka."),
+        0,
+        author_user_id=project.user_id,
+    )
+    db.session.commit()
+    _apply(
+        current_app,
+        project,
+        block_id=second_plan.blocks[1].id,
+        action="exclude",
+        key="exclude-gamma",
+    )
+    third_record, _third_plan = _active(project)
+    assert (
+        _creating_receipt(third_record).change_json["carried"]["previous_translation"]
+        == {}
+    )
+
+
+def test_pending_reviewer_suggestions_move_to_the_successor_plan():
+    scenario = _populated(current_app, "CarrySuggestions")
+    project = scenario.project
+    owner_actor = _owner_actor(project)
+    _grant, raw_grant = _scholarly.issue_share_grant(
+        project, label="Reviewer", role="reviewer", actor=owner_actor
+    )
+    reviewer = _scholarly.resolve_share_grant(project, raw_grant)
+    first = _scholarly.create_glossary_suggestion(
+        project, "gadget", "gadżet", "Older word.", reviewer, "suggest-gadget"
+    )
+    second = _scholarly.create_glossary_suggestion(
+        project, "turns", "obraca", None, reviewer, "suggest-turns"
+    )
+    rejected = _scholarly.create_glossary_suggestion(
+        project, "waits", "czeka", None, reviewer, "suggest-waits"
+    )
+    with current_app.test_request_context("/suggestions"):
+        login_user(scenario.owner)
+        _scholarly.resolve_glossary_suggestion(
+            project, rejected["id"], 1, "rejected", actor=owner_actor
+        )
+        logout_user()
+    db.session.commit()
+
+    result = _merge_alpha_beta(current_app, scenario)
+
+    assert result["carried"]["counts"]["glossary_suggestions"] == 2
+    record, _plan_value = _active(project)
+    pending = _scholarly.list_glossary_suggestions(project)
+    assert [(item["source_term"], item["version"]) for item in pending] == [
+        ("gadget", 1),
+        ("turns", 1),
+    ]
+    assert {item["id"] for item in pending}.isdisjoint({first["id"], second["id"]})
+    assert [item["created_at"] for item in pending] == [
+        first["created_at"],
+        second["created_at"],
+    ]
+    rows = _models.TranslationGlossarySuggestion.query.filter_by(
+        source_plan_id=record.id
+    ).all()
+    assert {row.proposer_kind for row in rows} == {"reviewer"}
+    assert {row.share_grant_id for row in rows} == {reviewer.share_grant_id}
+    receipt = _creating_receipt(record).change_json["carried"]["glossary_suggestions"]
+    assert receipt == [
+        {
+            "predecessor_suggestion_id": first["id"],
+            "successor_suggestion_id": pending[0]["id"],
+        },
+        {
+            "predecessor_suggestion_id": second["id"],
+            "successor_suggestion_id": pending[1]["id"],
+        },
+    ]
+    everything = _scholarly.list_glossary_suggestions(project, include_resolved=True)
+    assert {item["id"] for item in everything} == {
+        pending[0]["id"],
+        pending[1]["id"],
+        rejected["id"],
+    }
+
+    with current_app.test_request_context("/suggestions"):
+        login_user(scenario.owner)
+        try:
+            with pytest.raises(_scholarly.ScholarlyReviewError) as stale:
+                _scholarly.resolve_glossary_suggestion(
+                    project, first["id"], 1, "accepted", actor=owner_actor
+                )
+            assert stale.value.code == "glossary-suggestion-plan-superseded"
+            accepted = _scholarly.resolve_glossary_suggestion(
+                project, pending[0]["id"], 1, "accepted", actor=owner_actor
+            )
+        finally:
+            logout_user()
+    db.session.commit()
+    assert accepted["state"] == "accepted"
+    locked = _block_workspace.build_block_glossary_payload(project)["entries"]
+    assert "gadget" in {entry["source_term"] for entry in locked}
+
+
+def test_reanchored_notes_carry_display_context():
+    scenario = _populated(current_app, "CarryReanchorContext")
+    alpha = scenario.plan.blocks[0]
+    _scholarly.create_reader_note(
+        scenario.project,
+        block_id=alpha.id,
+        body="About obraca, a long remark " + "x" * 300,
+        actor=_owner_actor(scenario.project),
+        anchor={"kind": "target", "anchor_text": "obraca", "occurrence_index": 0},
+    )
+    db.session.commit()
+    result = _merge_alpha_beta(current_app, scenario)
+    _record, plan = _active(scenario.project)
+
+    moved = result["carried"]["reanchored_reader_notes"]
+    assert len(moved) == 1
+    assert moved[0]["block_id"] == plan.blocks[0].id
+    assert moved[0]["block_order"] == 1
+    assert len(moved[0]["excerpt"]) == 160
+    assert moved[0]["excerpt"].startswith("About obraca, a long remark x")
+    assert moved[0]["excerpt"].endswith("…")
+
+
+def test_sentence_end_detection():
+    ends = _corrections.ends_sentence
+    assert ends("It turns.")
+    assert ends("“It turns!”  ")
+    assert ends("Il dit « oui. »")
+    assert ends("回る。」")
+    assert ends("(Really?)")
+    assert not ends("It turns")
+    assert not ends("It turns,")
+    assert not ends("")
 
 
 def test_every_plan_scoped_table_is_classified():

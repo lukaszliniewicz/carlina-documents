@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import html
+import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from sqlalchemy import update
@@ -19,6 +21,7 @@ from .alignment_persistence import (
     rehydrate_alignment_revision,
 )
 from .block_contract import (
+    CORRECTED_BLOCK_PLANNER_VERSION,
     BlockContractError,
     TranslationBlock,
     canonical_json,
@@ -41,14 +44,20 @@ from .models import (
     TranslationTargetBlockNote,
     TranslationTargetBlockRevision,
 )
+from .models import TranslationBlock as TranslationBlockRecord
 from .models import TranslationSourcePlan as TranslationSourcePlanRecord
 from .operations import (
     canonical_request_fingerprint,
     reconcile_expired_active_operation,
 )
 from .rehydration_cache import TranslationRehydrationCache
-from .review_records import carry_flags
-from .scholarly_review import ScholarlyReviewError, carry_reader_notes
+from .review_records import carry_flags, flag_summaries
+from .scholarly_review import (
+    ScholarlyReviewError,
+    carry_glossary_suggestions,
+    carry_reader_notes,
+    reader_note_summaries,
+)
 from .shared_glossary import SharedGlossaryError, carry_binding
 from .source_plan_carry import (
     CARRY_RECEIPT_CONTRACT,
@@ -57,10 +66,17 @@ from .source_plan_carry import (
 )
 from .source_plan_corrections import (
     CORRECTION_SETTINGS_CONTRACT,
+    MERGE_BOUNDARY_TEXT,
     SUPPORTED_CORRECTION_ACTIONS,
     build_successor_plan,
 )
-from .target_contract import TargetBlockCandidate, structural_fingerprint
+from .target_contract import (
+    TargetBlockCandidate,
+    TargetTextPart,
+    literal_reference_slots,
+    structural_fingerprint,
+    target_text,
+)
 from .target_persistence import (
     activate_initial_target_revisions,
     persist_target_revision,
@@ -68,6 +84,7 @@ from .target_persistence import (
     rehydrate_target_revision,
     verify_active_pair,
 )
+from .target_validation import validate_target_candidate
 from .working_glossary import carry_glossary
 
 CORRECTION_RECEIPT_CONTRACT = "translation-source-plan-correction-v1"
@@ -147,7 +164,31 @@ def _verify_correction(row: TranslationSourcePlanCorrection) -> None:
     )
 
 
-def _safe_result(row: TranslationSourcePlanCorrection) -> dict[str, object]:
+_EXCERPT_CHARS = 160
+_NOT_CARRIED_LIMIT = 50
+
+
+def _excerpt(text: str) -> str:
+    plain = " ".join(text.split())
+    if len(plain) <= _EXCERPT_CHARS:
+        return plain
+    return plain[: _EXCERPT_CHARS - 1].rstrip() + "\u2026"
+
+
+def _block_orders(block_ids: set[str]) -> dict[str, int]:
+    if not block_ids:
+        return {}
+    return {
+        row.id: row.order_index
+        for row in TranslationBlockRecord.query.filter(
+            TranslationBlockRecord.id.in_(sorted(block_ids))
+        ).all()
+    }
+
+
+def _safe_result(
+    row: TranslationSourcePlanCorrection, project: Any
+) -> dict[str, object]:
     _verify_correction(row)
     change = cast(Mapping[str, object], row.change_json)
     return {
@@ -160,15 +201,28 @@ def _safe_result(row: TranslationSourcePlanCorrection) -> dict[str, object]:
         },
         "affected_block_count": int(change.get("affected_block_count", 0)),
         "reused_target_count": len(cast(list[object], row.target_reuse_json)),
-        **_carried_summary(change, len(cast(list[object], row.target_reuse_json))),
+        **_carried_summary(
+            change,
+            len(cast(list[object], row.target_reuse_json)),
+            project=project,
+            predecessor_plan_id=row.predecessor_source_plan_id,
+        ),
     }
 
 
-def _carried_summary(change: Mapping[str, object], targets: int) -> dict[str, object]:
-    """Counts and losses for the caller; the receipt keeps the identity maps.
+def _carried_summary(
+    change: Mapping[str, object],
+    targets: int,
+    *,
+    project: Any,
+    predecessor_plan_id: str,
+) -> dict[str, object]:
+    """Counts, losses and display context for the caller.
 
-    Receipts written before per-block state was carried have no ``carried``
-    entry, and their replay result has none either.
+    The receipt keeps identities only; block order and excerpts are read
+    from those identities here, so an idempotent replay returns the same
+    result. Receipts written before per-block state was carried have no
+    ``carried`` entry, and their replay result has none either.
     """
 
     carried = change.get("carried")
@@ -177,28 +231,72 @@ def _carried_summary(change: Mapping[str, object], targets: int) -> dict[str, ob
     material = cast(Mapping[str, Any], carried)
     glossary = cast(list[Mapping[str, Any]], material["glossary"])
     reader_notes = cast(list[Mapping[str, Any]], material["reader_notes"])
-    return {
-        "carried": {
-            "counts": {
-                "targets": targets,
-                "translator_notes": len(material["translator_notes"]),
-                "glossary_concepts": len(glossary),
-                "glossary_relocked": sum(1 for item in glossary if item["relocked"]),
-                "reader_notes": len(reader_notes),
-                "flags": len(material["flags"]),
-                "shared_glossary_binding": material["shared_glossary_binding"],
-            },
-            "reanchored_reader_notes": [
-                {
-                    "predecessor_note_id": item["predecessor_note_id"],
-                    "successor_note_id": item["successor_note_id"],
-                }
-                for item in reader_notes
-                if item["anchor"] == "block"
-            ],
-            "not_carried": list(material["not_carried"]),
-        }
+    not_carried = cast(list[Mapping[str, Any]], material["not_carried"])
+    shown = not_carried[:_NOT_CARRIED_LIMIT]
+    reanchored = [item for item in reader_notes if item["anchor"] == "block"]
+    note_summaries = reader_note_summaries(
+        [
+            *(str(item["predecessor_id"]) for item in shown if item["kind"] == "reader_note"),
+            *(str(item["successor_note_id"]) for item in reanchored),
+        ]
+    )
+    flag_ids = [str(item["predecessor_id"]) for item in shown if item["kind"] == "flag"]
+    flags = (
+        flag_summaries(project, predecessor_plan_id, flag_ids) if flag_ids else {}
+    )
+    blocks = {
+        str(summary["block_id"])
+        for summary in [*note_summaries.values(), *flags.values()]
     }
+    orders = _block_orders(blocks)
+
+    def lost(item: Mapping[str, Any]) -> dict[str, object]:
+        summary = (
+            flags.get(str(item["predecessor_id"]))
+            if item["kind"] == "flag"
+            else note_summaries.get(str(item["predecessor_id"]))
+        )
+        result: dict[str, object] = dict(item)
+        if summary is None:
+            return result
+        result["block_order"] = orders.get(summary["block_id"])
+        result["excerpt"] = _excerpt(summary["body"])
+        if item["kind"] == "flag":
+            result["flag_kind"] = summary["kind"]
+            result["state"] = summary["state"]
+        return result
+
+    def moved(item: Mapping[str, Any]) -> dict[str, object]:
+        result: dict[str, object] = {
+            "predecessor_note_id": item["predecessor_note_id"],
+            "successor_note_id": item["successor_note_id"],
+        }
+        summary = note_summaries.get(str(item["successor_note_id"]))
+        if summary is not None:
+            result["block_id"] = summary["block_id"]
+            result["block_order"] = orders.get(summary["block_id"])
+            result["excerpt"] = _excerpt(summary["body"])
+        return result
+
+    summary: dict[str, object] = {
+        "counts": {
+            "targets": targets,
+            "translator_notes": len(material["translator_notes"]),
+            "glossary_concepts": len(glossary),
+            "glossary_relocked": sum(1 for item in glossary if item["relocked"]),
+            "glossary_suggestions": len(material.get("glossary_suggestions", [])),
+            "reader_notes": len(reader_notes),
+            "flags": len(material["flags"]),
+            "shared_glossary_binding": material["shared_glossary_binding"],
+        },
+        "reanchored_reader_notes": [moved(item) for item in reanchored],
+        "not_carried": [lost(item) for item in shown],
+        "not_carried_total": len(not_carried),
+    }
+    merged_target = material.get("merged_target")
+    if isinstance(merged_target, Mapping):
+        summary["merged_target"] = dict(cast(Mapping[str, object], merged_target))
+    return {"carried": summary}
 
 
 def _existing_correction(
@@ -214,6 +312,34 @@ def _existing_correction(
     if row.request_fingerprint != request_fingerprint:
         raise SourcePlanCorrectionError("source-plan-correction-idempotency-conflict")
     return row
+
+
+_SENTENCE_FINAL = frozenset(".!?…‼⁇⁈⁉‽。！？｡։؟۔।॥።፧፨")
+_CLOSING_MARKS = frozenset("'\"’”»」』）")
+PREVIOUS_TRANSLATION_FIELD_CHARS = 4_000
+
+
+def ends_sentence(text: str) -> bool:
+    """Whether ``text`` ends a sentence once closing quotes and brackets go."""
+
+    end = len(text)
+    while end and (
+        text[end - 1].isspace()
+        or text[end - 1] in _CLOSING_MARKS
+        or unicodedata.category(text[end - 1]) in {"Pe", "Pf"}
+    ):
+        end -= 1
+    return end > 0 and text[end - 1] in _SENTENCE_FINAL
+
+
+@dataclass(frozen=True, slots=True)
+class MergedTarget:
+    """What became of the targets of the blocks one merge joined."""
+
+    successor_block_id: str
+    state: str
+    reason: str
+    previous: tuple[dict[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +359,70 @@ class CarriedTargets:
             TargetBlockCandidate,
         ],
     ]
+    merged: tuple[MergedTarget, ...]
+    translated_block_ids: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifiedTarget:
+    revision: TranslationTargetBlockRevision
+    candidate: TargetBlockCandidate
+    note_rows: tuple[TranslationTargetBlockNote, ...]
+    notes: tuple[Any, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _CarriedTarget:
+    predecessors: tuple[tuple[str, _VerifiedTarget], ...]
+    successor_block_id: str
+    candidate: TargetBlockCandidate
+    reason: str
+
+
+def _joined_candidate(
+    successor_record: TranslationSourcePlanRecord,
+    successor: TranslationSourcePlanValue,
+    block: TranslationBlock,
+    left: TargetBlockCandidate,
+    right: TargetBlockCandidate,
+) -> TargetBlockCandidate:
+    """Left parts, the boundary, then right parts, in the merged block's terms.
+
+    The merge makes the outer wrappers the two blocks shared source-only, so
+    target references to them go; everything else is validated as it stands.
+    """
+
+    source_only = {
+        token.id
+        for token in block.protected_inline
+        if token.movement_policy == "source-only"
+    }
+    parts: list[TargetTextPart] = []
+
+    def add(part: TargetTextPart) -> None:
+        if part.kind == "token" and part.token_id in source_only:
+            return
+        if part.kind == "text" and parts and parts[-1].kind == "text":
+            parts[-1] = TargetTextPart(
+                kind="text", text=(parts[-1].text or "") + (part.text or "")
+            )
+            return
+        parts.append(part)
+
+    for part in left.parts:
+        add(part)
+    if not (target_text(left)[-1:].isspace() or target_text(right)[:1].isspace()):
+        add(TargetTextPart(kind="text", text=MERGE_BOUNDARY_TEXT))
+    for part in right.parts:
+        add(part)
+    return TargetBlockCandidate(
+        source_plan_id=successor_record.id,
+        source_plan_hash=successor.plan_hash,
+        block_id=block.id,
+        structural_fingerprint=structural_fingerprint(successor, block),
+        parts=tuple(parts),
+        lexical_attributes=(*left.lexical_attributes, *right.lexical_attributes),
+    )
 
 
 def carry_active_targets(
@@ -243,13 +433,16 @@ def carry_active_targets(
     predecessor: TranslationSourcePlanValue,
     successor: TranslationSourcePlanValue,
 ) -> CarriedTargets:
-    """Repersist each verified active target of a whole, unchanged block.
+    """Repersist each verified active target that still fits its block.
 
-    The carried revision is a ``system`` revision with the same parts and the
-    same translator notes; its alignment is re-derived and needs review.
+    A whole, unchanged block keeps its target. Two merged blocks keep theirs
+    joined when both have a verified target, the left one ends a sentence
+    and the joined target validates for the merged block; otherwise the
+    merged block starts untranslated and ``merged`` names the targets it
+    had. A carried revision is a ``system`` revision with the translator
+    notes of its sources; its alignment is re-derived and needs review.
     Activation then creates the reader notes that mirror those translator
-    notes, as it does for any new target. Blocks that were merged or excluded
-    start untranslated.
+    notes, as it does for any new target. Excluded blocks lose their target.
     """
 
     predecessor_blocks = {block.id: block for block in predecessor.blocks}
@@ -260,7 +453,8 @@ def carry_active_targets(
         .order_by(TranslationTargetBlockActive.block_id)
         .all()
     )
-    pointer_block_ids = [pointer.block_id for pointer in pointers]
+    pointer_by_block = {pointer.block_id: pointer for pointer in pointers}
+    pointer_block_ids = list(pointer_by_block)
     alignment_pointers = (
         {
             pointer.block_id: pointer
@@ -317,28 +511,10 @@ def carry_active_targets(
         else {}
     )
     verification_cache = TranslationRehydrationCache()
-    activations: list[
-        tuple[TranslationTargetBlockRevision, TranslationAlignmentRevision]
-    ] = []
-    reused: list[dict[str, object]] = []
-    carried_notes: list[tuple[str, Sequence[TranslationTargetBlockNote]]] = []
-    carried_candidates: list[
-        tuple[str, TranslationTargetBlockRevision, TargetBlockCandidate]
-    ] = []
-    for pointer in pointers:
-        moved = carry.blocks.get(pointer.block_id)
-        if moved is None or not moved.whole:
-            continue
-        predecessor_block = predecessor_blocks.get(pointer.block_id)
-        successor_block = successor_blocks.get(moved.successor_block_id)
-        if (
-            predecessor_block is None
-            or successor_block is None
-            or _block_semantic_identity(predecessor_block)
-            != _block_semantic_identity(successor_block)
-        ):
-            raise BlockContractError("source-plan-correction-reuse-identity")
-        alignment_pointer = alignment_pointers.get(pointer.block_id)
+
+    def verified(block_id: str) -> _VerifiedTarget:
+        pointer = pointer_by_block[block_id]
+        alignment_pointer = alignment_pointers.get(block_id)
         revision = revisions.get(pointer.revision_id)
         alignment = (
             None
@@ -353,7 +529,7 @@ def carry_active_targets(
             revision=revision,
             alignment=alignment,
         )
-        previous_candidate = rehydrate_target_revision(
+        candidate = rehydrate_target_revision(
             revision,
             predecessor_record,
             verified_plan=predecessor,
@@ -365,45 +541,174 @@ def carry_active_targets(
             verified_plan=predecessor,
             verification_cache=verification_cache,
         )
-        rows = note_rows.get(revision.id, [])
+        rows = tuple(note_rows.get(revision.id, ()))
         notes = (
-            rehydrate_target_block_notes(
-                revision,
-                predecessor_record,
-                rows=rows,
-                verified_plan=predecessor,
-                verification_cache=verification_cache,
+            tuple(
+                rehydrate_target_block_notes(
+                    revision,
+                    predecessor_record,
+                    rows=list(rows),
+                    verified_plan=predecessor,
+                    verification_cache=verification_cache,
+                )
             )
             if rows
             else ()
         )
-        candidate = TargetBlockCandidate(
-            source_plan_id=successor_record.id,
-            source_plan_hash=successor.plan_hash,
-            block_id=successor_block.id,
-            structural_fingerprint=structural_fingerprint(successor, successor_block),
-            parts=previous_candidate.parts,
-            lexical_attributes=previous_candidate.lexical_attributes,
-        )
-        # Notes were checked against the frozen profile when generated; the
-        # structural Study ceiling is the same bound rehydration applies.
-        successor_revision = persist_target_revision(
-            successor_record,
-            candidate,
-            target_language=revision.target_language,
-            author_type="system",
-            verified_plan=successor,
-            notes=[
-                BlockNoteCandidate(
+        return _VerifiedTarget(revision, candidate, rows, notes)
+
+    planned: list[_CarriedTarget] = []
+    for pointer in pointers:
+        moved = carry.blocks.get(pointer.block_id)
+        if moved is None or not moved.whole:
+            continue
+        predecessor_block = predecessor_blocks.get(pointer.block_id)
+        successor_block = successor_blocks.get(moved.successor_block_id)
+        if (
+            predecessor_block is None
+            or successor_block is None
+            or _block_semantic_identity(predecessor_block)
+            != _block_semantic_identity(successor_block)
+        ):
+            raise BlockContractError("source-plan-correction-reuse-identity")
+        target = verified(pointer.block_id)
+        planned.append(
+            _CarriedTarget(
+                predecessors=((pointer.block_id, target),),
+                successor_block_id=successor_block.id,
+                candidate=TargetBlockCandidate(
+                    source_plan_id=successor_record.id,
+                    source_plan_hash=successor.plan_hash,
                     block_id=successor_block.id,
-                    anchor_text=note.anchor_text,
-                    body=note.body,
-                    order_index=note.order_index,
-                )
-                for note in notes
-            ],
-            annotation_profile=ANNOTATION_PROFILE_STUDY,
+                    structural_fingerprint=structural_fingerprint(
+                        successor, successor_block
+                    ),
+                    parts=target.candidate.parts,
+                    lexical_attributes=target.candidate.lexical_attributes,
+                ),
+                reason="unchanged",
+            )
         )
+
+    groups: dict[str, list[TranslationBlock]] = {}
+    for block in predecessor.blocks:
+        moved = carry.blocks.get(block.id)
+        if moved is not None and not moved.whole:
+            groups.setdefault(moved.successor_block_id, []).append(block)
+    merged: list[MergedTarget] = []
+    for successor_block_id, constituents in groups.items():
+        previous = tuple(
+            {
+                "predecessor_block_id": block.id,
+                "predecessor_target_revision_id": pointer_by_block[block.id].revision_id,
+            }
+            for block in constituents
+            if block.id in pointer_by_block
+        )
+        if len(previous) != len(constituents):
+            reason = "part_untranslated"
+        elif not ends_sentence(constituents[0].projection):
+            reason = "mid_sentence"
+        else:
+            reason = "validation_failed"
+            successor_block = successor_blocks[successor_block_id]
+            try:
+                if len(constituents) != 2:
+                    raise BlockContractError("source-plan-correction-join-shape")
+                left, right = (verified(block.id) for block in constituents)
+                candidate = _joined_candidate(
+                    successor_record,
+                    successor,
+                    successor_block,
+                    left.candidate,
+                    right.candidate,
+                )
+                if validate_target_candidate(
+                    successor, successor_record.id, successor_block, candidate
+                ).valid:
+                    planned.append(
+                        _CarriedTarget(
+                            predecessors=(
+                                (constituents[0].id, left),
+                                (constituents[1].id, right),
+                            ),
+                            successor_block_id=successor_block_id,
+                            candidate=candidate,
+                            reason="joined",
+                        )
+                    )
+                    reason = "joined"
+            except BlockContractError:
+                # A part that fails the carry checks, or a join that does not
+                # fit the merged block, leaves the block to be retranslated.
+                pass
+        merged.append(
+            MergedTarget(
+                successor_block_id=successor_block_id,
+                state="joined" if reason == "joined" else "retranslate",
+                reason=reason,
+                previous=() if reason == "joined" else previous,
+            )
+        )
+
+    activations: list[
+        tuple[TranslationTargetBlockRevision, TranslationAlignmentRevision]
+    ] = []
+    reused: list[dict[str, object]] = []
+    revision_map: dict[str, str] = {}
+    carried_notes: list[tuple[str, tuple[TranslationTargetBlockNote, ...]]] = []
+    carried_candidates: list[
+        tuple[
+            tuple[str, ...], TranslationTargetBlockRevision, TargetBlockCandidate
+        ]
+    ] = []
+    for item in planned:
+        sources = [target for _block_id, target in item.predecessors]
+        notes = [note for target in sources for note in target.notes]
+        rows = tuple(row for target in sources for row in target.note_rows)
+        try:
+            # Notes were checked against the frozen profile when generated;
+            # the structural Study ceiling is the same bound rehydration
+            # applies. Writes happen in a savepoint, so a joined target whose
+            # notes no longer fit leaves nothing behind.
+            successor_revision = persist_target_revision(
+                successor_record,
+                item.candidate,
+                target_language=sources[0].revision.target_language,
+                author_type="system",
+                verified_plan=successor,
+                notes=[
+                    BlockNoteCandidate(
+                        block_id=item.successor_block_id,
+                        anchor_text=note.anchor_text,
+                        body=note.body,
+                        order_index=index,
+                    )
+                    for index, note in enumerate(notes)
+                ],
+                annotation_profile=ANNOTATION_PROFILE_STUDY,
+            )
+        except BlockContractError:
+            if item.reason != "joined":
+                raise
+            merged = [
+                replace(
+                    outcome,
+                    state="retranslate",
+                    reason="validation_failed",
+                    previous=tuple(
+                        {
+                            "predecessor_block_id": block_id,
+                            "predecessor_target_revision_id": target.revision.id,
+                        }
+                        for block_id, target in item.predecessors
+                    ),
+                )
+                if outcome.successor_block_id == item.successor_block_id
+                else outcome
+                for outcome in merged
+            ]
+            continue
         if rows:
             carried_notes.append((successor_revision.id, rows))
         span_set = persist_target_span_set(
@@ -420,30 +725,61 @@ def carry_active_targets(
             verification_cache=verification_cache,
         )
         activations.append((successor_revision, successor_alignment))
-        carried_candidates.append((revision.id, successor_revision, candidate))
-        reused.append(
-            {
-                "predecessor_block_id": predecessor_block.id,
-                "successor_block_id": successor_block.id,
-                "predecessor_revision_id": revision.id,
-                "predecessor_revision_receipt": revision.revision_record_hash,
-                "successor_revision_id": successor_revision.id,
-                "successor_revision_receipt": successor_revision.revision_record_hash,
-            }
+        carried_candidates.append(
+            (
+                tuple(target.revision.id for target in sources),
+                successor_revision,
+                item.candidate,
+            )
         )
+        for target in sources:
+            revision_map[target.revision.id] = successor_revision.id
+        if item.reason == "unchanged":
+            reused.append(
+                {
+                    "reason": "unchanged",
+                    "predecessor_block_id": item.predecessors[0][0],
+                    "successor_block_id": item.successor_block_id,
+                    "predecessor_revision_id": sources[0].revision.id,
+                    "predecessor_revision_receipt": sources[0].revision.revision_record_hash,
+                    "successor_revision_id": successor_revision.id,
+                    "successor_revision_receipt": successor_revision.revision_record_hash,
+                }
+            )
+        else:
+            reused.append(
+                {
+                    "reason": item.reason,
+                    "predecessor_block_ids": [
+                        block_id for block_id, _target in item.predecessors
+                    ],
+                    "successor_block_id": item.successor_block_id,
+                    "predecessor_revision_ids": [
+                        target.revision.id for target in sources
+                    ],
+                    "predecessor_revision_receipts": [
+                        target.revision.revision_record_hash for target in sources
+                    ],
+                    "successor_revision_id": successor_revision.id,
+                    "successor_revision_receipt": successor_revision.revision_record_hash,
+                }
+            )
     note_ids: dict[str, str] = {}
     if carried_notes:
-        written = {
-            (row.revision_id, row.order_index): row.id
-            for row in TranslationTargetBlockNote.query.filter(
+        written: dict[str, list[TranslationTargetBlockNote]] = {}
+        for row in (
+            TranslationTargetBlockNote.query.filter(
                 TranslationTargetBlockNote.revision_id.in_(
                     [revision_id for revision_id, _rows in carried_notes]
                 )
-            ).all()
-        }
+            )
+            .order_by(TranslationTargetBlockNote.order_index)
+            .all()
+        ):
+            written.setdefault(row.revision_id, []).append(row)
         for revision_id, rows in carried_notes:
-            for row in rows:
-                note_ids[row.id] = written[(revision_id, row.order_index)]
+            for old, new in zip(rows, written.get(revision_id, []), strict=True):
+                note_ids[old.id] = new.id
     active = {
         pointer.block_id: pointer
         for pointer in activate_initial_target_revisions(
@@ -461,20 +797,173 @@ def carry_active_targets(
             TargetBlockCandidate,
         ],
     ] = {}
-    for predecessor_revision_id, successor_revision, candidate in carried_candidates:
+    for predecessor_revision_ids, successor_revision, candidate in carried_candidates:
         pointer = active.get(successor_revision.block_id)
         if pointer is None or pointer.revision_id != successor_revision.id:
             raise BlockContractError("source-plan-correction-reuse-pair")
-        contexts[predecessor_revision_id] = (pointer, successor_revision, candidate)
+        for predecessor_revision_id in predecessor_revision_ids:
+            contexts[predecessor_revision_id] = (pointer, successor_revision, candidate)
     return CarriedTargets(
         reuse=reused,
-        revisions={
-            str(item["predecessor_revision_id"]): str(item["successor_revision_id"])
-            for item in reused
-        },
+        revisions=revision_map,
         translator_notes=note_ids,
         contexts=contexts,
+        merged=tuple(merged),
+        translated_block_ids=frozenset(pointer_by_block),
     )
+
+
+def _creating_correction(
+    project_id: str, source_plan_id: str
+) -> TranslationSourcePlanCorrection | None:
+    """The verified correction that made ``source_plan_id`` the active plan."""
+
+    row = (
+        TranslationSourcePlanCorrection.query.filter_by(
+            project_id=project_id, successor_source_plan_id=source_plan_id
+        )
+        .order_by(TranslationSourcePlanCorrection.active_version.desc())
+        .first()
+    )
+    if row is not None:
+        _verify_correction(row)
+    return row
+
+
+def _previous_translation_refs(
+    row: TranslationSourcePlanCorrection | None,
+) -> dict[str, list[dict[str, str]]]:
+    if row is None:
+        return {}
+    carried = cast(Mapping[str, object], row.change_json).get("carried")
+    refs = (
+        cast(Mapping[str, object], carried).get("previous_translation")
+        if isinstance(carried, Mapping)
+        else None
+    )
+    if refs is None:
+        return {}
+    if not isinstance(refs, Mapping):
+        raise BlockContractError("source-plan-correction-corrupt")
+    return {
+        str(block_id): [dict(cast(Mapping[str, str], part)) for part in cast(list[object], parts)]
+        for block_id, parts in cast(Mapping[str, object], refs).items()
+    }
+
+
+def _reader_text(candidate: TargetBlockCandidate, block: TranslationBlock) -> str:
+    """Plain target text, with the source values of literal references."""
+
+    literals = {slot.id: slot for slot in literal_reference_slots(block)}
+    visible: list[str] = []
+    for part in candidate.parts:
+        if part.kind == "text":
+            visible.append(part.text or "")
+        elif part.kind == "literal":
+            slot = literals.get(part.literal_slot_id or "")
+            if slot is not None and isinstance(slot.source_value, str):
+                visible.append(html.unescape(slot.source_value))
+    return "".join(visible)
+
+
+def _capped(text: str) -> tuple[str, bool]:
+    if len(text) <= PREVIOUS_TRANSLATION_FIELD_CHARS:
+        return text, False
+    return text[:PREVIOUS_TRANSLATION_FIELD_CHARS], True
+
+
+def previous_translations(
+    project_id: str,
+    source_plan_id: str,
+    block_ids: Sequence[str],
+    *,
+    planner_version: str,
+) -> dict[str, dict[str, object]]:
+    """Earlier translations of untranslated blocks, as plain reference text.
+
+    A merge that could not keep the targets of its blocks records them in its
+    receipt, and later corrections pass the record on while the block stays
+    untranslated. Each part gives the source and target text of one earlier
+    block, each capped at ``PREVIOUS_TRANSLATION_FIELD_CHARS``. A part whose
+    target no longer verifies is left out rather than shown unverified.
+    """
+
+    wanted = set(block_ids)
+    # Only a plan made by a correction has a creating receipt to read.
+    if not wanted or planner_version != CORRECTED_BLOCK_PLANNER_VERSION:
+        return {}
+    refs = {
+        block_id: parts
+        for block_id, parts in _previous_translation_refs(
+            _creating_correction(project_id, source_plan_id)
+        ).items()
+        if block_id in wanted
+    }
+    if not refs:
+        return {}
+    revisions = {
+        row.id: row
+        for row in TranslationTargetBlockRevision.query.filter(
+            TranslationTargetBlockRevision.id.in_(
+                [
+                    part["predecessor_target_revision_id"]
+                    for parts in refs.values()
+                    for part in parts
+                ]
+            )
+        ).all()
+    }
+    plans: dict[
+        str, tuple[TranslationSourcePlanRecord, TranslationSourcePlanValue] | None
+    ] = {}
+    result: dict[str, dict[str, object]] = {}
+    for block_id, parts in refs.items():
+        shown: list[dict[str, object]] = []
+        for part in parts:
+            revision = revisions.get(part["predecessor_target_revision_id"])
+            if revision is None or revision.block_id != part["predecessor_block_id"]:
+                continue
+            if revision.source_plan_id not in plans:
+                record = db.session.get(
+                    TranslationSourcePlanRecord, revision.source_plan_id
+                )
+                try:
+                    plans[revision.source_plan_id] = (
+                        None
+                        if record is None or record.project_id != project_id
+                        else (record, rehydrate_source_plan(record))
+                    )
+                except BlockContractError:
+                    plans[revision.source_plan_id] = None
+            loaded = plans[revision.source_plan_id]
+            block = (
+                None
+                if loaded is None
+                else next(
+                    (item for item in loaded[1].blocks if item.id == revision.block_id),
+                    None,
+                )
+            )
+            if loaded is None or block is None:
+                continue
+            try:
+                candidate = rehydrate_target_revision(
+                    revision, loaded[0], verified_plan=loaded[1]
+                )
+            except BlockContractError:
+                continue
+            source_text, source_cut = _capped(block.projection)
+            target_value, target_cut = _capped(_reader_text(candidate, block))
+            shown.append(
+                {
+                    "source_text": source_text,
+                    "target_text": target_value,
+                    "truncated": source_cut or target_cut,
+                }
+            )
+        if shown:
+            result[block_id] = {"reason": "merged", "parts": shown}
+    return result
 
 
 def _carry_plan_state(
@@ -521,6 +1010,7 @@ def _carry_plan_state(
             for item in glossary
         },
     )
+    suggestions = carry_glossary_suggestions(project, carry=carry)
     reader_notes, dropped_notes = carry_reader_notes(
         project,
         predecessor_blocks=predecessor.blocks,
@@ -533,18 +1023,42 @@ def _carry_plan_state(
     flags, dropped_flags = carry_flags(
         project, successor_blocks=successor.blocks, carry=carry
     )
-    return targets.reuse, {
+    # An untranslated block that maps unchanged keeps the earlier
+    # translations it was shown; a merge that could not join adds its own.
+    previous: dict[str, list[dict[str, str]]] = {}
+    for block_id, parts in _previous_translation_refs(
+        _creating_correction(str(project.id), predecessor_record.id)
+        if predecessor.planner_version == CORRECTED_BLOCK_PLANNER_VERSION
+        else None
+    ).items():
+        moved = carry.blocks.get(block_id)
+        if (
+            moved is not None
+            and moved.whole
+            and block_id not in targets.translated_block_ids
+        ):
+            previous[moved.successor_block_id] = parts
+    for outcome in targets.merged:
+        if outcome.previous:
+            previous[outcome.successor_block_id] = list(outcome.previous)
+    material: dict[str, object] = {
         "contract": CARRY_RECEIPT_CONTRACT,
         "translator_notes": [
             {"predecessor_note_id": old, "successor_note_id": new}
             for old, new in sorted(targets.translator_notes.items())
         ],
         "glossary": [item.receipt() for item in glossary],
+        "glossary_suggestions": suggestions,
         "shared_glossary_binding": binding,
         "reader_notes": reader_notes,
         "flags": flags,
         "not_carried": [*dropped_notes, *dropped_flags],
+        "previous_translation": previous,
     }
+    if targets.merged:
+        outcome = targets.merged[0]
+        material["merged_target"] = {"state": outcome.state, "reason": outcome.reason}
+    return targets.reuse, material
 
 
 def correct_active_source_plan(
@@ -574,7 +1088,7 @@ def correct_active_source_plan(
             request_fingerprint=fingerprint,
         )
         if existing is not None:
-            return _safe_result(existing)
+            return _safe_result(existing, project)
         if action not in SUPPORTED_CORRECTION_ACTIONS:
             raise SourcePlanCorrectionError("source-plan-correction-action")
         if (
@@ -676,7 +1190,7 @@ def correct_active_source_plan(
         db.session.flush()
         _verify_correction(row)
         db.session.commit()
-        return _safe_result(row)
+        return _safe_result(row, project)
     except SourcePlanCorrectionError:
         db.session.rollback()
         raise
@@ -691,7 +1205,7 @@ def correct_active_source_plan(
             request_fingerprint=fingerprint,
         )
         if existing is not None:
-            return _safe_result(existing)
+            return _safe_result(existing, project)
         raise SourcePlanCorrectionError("source-plan-correction-failed") from exc
     except Exception as exc:
         db.session.rollback()
@@ -700,8 +1214,12 @@ def correct_active_source_plan(
 
 __all__ = [
     "CORRECTION_RECEIPT_CONTRACT",
+    "PREVIOUS_TRANSLATION_FIELD_CHARS",
     "CarriedTargets",
+    "MergedTarget",
     "SourcePlanCorrectionError",
     "carry_active_targets",
     "correct_active_source_plan",
+    "ends_sentence",
+    "previous_translations",
 ]

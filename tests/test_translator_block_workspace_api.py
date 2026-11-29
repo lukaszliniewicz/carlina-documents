@@ -1247,7 +1247,7 @@ def test_sentence_edit_split_merge_replay_and_fences(app):
     db.session.commit()
 
 
-def test_block_merge_advances_plan_and_carries_only_unchanged_targets(app):
+def test_block_merge_advances_plan_and_joins_complete_sentences(app):
     project = _project("Merge")
     plan, record = _plan(
         project,
@@ -1275,18 +1275,21 @@ def test_block_merge_advances_plan_and_carries_only_unchanged_targets(app):
     )
 
     assert result["affected_block_count"] == 2
-    assert result["reused_target_count"] == 1
+    # "Hello." ends a sentence, so the two targets are joined for the merged
+    # block; "Again." is carried unchanged.
+    assert result["reused_target_count"] == 2
+    assert result["carried"]["merged_target"] == {"state": "joined", "reason": "joined"}
     assert result["source_plan"]["version"] == 2
     payload = build_workspace_payload(project, offset=0, limit=10)
     assert payload["source_plan"] == result["source_plan"]
     assert payload["target_summary"] == {
         "total_blocks": 2,
-        "active_targets": 1,
-        "structurally_valid_active_targets": 1,
-        "document_complete": False,
+        "active_targets": 2,
+        "structurally_valid_active_targets": 2,
+        "document_complete": True,
     }
     assert payload["blocks"][0]["source"]["editor"]["content"] == "Hello. World."
-    assert payload["blocks"][0]["target"] is None
+    assert payload["blocks"][0]["target"]["editor"]["content"] == "Witaj. Świecie."
     assert payload["blocks"][1]["target"]["editor"]["content"] == "Ponownie."
 
     retried = correct_active_source_plan(
@@ -1331,8 +1334,10 @@ def test_block_correction_carry_forward_has_a_bounded_query_budget(app):
             idempotency_key="performance-merge",
             owner_user_id=project.user_id,
         )
-    assert result["reused_target_count"] == 22
-    assert metrics.statement_count <= 500
+    # 22 unchanged targets and the joined target of the merged pair. Each
+    # carried target costs a constant number of statements.
+    assert result["reused_target_count"] == 23
+    assert metrics.statement_count <= 540
 
 
 def test_block_exclusion_removes_wrapper_but_retains_source_evidence(app):

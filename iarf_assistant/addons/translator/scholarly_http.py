@@ -328,6 +328,7 @@ _STALE_STATE_CODES = frozenset(
     {
         "review-target-version",
         "review-flag-transition",
+        "glossary-suggestion-plan-superseded",
         "qa-disposition-transition",
         "qa-finding-stale",
     }
