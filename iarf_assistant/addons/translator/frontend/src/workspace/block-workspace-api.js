@@ -229,10 +229,35 @@ function validateBlockReview(review) {
   return review;
 }
 
+const PREVIOUS_TRANSLATION_REASONS = new Set(["merged", "source_revised"]);
+
+function validatePreviousTranslation(value) {
+  if (!isRecord(value)
+    || Object.keys(value).sort().join(",") !== "parts,reason"
+    || !PREVIOUS_TRANSLATION_REASONS.has(value.reason)
+    || !Array.isArray(value.parts)
+    || !value.parts.length
+    || value.parts.length > 20
+    || !value.parts.every((part) => isRecord(part)
+      && Object.keys(part).sort().join(",") === "source_text,target_text,truncated"
+      && typeof part.source_text === "string"
+      && typeof part.target_text === "string"
+      && typeof part.truncated === "boolean")) {
+    throw new Error("Invalid block workspace response: previous translation.");
+  }
+}
+
 export function validateBlockWorkspaceBlock(block) {
-  if (!isRecord(block)
-    || Object.keys(block).sort().join(",") !== "id,order,reader_notes,review,role,source,target") {
+  // previous_translation is present only on an untranslated block that has
+  // an earlier translation, such as the parts of a merge.
+  const keys = isRecord(block)
+    ? Object.keys(block).filter((key) => key !== "previous_translation").sort().join(",")
+    : "";
+  if (keys !== "id,order,reader_notes,review,role,source,target") {
     throw new Error("Invalid block workspace response: block item.");
+  }
+  if (Object.prototype.hasOwnProperty.call(block, "previous_translation")) {
+    validatePreviousTranslation(block.previous_translation);
   }
   requireString(block.id, "block id");
   requireString(block.role, "block role");

@@ -1,5 +1,6 @@
 <script>
   import { Dialog } from "@carlina/ui";
+  import { REVIEW_FLAG_KIND_LABELS, REVIEW_FLAG_KINDS } from "./review-flag-kinds.js";
 
   export let open = false;
   export let loading = false;
@@ -18,14 +19,8 @@
   export let ontransition = async () => false;
   export let oncreate = async () => false;
 
-  const KINDS = [
-    ["assumption", "Assumption", "A reading or decision the text does not settle."],
-    ["source_defect", "Source problem", "A misprint, gap or error in the source."],
-    ["unverified", "Unverified", "A name, date, quotation or fact not yet checked."],
-    ["departure", "Departure", "A deliberate change from the source's form or content."],
-    ["revisit", "Revisit", "Something to come back to once more of the text is done."]
-  ];
-  const KIND_LABELS = Object.fromEntries(KINDS.map(([kind, label]) => [kind, label]));
+  const KINDS = REVIEW_FLAG_KINDS;
+  const KIND_LABELS = REVIEW_FLAG_KIND_LABELS;
   const ORIGIN_LABELS = {
     agent: "Raised by an agent",
     human: "Raised in review",

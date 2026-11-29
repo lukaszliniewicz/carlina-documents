@@ -302,6 +302,18 @@
     ? accessibilityRoleLabel(sourceFields)
     : roleLabels[block?.role] || "Semantic block";
   $: blockNumber = Math.max(1, Number(block?.order) || 1);
+  $: previous = block?.previous_translation || null;
+  $: previousParts = Array.isArray(previous?.parts) ? previous.parts : [];
+  $: previousRevised = previous?.reason === "source_revised";
+  $: previousLabel = previousRevised
+    ? "Translation before the source was corrected"
+    : previousParts.length > 1 ? "Translations before the merge" : "Translation before the merge";
+  $: previousReference = previousParts.length > 1
+    ? "The earlier translations are here for reference only."
+    : "The earlier translation is here for reference only.";
+  $: previousHint = previousRevised
+    ? `The source of this block was corrected, so it will be translated again. ${previousReference}`
+    : `This block will be translated again because its parts were merged. ${previousReference}`;
 </script>
 
 <article class={`block-card status-${status}`} class:selected data-block-id={block?.id} data-block-status={status} data-review-mode={reviewMode} data-has-alignment={Boolean(target?.alignment)}>
@@ -510,6 +522,20 @@
     </div>
   {/if}
 
+  {#if previousParts.length}
+    <details class="previous-translation" open={!target} aria-label={`${previousLabel}, block ${blockNumber}`}>
+      <summary>{previousLabel}</summary>
+      <p class="previous-hint">{previousHint}</p>
+      {#each previousParts as part, index (index)}
+        <div class="previous-part">
+          <p class="previous-source">{part.source_text}</p>
+          <p class="previous-target">{part.target_text}</p>
+          {#if part.truncated}<p class="previous-cut">Shortened for display.</p>{/if}
+        </div>
+      {/each}
+    </details>
+  {/if}
+
   {#if validationFindings.length}
     <aside class="validation-findings" role="alert">
       <strong>This translation needs attention.</strong>
@@ -614,6 +640,16 @@
   .validation-findings { margin:0 1rem 1rem 1.2rem; padding:.7rem .8rem; border:1px solid color-mix(in srgb,var(--color-tobacco,#69583f) 42%,var(--color-rule,#d0c8bc)); background:var(--color-tobacco-muted,#e4ded2); color:var(--color-ink-soft,#4d4842); font-size:.8rem; }
   .validation-findings strong { color:var(--color-tobacco,#69583f); }
   .validation-findings ul { margin:.4rem 0 0; padding-left:1.1rem; }
-  @media (max-width: 860px) { .comparison { grid-template-columns:1fr; } .source-pane { border-right:0; border-bottom:1px solid var(--color-rule,#d0c8bc); } }
+  .previous-translation { margin:0 1rem 1rem 1.2rem; padding-top:.55rem; border-top:1px dashed var(--color-rule,#d0c8bc); color:var(--color-ink-soft,#4d4842); }
+  .previous-translation summary { width:max-content; color:var(--color-ink-muted,#675f56); font-size:.72rem; font-weight:650; cursor:pointer; }
+  .previous-translation summary:hover { color:var(--color-ink,#302d29); }
+  .previous-translation summary:focus-visible { outline:1px solid var(--color-rule-strong,#968b7d); outline-offset:2px; }
+  .previous-hint { margin:.35rem 0 .45rem; color:var(--color-ink-muted,#675f56); font-size:.74rem; line-height:1.45; }
+  .previous-part { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.4rem 2.2rem; padding:.5rem 0; border-top:1px solid color-mix(in srgb,var(--color-rule,#d0c8bc) 45%,transparent); }
+  .previous-part p { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-editorial,Georgia,serif); font-size:.9rem; line-height:1.55; unicode-bidi:plaintext; }
+  .previous-source { color:var(--color-ink-muted,#675f56); }
+  .previous-target { color:var(--color-ink,#302d29); }
+  .previous-part .previous-cut { grid-column:1 / -1; color:var(--color-ink-muted,#675f56); font-family:inherit; font-size:.7rem; }
+  @media (max-width: 860px) { .comparison { grid-template-columns:1fr; } .previous-part { grid-template-columns:1fr; } .source-pane { border-right:0; border-bottom:1px solid var(--color-rule,#d0c8bc); } }
   @media (max-width: 620px) { .block-heading { padding:.25rem .5rem .25rem .75rem; } .source-pane, .target-pane { padding:.85rem .85rem 1rem 1rem; } .source-fields div { grid-template-columns:1fr; gap:.15rem; } }
 </style>

@@ -307,6 +307,23 @@ describe("block workspace API boundary", () => {
     } }))).toThrow(/target summary/);
   });
 
+  it("accepts an earlier translation only in its exact shape", () => {
+    const review = { decision: "pending", version: 0, rationale: null, actor: null, updated_at: null };
+    const block = (extra) => ({ id: "b1", order: 1, role: "paragraph", source: { editor: sourceEditor }, target: null, reader_notes: [], review, ...extra });
+    const page = (extra) => payload({
+      blocks: [block(extra)],
+      pagination: { offset: 0, limit: 40, total: 1, has_more: false },
+      target_summary: { total_blocks: 1, active_targets: 0, structurally_valid_active_targets: 0, document_complete: false }
+    });
+    const previous = { reason: "merged", parts: [{ source_text: "First half", target_text: "Erste Hälfte", truncated: false }] };
+    expect(validateBlockWorkspacePayload(page({ previous_translation: previous })).blocks[0].previous_translation).toEqual(previous);
+    expect(() => validateBlockWorkspacePayload(page({ previous_translation: null }))).toThrow(/previous translation/);
+    expect(() => validateBlockWorkspacePayload(page({ previous_translation: { ...previous, reason: "guess" } }))).toThrow(/previous translation/);
+    expect(() => validateBlockWorkspacePayload(page({ previous_translation: { ...previous, parts: [] } }))).toThrow(/previous translation/);
+    expect(() => validateBlockWorkspacePayload(page({ previous_translation: { ...previous, parts: [{ source_text: "x", target_text: "<b>y</b>", truncated: "no" }] } }))).toThrow(/previous translation/);
+    expect(() => validateBlockWorkspacePayload(page({ unexpected: true }))).toThrow(/block item/);
+  });
+
   it("validates whole-block and textual reader-note anchors by anchor kind", () => {
     const note = {
       id: "note-1",

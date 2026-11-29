@@ -157,3 +157,35 @@ describe("BlockCard contextual annotations", () => {
     expect(document.activeElement).toBe(view.getByLabelText("Reader-facing note"));
   });
 });
+
+describe("BlockCard earlier translations", () => {
+  it("shows the parts of a merge open on an untranslated block", () => {
+    const view = render(BlockCard, {
+      props: {
+        block: {
+          ...block,
+          role: "paragraph",
+          target: null,
+          previous_translation: {
+            reason: "merged",
+            parts: [
+              { source_text: "The first half", target_text: "Die erste Hälfte", truncated: false },
+              { source_text: "and the second.", target_text: "und die zweite.", truncated: true }
+            ]
+          }
+        }
+      }
+    });
+    const details = view.container.querySelector("details.previous-translation");
+    expect(details?.open).toBe(true);
+    expect(view.getByText("Translations before the merge")).toBeTruthy();
+    expect(view.getByText("Die erste Hälfte")).toBeTruthy();
+    expect(view.getByText("und die zweite.")).toBeTruthy();
+    expect(view.getAllByText("Shortened for display.")).toHaveLength(1);
+  });
+
+  it("shows nothing without an earlier translation", () => {
+    const view = render(BlockCard, { props: { block } });
+    expect(view.container.querySelector("details.previous-translation")).toBeNull();
+  });
+});
