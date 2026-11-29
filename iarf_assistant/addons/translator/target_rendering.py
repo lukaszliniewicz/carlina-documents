@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import html
 import re
-from bisect import bisect_left
+import unicodedata
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from itertools import pairwise
+from dataclasses import dataclass, field
+from itertools import accumulate, pairwise
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -37,7 +38,13 @@ from .block_notes import (
     stable_reader_note_ids,
     validate_note_candidates,
 )
-from .block_planner import _VOID, _LosslessParser, _Node, _source_offsets, _Text
+from .block_planner import (
+    _exclusion_reason,
+    _LosslessParser,
+    _Node,
+    _source_offsets,
+    _Text,
+)
 from .target_contract import (
     TargetBlockCandidate,
     lexical_slots,
@@ -149,12 +156,24 @@ def _render_token(
     return _derive_outer_language(value, target_language)
 
 
+# Only inline images are restored; other void elements keep their 29ebcd4
+# rendering.
+_INLINE_OBJECT_TAGS = frozenset({"img"})
 # Where a restored inline object goes relative to one candidate part.
 _BEFORE_PART, _INSIDE_PART, _AFTER_PART = 0, 1, 2
-# Clause punctuation after which an object may follow, also in scripts that do
-# not separate words with spaces.
-_CLAUSE_PUNCTUATION = frozenset(
-    ".,;:!?\u060c\u061b\u061f\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f"
+# Full-width clause punctuation, after which an object may follow without
+# whitespace in scripts that do not separate words with spaces.
+_CLAUSE_PUNCTUATION = frozenset("\u3001\u3002\uff01\uff0c\uff0e\uff1a\uff1b\uff1f")
+# Han, hiragana and katakana: an object may sit between any two of them.
+_CJK_RANGES = (
+    (0x3005, 0x3007),
+    (0x3040, 0x30FF),
+    (0x31F0, 0x31FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xF900, 0xFAFF),
+    (0xFF66, 0xFF9F),
+    (0x20000, 0x3134F),
 )
 
 
@@ -218,69 +237,160 @@ def _target_core(
     return "".join(pieces)
 
 
-@dataclass(frozen=True, slots=True)
-class _SourceItem:
-    """One wire item near a restored object: a protected token or source text."""
-
-    start: int
-    end: int
-    token_id: str | None
-    text: str
-
-
-def _source_items(
-    block: TranslationBlock, ignored_token_ids: frozenset[str]
-) -> list[_SourceItem]:
-    tokens = token_map(block)
-    slots = {slot.id: slot for slot in block.slots}
-    items: list[_SourceItem] = []
-    for wire_part in block.wire:
-        if wire_part.kind == "token":
-            token = tokens.get(wire_part.ref_id)
-            if token is not None and token.id not in ignored_token_ids:
-                items.append(_SourceItem(token.raw_start, token.raw_end, token.id, ""))
-            continue
-        slot = slots[wire_part.ref_id]
-        if slot.kind != "attribute" and slot.disposition != "excluded-with-reason":
-            items.append(
-                _SourceItem(
-                    slot.raw_start, slot.raw_end, None, html.unescape(slot.source_value)
-                )
-            )
-    return sorted(items, key=lambda item: (item.start, item.end))
-
-
-def _text_up_to_token(items: Sequence[_SourceItem]) -> list[str]:
-    result: list[str] = []
-    for item in items:
-        if item.token_id is not None:
-            break
-        result.append(item.text)
-    return result
+def _is_cjk(character: str) -> bool:
+    code = ord(character)
+    return not unicodedata.category(character).startswith("P") and any(
+        first <= code <= last for first, last in _CJK_RANGES
+    )
 
 
 def _word_boundary(text: str, position: int) -> bool:
+    """Whether an inline object may sit at ``position`` without splitting a word.
+
+    Whitespace separates words. ASCII punctuation counts only through the
+    whitespace after it, so numbers, times and URLs stay whole. Full-width
+    clause punctuation and the gap between two Han or kana characters count
+    too, because those scripts do not put spaces between words.
+    """
+
     if position in {0, len(text)}:
         return True
     before, after = text[position - 1], text[position]
-    if before.isspace() != after.isspace():
+    if before.isspace() or after.isspace():
         return True
-    return (
-        before in _CLAUSE_PUNCTUATION
-        and not after.isspace()
-        and after not in _CLAUSE_PUNCTUATION
-    )
+    # Full-width punctuation and CJK all lie at or above U+3001.
+    if before < "\u3001" or unicodedata.category(after).startswith("P"):
+        return False
+    return before in _CLAUSE_PUNCTUATION or (_is_cjk(before) and _is_cjk(after))
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceItem:
+    """One wire item: an anchor that appears once in every candidate, or text.
+
+    ``text`` is the item's visible text; tokens have none.
+    """
+
+    start: int
+    anchor: tuple[str, str] | None
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceIndex:
+    """A block's source wire in raw order, indexed once for every object."""
+
+    items: tuple[_SourceItem, ...]
+    starts: tuple[int, ...]
+    text: str
+    # Visible characters before each item, and the nearest anchor on either
+    # side of each item boundary (-1 or len(items) when there is none).
+    prefix: tuple[int, ...]
+    previous_anchor: tuple[int, ...]
+    next_anchor: tuple[int, ...]
+
+    @classmethod
+    def of(
+        cls, block: TranslationBlock, ignored_token_ids: frozenset[str]
+    ) -> _SourceIndex:
+        tokens = token_map(block)
+        literal_ids = {slot.id for slot in literal_reference_slots(block)}
+        slots = {slot.id: slot for slot in block.slots}
+        items: list[_SourceItem] = []
+        for wire_part in block.wire:
+            if wire_part.kind == "token":
+                token = tokens.get(wire_part.ref_id)
+                if token is not None and token.id not in ignored_token_ids:
+                    items.append(_SourceItem(token.raw_start, ("token", token.id), ""))
+                continue
+            slot = slots[wire_part.ref_id]
+            if slot.id in literal_ids:
+                items.append(
+                    _SourceItem(
+                        slot.raw_start,
+                        ("literal", slot.id),
+                        html.unescape(slot.source_value),
+                    )
+                )
+            elif slot.kind != "attribute" and slot.disposition == "translatable":
+                items.append(
+                    _SourceItem(slot.raw_start, None, html.unescape(slot.source_value))
+                )
+        items.sort(key=lambda item: item.start)
+        previous_anchor: list[int] = []
+        last = -1
+        for index, item in enumerate(items):
+            previous_anchor.append(last)
+            if item.anchor is not None:
+                last = index
+        previous_anchor.append(last)
+        next_anchor = [len(items)] * (len(items) + 1)
+        for index in range(len(items) - 1, -1, -1):
+            next_anchor[index] = (
+                index if items[index].anchor is not None else next_anchor[index + 1]
+            )
+        return cls(
+            items=tuple(items),
+            starts=tuple(item.start for item in items),
+            text="".join(item.text for item in items),
+            prefix=(0, *accumulate(len(item.text) for item in items)),
+            previous_anchor=tuple(previous_anchor),
+            next_anchor=tuple(next_anchor),
+        )
+
+    def anchor(self, index: int) -> tuple[str, str]:
+        anchor = self.items[index].anchor
+        if anchor is None:
+            raise BlockContractError("target-render-object-anchor")
+        return anchor
+
+
+@dataclass(slots=True)
+class _Boundaries:
+    """Allowed insertion positions in order, with their text part and offset."""
+
+    positions: list[int] = field(default_factory=list[int])
+    indices: list[int] = field(default_factory=list[int])
+    offsets: list[int] = field(default_factory=list[int])
+
+    def add(self, position: int, index: int, offset: int) -> None:
+        self.positions.append(position)
+        self.indices.append(index)
+        self.offsets.append(offset)
+
+    def nearest(self, low: int, high: int, goal: float) -> tuple[int, int] | None:
+        """The boundary nearest ``goal`` in parts strictly between two parts.
+
+        Ties take the earlier position, and then its earlier part.
+        """
+
+        first = bisect_right(self.indices, low)
+        last = bisect_left(self.indices, high)
+        if first >= last:
+            return None
+        found = bisect_left(self.positions, goal, first, last)
+        entry = min(
+            (entry for entry in (found - 1, found) if first <= entry < last),
+            key=lambda entry: (abs(self.positions[entry] - goal), self.positions[entry]),
+        )
+        entry = bisect_left(self.positions, self.positions[entry], first, last)
+        return self.indices[entry], self.offsets[entry]
 
 
 @dataclass(frozen=True, slots=True)
 class _TargetText:
-    """A candidate's visible text, part offsets and note-anchor interiors."""
+    """A candidate's visible text with its anchors and allowed boundaries."""
 
-    splittable: tuple[bool, ...]
     values: tuple[str, ...]
     starts: tuple[int, ...]
     text: str
+    # Text parts in order, with where each ends, for exact positions.
+    text_indices: tuple[int, ...]
+    text_ends: tuple[int, ...]
+    anchors: Mapping[tuple[str, str], int]
     forbidden: frozenset[int]
+    # "any", plus the subsets with whitespace before, after or on both sides.
+    boundaries: Mapping[str, _Boundaries]
 
     @classmethod
     def of(
@@ -288,83 +398,167 @@ class _TargetText:
         block: TranslationBlock,
         candidate: TargetBlockCandidate,
         note_anchor_texts: Sequence[str],
+        ignored_token_ids: frozenset[str],
     ) -> _TargetText:
         literals = {slot.id: slot for slot in literal_reference_slots(block)}
+        parts = candidate.parts
         values: list[str] = []
-        for part in candidate.parts:
+        anchors: dict[tuple[str, str], int] = {}
+        tags: set[int] = set()
+        for index, part in enumerate(parts):
+            value = ""
             if part.kind == "text":
-                values.append(part.text or "")
+                value = part.text or ""
             elif part.kind == "literal":
-                literal = literals[part.literal_slot_id or ""]
-                values.append(html.unescape(literal.source_value))
-            else:
-                values.append("")
-        starts: list[int] = []
-        cursor = 0
-        for value in values:
-            starts.append(cursor)
-            cursor += len(value)
+                anchors["literal", part.literal_slot_id or ""] = index
+                value = html.unescape(literals[part.literal_slot_id or ""].source_value)
+            elif part.kind == "format":
+                tags.add(index)
+            elif (part.token_id or "") not in ignored_token_ids:
+                anchors["token", part.token_id or ""] = index
+                tags.add(index)
+            values.append(value)
+        starts = (0, *accumulate(len(value) for value in values))[:-1]
         text = "".join(values)
+        forbidden = frozenset(
+            position
+            for anchor in note_anchor_texts
+            if anchor
+            for found, end in _text_occurrences(text, anchor)
+            for position in range(found + 1, end)
+        )
+        boundaries = {
+            name: _Boundaries() for name in ("any", "both", "word-start", "word-end")
+        }
+        for index, part in enumerate(parts):
+            if part.kind != "text":
+                continue
+            length = len(values[index])
+            for offset in range(length + 1):
+                position = starts[index] + offset
+                tag_edge = (offset == 0 and (index == 0 or index - 1 in tags)) or (
+                    offset == length and (index == len(parts) - 1 or index + 1 in tags)
+                )
+                if position in forbidden or not (
+                    tag_edge or _word_boundary(text, position)
+                ):
+                    continue
+                space_before = position > 0 and text[position - 1].isspace()
+                space_after = position < len(text) and text[position].isspace()
+                boundaries["any"].add(position, index, offset)
+                if space_before and space_after:
+                    boundaries["both"].add(position, index, offset)
+                if position == 0 or space_before:
+                    boundaries["word-start"].add(position, index, offset)
+                if position == len(text) or space_after:
+                    boundaries["word-end"].add(position, index, offset)
+        text_indices = tuple(
+            index for index, part in enumerate(parts) if part.kind == "text"
+        )
         return cls(
-            splittable=tuple(part.kind == "text" for part in candidate.parts),
             values=tuple(values),
-            starts=tuple(starts),
+            starts=starts,
             text=text,
-            forbidden=frozenset(
-                position
-                for anchor in note_anchor_texts
-                if anchor
-                for found, end in _text_occurrences(text, anchor)
-                for position in range(found + 1, end)
+            text_indices=text_indices,
+            text_ends=tuple(
+                starts[index] + len(values[index]) for index in text_indices
             ),
+            anchors=anchors,
+            forbidden=forbidden,
+            boundaries=boundaries,
         )
 
+    def end_of(self, index: int) -> int:
+        return self.starts[index] + len(self.values[index])
 
-def _nearest_text_boundary(
-    target: _TargetText,
-    *,
-    low: int,
-    high: int,
-    share: float,
-    spacing: str | None,
-) -> tuple[int, int] | None:
-    """Return the text part and offset nearest ``share`` of the span between parts.
+    def keeps_notes_after(self, index: int) -> bool:
+        return self.end_of(index) not in self.forbidden
 
-    ``spacing`` says which side of a word the object sat on in the source:
-    ``"word-start"`` or ``"word-end"``. A matching boundary wins over a nearer
-    one; ties take the earlier boundary.
+    def keeps_notes_before(self, index: int) -> bool:
+        return self.starts[index] not in self.forbidden
+
+    def text_part_at(self, position: int, low: int, high: int) -> tuple[int, int] | None:
+        """The earliest text part strictly between two parts that holds a position."""
+
+        first = bisect_left(self.text_ends, position)
+        for entry in (first, first + 1):
+            if entry < len(self.text_indices):
+                index = self.text_indices[entry]
+                if low < index < high and self.starts[index] <= position:
+                    return index, position - self.starts[index]
+        return None
+
+
+def _object_placement(
+    source: _SourceIndex, target: _TargetText, object_start: int
+) -> tuple[int, int, int]:
+    """Return the candidate part, phase and offset for one inline object.
+
+    An object that touches an anchor in the source (a protected tag or a
+    literal) stays against it. When the target's visible text is the
+    source's, the object keeps its exact source offset. Otherwise it goes to
+    the allowed boundary nearest its relative position in the source text
+    between the same anchors: whitespace on both sides when the source had it
+    there, else on the same side as in the source, else any. No placement
+    splits a translator note's anchor, which must stay within one text node.
     """
 
-    text = target.text
-    lowest = target.starts[low] if low >= 0 else 0
-    highest = target.starts[high] if high < len(target.values) else len(text)
+    index = bisect_left(source.starts, object_start)
+    previous, following = source.previous_anchor[index], source.next_anchor[index]
+    before = source.prefix[index] - source.prefix[previous + 1]
+    after = source.prefix[following] - source.prefix[index]
+    count = len(target.values)
+    low = -1 if previous < 0 else target.anchors[source.anchor(previous)]
+    high = (
+        count
+        if following == len(source.items)
+        else target.anchors[source.anchor(following)]
+    )
+    if not before and (low < 0 or target.keeps_notes_after(low)):
+        return (low, _AFTER_PART, 0) if low >= 0 else (0, _BEFORE_PART, 0)
+    if not after and (high == count or target.keeps_notes_before(high)):
+        return high, _BEFORE_PART, 0
+    if source.text == target.text and source.prefix[index] not in target.forbidden:
+        found = target.text_part_at(source.prefix[index], low, high)
+        if found is not None:
+            return found[0], _INSIDE_PART, found[1]
+
+    share = before / (before + after) if before + after else 0.0
+    if low >= high:
+        # The translator reordered the surrounding anchors, so use the
+        # object's share of the whole block instead.
+        low, high = -1, count
+        share = source.prefix[index] / source.prefix[-1] if source.prefix[-1] else 0.0
+    lowest = target.end_of(low) if low >= 0 else 0
+    highest = target.starts[high] if high < count else len(target.text)
     goal = lowest + share * (highest - lowest)
-    best: tuple[tuple[bool, float, int], int, int] | None = None
-    for index in range(low + 1, high):
-        if not target.splittable[index]:
-            continue
-        for offset in range(len(target.values[index]) + 1):
-            position = target.starts[index] + offset
-            if position in target.forbidden or not (
-                position in {lowest, highest} or _word_boundary(text, position)
-            ):
-                continue
-            if spacing == "word-start":
-                matches = position == 0 or text[position - 1].isspace()
-            elif spacing == "word-end":
-                matches = position == len(text) or text[position].isspace()
-            else:
-                matches = True
-            rank = (not matches, abs(position - goal), position)
-            if best is None or rank < best[0]:
-                best = (rank, index, offset)
-    return None if best is None else (best[1], best[2])
+    space_before = before > 0 and source.items[index - 1].text[-1:].isspace()
+    space_after = after > 0 and source.items[index].text[:1].isspace()
+    spacing = (
+        "both"
+        if space_before and space_after
+        else "word-start"
+        if space_before
+        else "word-end"
+        if space_after
+        else "any"
+    )
+    for name in (spacing, "any") if spacing != "any" else ("any",):
+        found = target.boundaries[name].nearest(low, high, goal)
+        if found is not None:
+            return found[0], _INSIDE_PART, found[1]
+    # Every boundary between the anchors would split a translator note.
+    if low >= 0 and target.keeps_notes_after(low):
+        return low, _AFTER_PART, 0
+    if high < count and target.keeps_notes_before(high):
+        return high, _BEFORE_PART, 0
+    return 0, _BEFORE_PART, 0
 
 
 def _inline_object_placements(
     block: TranslationBlock,
     candidate: TargetBlockCandidate,
-    objects: Sequence[tuple[int, int, str]],
+    objects: Sequence[tuple[int, str]],
     *,
     ignored_token_ids: frozenset[str],
     note_anchor_texts: Sequence[str],
@@ -372,68 +566,16 @@ def _inline_object_placements(
     """Place source inline objects that the candidate cannot express.
 
     The planner shows translators an inline image only through its alt text,
-    so a candidate never says where the image belongs. An object that touches
-    a protected inline tag in the source stays against that tag, which keeps
-    it inside or outside a link or emphasis exactly. Otherwise it goes to the
-    word boundary nearest its relative position in the source text between
-    the same tags. A boundary inside a translator note's anchor is never used,
-    because a note anchor must stay within one text node.
+    so a candidate never says where the image belongs. Both indexes are built
+    once per block, so each object costs two binary searches.
     """
 
-    items = _source_items(block, ignored_token_ids)
-    total = sum(len(item.text) for item in items)
-    parts = candidate.parts
-    token_index = {
-        part.token_id: index for index, part in enumerate(parts) if part.kind == "token"
-    }
-    target = _TargetText.of(block, candidate, note_anchor_texts)
-
+    source = _SourceIndex.of(block, ignored_token_ids)
+    target = _TargetText.of(block, candidate, note_anchor_texts, ignored_token_ids)
     placements: dict[int, list[_Placement]] = {}
-    for order, (object_start, object_end, markup) in enumerate(objects):
-        previous = [item for item in items if item.end <= object_start]
-        following = [item for item in items if item.start >= object_end]
-        previous_token = next(
-            (item.token_id for item in reversed(previous) if item.token_id), None
-        )
-        next_token = next((item.token_id for item in following if item.token_id), None)
-        before = "".join(reversed(_text_up_to_token(previous[::-1])))
-        after = "".join(_text_up_to_token(following))
-        if not before:
-            key, placement = (
-                (token_index[previous_token], _Placement(_AFTER_PART, 0, order, markup))
-                if previous_token is not None
-                else (0, _Placement(_BEFORE_PART, 0, order, markup))
-            )
-        elif not after:
-            key = len(parts) if next_token is None else token_index[next_token]
-            placement = _Placement(_BEFORE_PART, 0, order, markup)
-        else:
-            low = -1 if previous_token is None else token_index[previous_token]
-            high = len(parts) if next_token is None else token_index[next_token]
-            share = len(before) / (len(before) + len(after))
-            if low >= high:
-                # The translator reordered the surrounding tags, so use the
-                # object's share of the whole block instead.
-                low, high = -1, len(parts)
-                share = sum(len(item.text) for item in previous) / total
-            spacing = (
-                "word-start"
-                if before[-1].isspace() and not after[0].isspace()
-                else "word-end"
-                if after[0].isspace() and not before[-1].isspace()
-                else None
-            )
-            found = _nearest_text_boundary(
-                target, low=low, high=high, share=share, spacing=spacing
-            )
-            if found is not None:
-                key = found[0]
-                placement = _Placement(_INSIDE_PART, found[1], order, markup)
-            elif low >= 0:
-                key, placement = low, _Placement(_AFTER_PART, 0, order, markup)
-            else:
-                key, placement = high, _Placement(_BEFORE_PART, 0, order, markup)
-        placements.setdefault(key, []).append(placement)
+    for order, (object_start, markup) in enumerate(objects):
+        key, phase, offset = _object_placement(source, target, object_start)
+        placements.setdefault(key, []).append(_Placement(phase, offset, order, markup))
     return placements
 
 
@@ -624,8 +766,11 @@ def render_target_block_fragment(
         )
     if core_span is not None:
         start, end = core_span
-        objects = _inline_objects(
-            plan, block, core_span, inline_object_spans, nested_lexical_replacements
+        objects = _restored_objects(
+            plan.snapshot.output_html,
+            _unowned_object_spans(block, core_span, inline_object_spans),
+            nested_lexical_replacements,
+            target_language,
         )
         core = _target_core(
             block,
@@ -675,56 +820,85 @@ def render_target_block_fragment(
     return _derive_outer_language(rendered, target_language)
 
 
-def _inline_objects(
-    plan: TranslationSourcePlan,
+def _unowned_object_spans(
     block: TranslationBlock,
     core_span: tuple[int, int],
     spans: Sequence[tuple[int, int]],
-    lexical_replacements: Mapping[tuple[int, int], str],
-) -> list[tuple[int, int, str]]:
-    """Return void elements inside a core span that no protected token owns."""
+) -> list[tuple[int, int]]:
+    """Return inline objects inside a core span that no protected token owns."""
 
     start, end = core_span
-    source = plan.snapshot.output_html
     token_starts = {token.raw_start for token in block.protected_inline}
-    objects: list[tuple[int, int, str]] = []
+    result: list[tuple[int, int]] = []
     for object_start, object_end in spans[bisect_left(spans, (start, start)) :]:
         if object_start >= end:
             break
-        if object_end > end or object_start in token_starts:
-            continue
+        if object_end <= end and object_start not in token_starts:
+            result.append((object_start, object_end))
+    return result
+
+
+def _restored_objects(
+    source: str,
+    spans: Sequence[tuple[int, int]],
+    lexical_replacements: Mapping[tuple[int, int], str],
+    target_language: str,
+) -> list[tuple[int, str]]:
+    """Render each restored object with the translated values inside it.
+
+    An untranslated object keeps its exact source markup.
+    """
+
+    ordered = sorted(lexical_replacements.items())
+    keys = [span for span, _value in ordered]
+    objects: list[tuple[int, str]] = []
+    for start, end in spans:
+        values = dict(
+            ordered[bisect_left(keys, (start, -1)) : bisect_left(keys, (end, -1))]
+        )
         objects.append(
             (
-                object_start,
-                object_end,
-                _rewrite_token_attributes(
-                    source[object_start:object_end],
-                    object_start,
-                    object_end,
-                    lexical_replacements,
-                ),
+                start,
+                _translated_opening_tag(source, (start, end), values, target_language)
+                if values
+                else source[start:end],
             )
         )
     return objects
 
 
-def _inline_object_spans(nodes: Sequence[_Node]) -> tuple[tuple[int, int], ...]:
-    """Source spans of void elements that a target core may have to restore.
+def _translated_opening_tag(
+    source: str,
+    span: tuple[int, int],
+    values: Mapping[tuple[int, int], str],
+    target_language: str,
+) -> str:
+    """Render one source opening tag with translated attribute values.
 
-    Ruby readings are left out of the target by design, so anything inside
-    one stays out with it.
+    Translated text makes the target language the element's own language.
     """
 
-    spans: list[tuple[int, int]] = []
-    for node in nodes:
-        if node.tag not in _VOID:
-            continue
-        ancestor = node.parent
-        while ancestor is not None and ancestor.tag not in {"rt", "rp"}:
-            ancestor = ancestor.parent
-        if ancestor is None:
-            spans.append((node.start, node.start_tag_end))
-    return tuple(sorted(spans))
+    start, end = span
+    return _derive_outer_language(
+        _rewrite_token_attributes(source[start:end], start, end, values),
+        target_language,
+    )
+
+
+def _inline_object_spans(nodes: Sequence[_Node]) -> tuple[tuple[int, int], ...]:
+    """Source spans of inline images that a target core may have to restore.
+
+    An image inside content the planner leaves out (hidden, running
+    marginalia, ruby readings) stays out with it.
+    """
+
+    return tuple(
+        sorted(
+            (node.start, node.start_tag_end)
+            for node in nodes
+            if node.tag in _INLINE_OBJECT_TAGS and _exclusion_reason(node) is None
+        )
+    )
 
 
 def _cover_ruby_elements(
@@ -1606,13 +1780,12 @@ def _render_standalone_attribute_opening_tags(
     source = plan.snapshot.output_html
     rendered: list[tuple[int, int, str]] = []
     for (start, end), (_owner, values) in grouped.items():
-        replacements = [
-            (value_start - start, value_end - start, html.escape(value, quote=True))
-            for (value_start, value_end), value in values.items()
-        ]
-        opening_tag = _apply_replacements(source[start:end], replacements)
         rendered.append(
-            (start, end, _derive_outer_language(opening_tag, target_language))
+            (
+                start,
+                end,
+                _translated_opening_tag(source, (start, end), values, target_language),
+            )
         )
     return rendered
 

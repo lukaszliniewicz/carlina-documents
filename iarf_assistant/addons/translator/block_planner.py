@@ -680,14 +680,27 @@ def _nearest_role(node: _Node | None, candidates: set[int]) -> _Node | None:
     return None
 
 
+def _exclusion_reason(node: _Node | None) -> str | None:
+    """Why content at ``node`` stays out of translation, if it does.
+
+    Text asks this of its parent. Target assembly asks it of an inline image,
+    so that it never restores an image the planner left out with its text.
+    """
+
+    if _is_hidden(node) or _has_ancestor(node, _EXCLUDED_TAGS):
+        return "hidden-or-nonprose"
+    if _has_ancestor(node, _RUBY_READING_TAGS):
+        return "ruby-reading"
+    if _has_class_ancestor(node, _MARGINALIA_RE):
+        return "running-marginalia"
+    return None
+
+
 def _text_policy(text: _Text, *, decode_entities: bool = False) -> tuple[str, str]:
     parent = text.parent
-    if _is_hidden(parent) or _has_ancestor(parent, _EXCLUDED_TAGS):
-        return "excluded-with-reason", "hidden-or-nonprose"
-    if _has_ancestor(parent, _RUBY_READING_TAGS):
-        return "excluded-with-reason", "ruby-reading"
-    if _has_class_ancestor(parent, _MARGINALIA_RE):
-        return "excluded-with-reason", "running-marginalia"
+    excluded = _exclusion_reason(parent)
+    if excluded is not None:
+        return "excluded-with-reason", excluded
     if _WS_RE.fullmatch(unescape(text.raw) if decode_entities else text.raw):
         return "structural-only", "whitespace"
     if _has_ancestor(parent, _LITERAL_TAGS):

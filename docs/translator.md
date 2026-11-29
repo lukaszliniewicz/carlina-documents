@@ -704,17 +704,31 @@ description response channel; the
 [EPUB contract](epub-export.md#structure-and-accessibility) governs projection
 and human review.
 
-An inline image inside a prose block is not part of the writable block
+An inline `img` inside a prose block is not part of the writable block
 content: translators see only its alt text, so a target never records where
 the image belongs. Complete-document preview and every export restore each
-such image once, with its translated alt text. An image that touches
-protected inline markup in the source, such as the edge of a link or an
-emphasis, stays against that markup. Otherwise it is placed at the target
-word or clause boundary nearest its relative position in the source text
-between the same markup, and never inside a translator note's anchor. That
-placement is approximate when the translation reorders the sentence. The
-per-revision rendered fragment stored with each target revision does not
-contain these images, so existing revisions keep their exact witnesses.
+such image once. A translated alt text replaces the source alt and takes the
+target `lang` and `xml:lang`, as standalone accessibility attributes do; an
+untranslated alt keeps its source attributes. Images inside content the
+planner excludes, such as hidden text, running marginalia or ruby readings,
+stay excluded with it. Other unprotected void elements, such as `hr`, are not
+restored.
+
+Placement is exact when the target text equals the source text. Otherwise an
+image at the start or end of its run of text stays against the neighbouring
+protected markup or literal, such as the edge of a link, an emphasis or a
+code span. An image inside a run goes to the allowed target position nearest
+its relative position in the source text between the same anchors. Allowed
+positions are the edges of protected markup and word boundaries: whitespace,
+a full-width clause mark such as `。` or `，`, or a point between two Han,
+Hiragana or Katakana characters. ASCII punctuation is a boundary only when
+whitespace or the end of the text follows, so numbers, times and URLs never
+split. When the source has whitespace on both sides of the image, a position
+with whitespace on both sides is preferred. No position may fall inside a
+translator note's anchor. Placement is approximate when the translation
+reorders the sentence. The per-revision rendered fragment stored with each
+target revision does not contain these images, so existing revisions keep
+their exact witnesses.
 
 Strict-text output must be either the exact JSON object or one otherwise-empty
 JSON Markdown fence. The host first parses it as ordinary strict JSON. If that
