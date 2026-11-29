@@ -304,6 +304,26 @@ def test_content_the_planner_leaves_out_renders_as_before(
 
 
 @pytest.mark.parametrize(
+    "image",
+    [
+        '<img src="a.png" alt="Map" aria-hidden="true"/>',
+        # Bare: an empty attribute value fails attribute ownership until #4.
+        '<img src="a.png" alt="Map" hidden/>',
+    ],
+    ids=["aria-hidden", "hidden"],
+)
+def test_image_own_hiding_attribute_travels_with_it(image: str) -> None:
+    """Only ancestors exclude an image; a decorative image is still shown."""
+
+    body = f"<p>A figure {image} here.</p>"
+
+    assert (
+        _paragraph(_document(body, "Une figure ici."))
+        == f"<p {LANG}>Une figure{image} ici.</p>"
+    )
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         (
@@ -339,8 +359,14 @@ def test_ascii_punctuation_inside_a_word_is_not_a_boundary(
         ),
         # Whitespace on both sides in the source prefers it on both sides.
         (FIGURE, "Une figure  ici.", f"<p {LANG}>Une figure {CARTE} ici.</p>"),
+        # ...but only next to the nearest boundaries, never across words.
+        (
+            '<p>aa bb cc dd ee <img src="a.png" alt="Map"/> ff gg hh ii jj</p>',
+            "aa bb cc dd ee ff gg hh ii  jj",
+            f"<p {LANG}>aa bb cc dd ee {CARTE}ff gg hh ii  jj</p>",
+        ),
     ],
-    ids=["cjk", "spacing"],
+    ids=["cjk", "spacing", "stray-double-space"],
 )
 def test_boundaries_follow_the_script_and_the_source_spacing(
     body: str, content: str, expected: str

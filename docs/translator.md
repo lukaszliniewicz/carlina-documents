@@ -710,9 +710,11 @@ the image belongs. Complete-document preview and every export restore each
 such image once. A translated alt text replaces the source alt and takes the
 target `lang` and `xml:lang`, as standalone accessibility attributes do; an
 untranslated alt keeps its source attributes. Images inside content the
-planner excludes, such as hidden text, running marginalia or ruby readings,
-stay excluded with it. Other unprotected void elements, such as `hr`, are not
-restored.
+planner excludes, such as a hidden container, running marginalia or ruby
+readings, stay excluded with it. An image's own `hidden` or `aria-hidden`
+does not exclude it: a decorative `aria-hidden` image is still visible, so it
+is restored with its attributes intact. Other unprotected void elements, such
+as `hr`, are not restored.
 
 Placement is exact when the target text equals the source text. Otherwise an
 image at the start or end of its run of text stays against the neighbouring
@@ -723,9 +725,11 @@ positions are the edges of protected markup and word boundaries: whitespace,
 a full-width clause mark such as `。` or `，`, or a point between two Han,
 Hiragana or Katakana characters. ASCII punctuation is a boundary only when
 whitespace or the end of the text follows, so numbers, times and URLs never
-split. When the source has whitespace on both sides of the image, a position
-with whitespace on both sides is preferred. No position may fall inside a
-translator note's anchor. Placement is approximate when the translation
+split. The source's spacing only chooses within the whitespace next to the
+nearest allowed positions on either side: an image with whitespace on both
+sides in the source takes a position with whitespace on both sides there if
+one exists, but a double space elsewhere never draws it past a nearer word.
+No position may fall inside a translator note's anchor. Placement is approximate when the translation
 reorders the sentence. The per-revision rendered fragment stored with each
 target revision does not contain these images, so existing revisions keep
 their exact witnesses.
