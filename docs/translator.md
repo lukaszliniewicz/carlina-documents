@@ -667,6 +667,42 @@ book size. With `CARLINA_CORRECTION_BENCHMARK=100,300` it also corrects dense
 synthetic books, every block translated with a glossary concept, a flag and one
 or two reader notes, and prints how long the writer was held.
 
+#### Known limit: the writer time still grows with the book
+
+On the dense benchmark book a correction still holds the writer for roughly
+6 ms per block: about 0.7 s at 100 blocks, 2.3 s at 300 and 3.6 s at 600 on
+an idle machine, which extrapolates to about 18 s at 3,000 blocks. Any other
+write in the database waits that long, and a writer whose SQLite busy timeout
+(`CARLINA_SQLITE_BUSY_TIMEOUT_MS`, 5,000 ms by default, at most 30,000 ms) runs
+out first fails with "database is locked". Installations that correct large
+books while other work writes should raise that timeout.
+
+Most of the time under the writer is not writing. At 300 blocks (2.37 s held,
+measured on 2.14.0) the ORM flushes took 0.58 s, of which SQLite itself spent
+0.11 s on 42 statements; the remaining 1.79 s builds the successor rows,
+computes their receipts and keyed digests, encrypts them and verifies the
+written rows again. That work could run before the upgrade, inside the same
+snapshot, leaving only the inserts and the pointer update under the writer;
+bulk Core inserts of prepared rows would shrink the flushes further. The
+expected result is about 0.2 to 0.6 s at 300 blocks and 2 to 6 s at 3,000.
+
+It was deferred because build and write are interleaved throughout the carry,
+so the change means splitting every routine into a phase that only reads and
+builds and a phase that only writes:
+
+- targets flush their revisions, build span sets from them and alignments from
+  the span sets, then activation runs its own savepoint and read-back;
+- revised reader notes go through the single-note persist path;
+- locked glossary terms are locked again through the owner's approval path, one
+  concept at a time;
+- flags and the successor plan each flush inside a nested transaction.
+
+Nothing built before the upgrade may write, because a write takes the writer
+early and ends the snapshot's proof, and no value may depend on database state
+that can change between the snapshot and the upgrade. Revisit this when real
+corrections on large books make other writers wait noticeably, and start from
+the race tests in `tests/test_translator_source_plan_correction_carry.py`.
+
 ## Durable workflow
 
 One document-block operation follows this order:
