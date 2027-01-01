@@ -51,6 +51,10 @@ from .export_metadata import normalize_export_metadata as _normalize_export_meta
 from .export_presentation import present_export
 from .models import TranslationSourcePlan as TranslationSourcePlanRecord
 from .numbering_sync import numbering_revision
+from .source_plan_corrections import (
+    corrected_exclusion_spans,
+    source_without_exclusions,
+)
 from .target_persistence import render_persisted_target_document
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -537,11 +541,13 @@ def _render_target(
     try:
         html = renderer(record)
     except BlockContractError as exc:
-        code = (
-            "target-incomplete"
-            if exc.code in _INCOMPLETE_RENDER_CODES
-            else "target-tampered"
-        )
+        if exc.code in _INCOMPLETE_RENDER_CODES:
+            code = "target-incomplete"
+        elif exc.code.startswith("target-document-"):
+            # The translation is intact, but its document cannot be assembled.
+            code = exc.code
+        else:
+            code = "target-tampered"
         raise BlockExportError(code) from exc
     except (TypeError, ValueError, KeyError, AttributeError) as exc:
         raise BlockExportError("target-tampered") from exc
@@ -633,15 +639,10 @@ def build_semantic_export_request(
     if bilingual_layout != "none":
         try:
             original_html = render_source_identity(plan)
-            # Corrected source-plan exclusions are also excluded by the
-            # verified target renderer. Apply them to this disposable source
-            # presentation so the pairing sees the same included material.
-            from .source_plan_corrections import corrected_exclusion_spans
-
-            for start, end in sorted(corrected_exclusion_spans(plan), reverse=True):
-                if not 0 <= start < end <= len(original_html):
-                    raise BlockContractError("bilingual-source-exclusion")
-                original_html = original_html[:start] + original_html[end:]
+            if corrected_exclusion_spans(plan):
+                # The translation leaves the excluded parts out as well, and
+                # both sides of a pair have to hold the same material.
+                original_html = source_without_exclusions(plan)
         except BlockContractError as exc:
             raise BlockExportError("bilingual-source-invalid") from exc
         snapshot_metadata = getattr(snapshot, "metadata", {})
@@ -671,8 +672,16 @@ def build_semantic_export_request(
         isinstance(resource, SemanticExportResource) for resource in resources
     ):
         raise BlockExportError("source-resources-invalid")
-    declared_refs = {resource.ref for resource in resources}
     source_resources = resources
+    if corrected_exclusion_spans(plan):
+        # An excluded block takes its images with it.
+        excluded_refs = _resource_refs(snapshot.output_html) - _resource_refs(
+            source_without_exclusions(plan)
+        )
+        resources = tuple(
+            resource for resource in resources if resource.ref not in excluded_refs
+        )
+    declared_refs = {resource.ref for resource in resources}
     referenced_refs = _resource_refs(html)
     if referenced_refs != declared_refs:
         raise BlockExportError("target-resource-manifest")

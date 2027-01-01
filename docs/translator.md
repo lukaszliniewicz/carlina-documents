@@ -508,8 +508,10 @@ owner-authored, append-only successor source plan over the same attested
 document snapshot. The predecessor plan and correction receipt remain durable.
 No action edits source bytes or deletes source evidence.
 
-Merge is deliberately strict. Adjacent blocks must have the same semantic role
-and either a whitespace-only gap or the same exact enclosing semantic wrapper.
+Merge is deliberately strict. Adjacent blocks must have the same semantic role,
+the same element, and either a whitespace-only gap or the same exact enclosing
+semantic wrapper. Table cells are not merged, because the rest of the row would
+move.
 The successor presents one natural translation unit while source identity still
 reconstructs byte for byte. A complete inline wrapper shared by both inputs is
 omitted from the model-facing fragment and reapplied once by the host, while the
@@ -517,11 +519,23 @@ editor still renders its typography. A pair such as two fully italicised
 paragraphs therefore does not spend model attention on ceremonial close and open
 tags. Exclusion reclassifies the selected coverage as explicit owner marginalia
 and omits its exact standalone wrapper from target rendering. It is not
-deletion.
+deletion. The body of the document, a wrapper with a translated label, and an
+excluded cell, term or definition stay as empty elements. An image that only the
+excluded block shows leaves the export with it.
+
+Both actions first assemble the successor document from its own source text, with
+the renderer that the export uses. If it could be exported before and could not be
+afterwards, nothing changes and the answer gives the reason
+(`correction-unexportable`). A correction may always be made to a document that
+cannot be exported, since it can be the way to repair it. During assembly, a link
+to an element that a correction removed leads to an empty anchor in the block that
+now stands in its place, and the mark of an excluded note becomes plain text. Both
+also apply to corrections made by earlier versions.
 
 The operation is unavailable while translation or export work is active, while
 the numbering projection has entries, or while the browser has unsaved target
-drafts. An explicit active-plan ID and version provide the compare-and-set
+drafts. A numbering change for a list that merged or excluded items no longer
+match is listed for manual review instead of being offered. An explicit active-plan ID and version provide the compare-and-set
 fence.
 
 Translator is trusted native code owned by the Documents repository. Private
@@ -766,6 +780,21 @@ One document-block operation follows this order:
    exactly one target-only language and body envelope after reconstruction. The
    immutable source snapshot, hashes and block offsets are never rewritten to
    manufacture that export shell.
+
+   The same assembly is tried with the source text when a project is created. What
+   would stop its export is kept in the project settings as `export_problem`
+   (`code`, `message` and the `blocks` it concerns) and shown in the workspace. The
+   project is created all the same. The notice goes when a correction solves the
+   problem.
+
+   An element with text of its own beside a nested block, such as
+   `<dd>Intro<p>More.</p></dd>`, is rebuilt from the text it owns. Text on both
+   sides of the nested block cannot be placed yet. Unusual lists, tables and figures,
+   and a table or label attribute that names a missing element, do not stop an export
+   if the source document has them as well. Dead links, note references without their
+   note, duplicate ids and unsafe addresses always do, because every format refuses
+   them; they have to be repaired in the source document. Control characters appear as
+   spaces in translation packets and are left out of the assembled document.
 
 Provider output is evidence, never authority. Every candidate is checked
 against immutable source lineage and protected structure before it can become
@@ -1468,7 +1497,11 @@ EPUB, and every body visibly begins “Translator’s note:”. Imported source-
 labels, bodies and protected reference identities remain source content. A
 translator annotation anchored to source wording is still a translator note.
 Only active annotations enter exports; proposed, retired and stale anchors
-remain review state. The bilingual workspace offers hover and focus reading and
+remain review state. An anchor is found in the exported text by the same
+compatibility comparison (NFKC) as when it was saved, so that an ordinary space
+matches a no-break space. A note whose text is no longer there stands at the end of
+its block. Note text may hold joiners, direction marks and soft hyphens, but no
+control characters and no bidirectional overrides. The bilingual workspace offers hover and focus reading and
 click-to-pin note popovers, with Escape, close and full-note navigation. The
 document preview uses the same controller in an opaque sandbox, permitting only
 its exact hashed script and keeping local note and backlink navigation.

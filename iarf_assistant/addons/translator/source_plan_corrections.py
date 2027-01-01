@@ -13,8 +13,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .block_contract import (
-    BLOCK_PLANNER_VERSION,
     BLOCK_PLANNER_V2,
+    BLOCK_PLANNER_VERSION,
     CORRECTED_BLOCK_PLANNER_VERSION,
     LEGACY_BLOCK_PLANNER_VERSION,
     BlockContractError,
@@ -50,6 +50,29 @@ _WRAPPER_EXCLUSION_ROLES = frozenset(
         "table_caption",
     }
 )
+_CELL_ROLES = frozenset({"table_cell", "table_header"})
+# Removing one of these moves its neighbours to the wrong place.
+_KEPT_WHEN_EMPTY = frozenset({"dd", "dt", "td", "th"})
+_KEPT_WRAPPERS = _KEPT_WHEN_EMPTY | {"body", "html", "main"}
+CORRECTION_MESSAGES = {
+    "correction-adjacent-missing": "There is no block to merge with on that side.",
+    "correction-exclude-overlap": (
+        "This block is part of another block. Exclude the outer one instead."
+    ),
+    "correction-merge-cells": (
+        "Table cells cannot be merged, because the rest of the row would move."
+    ),
+    "correction-merge-incompatible": (
+        "Only blocks of the same kind that follow each other directly can be merged."
+    ),
+    "correction-merge-tags": (
+        "These blocks are different elements, such as headings of two levels, so "
+        "they cannot be merged."
+    ),
+    "correction-unexportable": (
+        "Nothing was changed, because the translation could not be exported afterwards."
+    ),
+}
 _CORRECTION_KEYS = frozenset(
     {
         "action",
@@ -471,6 +494,53 @@ def _exclusion_span(block: TranslationBlock, source: str) -> tuple[int, int]:
     return opening.start(), block.source_end + closing.end()
 
 
+def _new_exclusion_span(
+    block: TranslationBlock, plan: TranslationSourcePlan
+) -> tuple[int, int]:
+    """Expand a new exclusion to its wrapper, unless something needs the wrapper.
+
+    The document needs its body, a row needs its cells, and the label of a
+    wrapper is a block of its own. Stored exclusions keep the span they have.
+    """
+
+    source = plan.snapshot.output_html
+    start, end = _exclusion_span(block, source)
+    opening = re.match(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)[^<>]*>", source[start:end])
+    if (start, end) == (block.source_start, block.source_end) or opening is None:
+        return start, end
+    if opening.group(1).lower() in _KEPT_WRAPPERS or any(
+        start <= other.source_start and other.source_end <= block.source_start
+        for other in plan.blocks
+    ):
+        return block.source_start, block.source_end
+    return start, end
+
+
+def _own_tag(block: TranslationBlock, source: str) -> str | None:
+    """Return the element that a block replaces, or ``None`` for loose text."""
+
+    if any(token.raw_start == block.source_start for token in block.protected_inline):
+        return None
+    opening = re.match(
+        r"<\s*([A-Za-z][A-Za-z0-9:_-]*)", source[block.source_start : block.source_end]
+    )
+    return opening.group(1).lower() if opening else None
+
+
+def _require_mergeable(
+    left: TranslationBlock, right: TranslationBlock, source: str
+) -> None:
+    """Refuse a new merge that would break the document.
+
+    Only for new corrections: stored plans are replayed as they were made.
+    """
+
+    if left.role in _CELL_ROLES and right.role in _CELL_ROLES:
+        raise BlockContractError("correction-merge-cells")
+    if left.role == right.role and _own_tag(left, source) != _own_tag(right, source):
+        raise BlockContractError("correction-merge-tags")
+
+
 def _merge_blocks(
     left: TranslationBlock,
     right: TranslationBlock,
@@ -573,14 +643,14 @@ def _apply_step(
         adjacent = blocks[selected_index + 1]
     if adjacent is not None and adjacent.id != entry["adjacent_block_id"]:
         raise BlockContractError("correction-adjacent-owner")
-    exclusion_start, exclusion_end = _exclusion_span(
-        selected, current.snapshot.output_html
-    )
-    if action == "exclude" and (
-        entry["source_start"] != exclusion_start
-        or entry["source_end"] != exclusion_end
-        or entry["source_hash"]
-        != sha256_text(current.snapshot.output_html[exclusion_start:exclusion_end])
+    source = current.snapshot.output_html
+    if action == "exclude" and not any(
+        (entry["source_start"], entry["source_end"]) == (start, end)
+        and entry["source_hash"] == sha256_text(source[start:end])
+        for start, end in (
+            _exclusion_span(selected, source),
+            _new_exclusion_span(selected, current),
+        )
     ):
         raise BlockContractError("correction-exclude-source")
 
@@ -725,9 +795,10 @@ def build_successor_plan(
             raise BlockContractError("correction-adjacent-missing")
         adjacent = current.blocks[index + 1]
         direction = "next"
-    exclusion_start, exclusion_end = _exclusion_span(
-        selected, current.snapshot.output_html
-    )
+    if adjacent is not None:
+        left, right = sorted((selected, adjacent), key=lambda block: block.order)
+        _require_mergeable(left, right, current.snapshot.output_html)
+    exclusion_start, exclusion_end = _new_exclusion_span(selected, current)
     entry = {
         "action": action,
         "block_id": selected.id,
@@ -783,7 +854,7 @@ def rebuild_corrected_plan(expected: TranslationSourcePlan) -> TranslationSource
 def corrected_exclusion_spans(
     plan: TranslationSourcePlan,
 ) -> tuple[tuple[int, int], ...]:
-    if plan.planner_version != CORRECTED_BLOCK_PLANNER_VERSION:
+    if getattr(plan, "planner_version", None) != CORRECTED_BLOCK_PLANNER_VERSION:
         return ()
     settings = normalize_correction_settings(plan.planner_settings)
     return tuple(
@@ -793,12 +864,59 @@ def corrected_exclusion_spans(
     )
 
 
+def corrected_exclusions(
+    plan: TranslationSourcePlan,
+) -> tuple[tuple[int, int, str], ...]:
+    """Return what replaces each excluded part of the source, in order.
+
+    An excluded cell, term or definition stays as an empty element, so that the
+    rest of its row or list keeps its place.
+    """
+
+    source = plan.snapshot.output_html
+    result: list[tuple[int, int, str]] = []
+    for start, end in sorted(
+        corrected_exclusion_spans(plan), key=lambda span: (span[0], -span[1])
+    ):
+        if not 0 <= start < end <= len(source):
+            raise BlockContractError("correction-exclude-source")
+        if result and end <= result[-1][1]:
+            continue
+        kept = re.fullmatch(
+            r"(?P<opening><\s*(?P<tag>[A-Za-z][A-Za-z0-9:_-]*)[^<>]*>).*"
+            r"(?P<closing></\s*(?P=tag)\s*>)",
+            source[start:end],
+            re.DOTALL,
+        )
+        replacement = ""
+        if kept is not None and kept.group("tag").lower() in _KEPT_WHEN_EMPTY:
+            replacement = kept.group("opening") + kept.group("closing")
+        result.append((start, end, replacement))
+    return tuple(result)
+
+
+def source_without_exclusions(plan: TranslationSourcePlan) -> str:
+    """Return the source document as a corrected translation shows it."""
+
+    source = plan.snapshot.output_html
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, kept in corrected_exclusions(plan):
+        pieces.extend((source[cursor:start], kept))
+        cursor = end
+    pieces.append(source[cursor:])
+    return "".join(pieces)
+
+
 __all__ = [
+    "CORRECTION_MESSAGES",
     "CORRECTION_SETTINGS_CONTRACT",
     "SUPPORTED_CORRECTION_ACTIONS",
     "CorrectionPlanResult",
     "build_successor_plan",
     "corrected_exclusion_spans",
+    "corrected_exclusions",
     "normalize_correction_settings",
     "rebuild_corrected_plan",
+    "source_without_exclusions",
 ]

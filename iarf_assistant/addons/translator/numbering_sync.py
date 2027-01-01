@@ -19,6 +19,7 @@ from carlina.core.utc import utc_now_db
 from iarf_assistant.extensions import db
 
 from .block_contract import (
+    CORRECTED_BLOCK_PLANNER_VERSION,
     DOCUMENT_BLOCK_ENGINE_CONTRACT,
     AttestedDocumentSnapshot,
     BlockContractError,
@@ -37,6 +38,7 @@ from .models import (
     TranslationTargetBlockActive,
 )
 from .operations import find_active_operation, reconcile_expired_active_operation
+from .trial_render import source_as_translation
 
 CONTRACT = "translator-numbering-sync-v1"
 MAX_HISTORY = 100
@@ -378,6 +380,43 @@ def _change_blocks(change: Mapping[str, Any], plan: Any) -> list[str]:
     ]
 
 
+def _fitting_changes(
+    plan: Any, entries: list[dict[str, Any]], changes: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separate the changes that merged or excluded blocks leave no list for."""
+
+    try:
+        corrected = source_as_translation(plan)
+    except BlockContractError:
+        # The export already has another problem, which hides this one.
+        return changes, []
+    fitting: list[dict[str, Any]] = []
+    unfit: list[dict[str, Any]] = []
+    for change in changes:
+        entry = {key: change[key] for key in change if key != "affected_block_ids"}
+        try:
+            apply_numbering_overlay(
+                plan.snapshot.output_html,
+                corrected,
+                merge_numbering_entries(entries, [entry]),
+            )
+        except ValueError:
+            conflict = {
+                key: change[key]
+                for key in (
+                    "root_index",
+                    "fingerprint",
+                    "excerpt",
+                    "root_start",
+                    "root_end",
+                )
+            }
+            unfit.append({**conflict, "reason": "corrected_structure"})
+        else:
+            fitting.append(change)
+    return fitting, unfit
+
+
 def _preview(
     project: TranslationProject,
     record: TranslationSourcePlan,
@@ -407,6 +446,9 @@ def _preview(
         item["affected_block_ids"] = _change_blocks(item, plan)
         changes.append(item)
     conflicts = list(candidate_report["conflicts"])
+    if changes and plan.planner_version == CORRECTED_BLOCK_PLANNER_VERSION:
+        changes, unfit = _fitting_changes(plan, payload["entries"], changes)
+        conflicts.extend(unfit)
     token = _digest(
         {
             "contract": CONTRACT,

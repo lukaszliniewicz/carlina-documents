@@ -180,6 +180,7 @@ from .source_snapshot import (
 from .target_persistence import render_persisted_target_document
 from .translation_memory import translation_memory_store
 from .translation_units import normalize_translation_unit_mode
+from .trial_render import assembly_message
 from .window_execution import resolve_execution_profile
 
 DOCUMENT_SOURCE_REQUIREMENT = "document_processor"
@@ -2547,8 +2548,11 @@ def correct_block_structure(project_id, block_id):
             "correction-block-owner",
             "correction-exclude-overlap",
             "correction-merge-anchors",
+            "correction-merge-cells",
             "correction-merge-incompatible",
             "correction-merge-structure",
+            "correction-merge-tags",
+            "correction-unexportable",
             "source-plan-active-conflict",
             "source-plan-active-missing",
             "source-plan-correction-active-operation",
@@ -2561,7 +2565,8 @@ def correct_block_structure(project_id, block_id):
         return (
             jsonify(
                 {
-                    "error": "Unable to correct the semantic block structure.",
+                    "error": exc.message
+                    or "Unable to correct the semantic block structure.",
                     "code": exc.code,
                 }
             ),
@@ -4106,11 +4111,17 @@ def get_html_preview(project_id):
             BlockExportError,
             CapabilityUseError,
         ) as exc:
+            code = getattr(exc, "code", "target-preview-invalid")
             return (
                 jsonify(
                     {
-                        "error": "The verified block preview is not available.",
-                        "code": getattr(exc, "code", "target-preview-invalid"),
+                        "error": "The verified block preview is not available."
+                        + (
+                            f" {assembly_message(code)}"
+                            if code.startswith("target-document-")
+                            else ""
+                        ),
+                        "code": code,
                     }
                 ),
                 409,

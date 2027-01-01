@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
+
+from carlina.core.semantic_html import CONTROL_CHARACTER_RE
 
 from .block_contract import (
     BlockContractError,
@@ -12,6 +15,7 @@ from .block_contract import (
     canonical_json,
     sha256_text,
 )
+from .source_indexes import plan_block
 from .target_contract import (
     TARGET_BLOCK_VALIDATOR_VERSION,
     TargetBlockCandidate,
@@ -284,7 +288,8 @@ def validate_target_candidate(
     """Validate without parsing, repairing, or otherwise changing candidate data."""
 
     codes: set[str] = set()
-    if block not in plan.blocks:
+    owned = plan_block(plan, block.id)
+    if owned is not block and owned != block:
         _finding(codes, "target-block-not-owned")
     if candidate.source_plan_id != plan_id:
         _finding(codes, "target-plan-id")
@@ -309,8 +314,12 @@ def validate_target_candidate(
         _finding(codes, "target-lexical-order")
 
     if text_slots(block):
-        plain = target_text(candidate)
-        if not plain.strip():
+        # Only spaces to translate, beside a name kept as it is, may stay so.
+        if not target_text(candidate).strip() and any(
+            # The packet shows a control character as a space.
+            CONTROL_CHARACTER_RE.sub(" ", html.unescape(slot.source_value)).strip()
+            for slot in text_slots(block)
+        ):
             _finding(codes, "target-text-empty")
     elif any(
         part.kind == "text" and (part.text or "").strip() for part in candidate.parts

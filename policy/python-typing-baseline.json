@@ -7414,14 +7414,6 @@
       {
         "code": "reportArgumentType",
         "range": {
-          "startColumn": 17,
-          "endColumn": 34,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
           "startColumn": 22,
           "endColumn": 31,
           "lineCount": 1

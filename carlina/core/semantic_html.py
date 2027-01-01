@@ -59,6 +59,11 @@ SEMANTIC_TAG_ATTRIBUTES = {
 }
 
 SAFE_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
+# C0 and C1 controls except tab and line ends, surrogates and U+FFFE/U+FFFF: no
+# document format can hold them, and a reader never sees them.
+CONTROL_CHARACTER_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]"
+)
 SAFE_LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$")
 SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 # IDs and their references must accept the Unicode alphanumerics emitted by

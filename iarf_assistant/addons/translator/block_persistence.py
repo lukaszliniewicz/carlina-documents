@@ -60,6 +60,7 @@ from .models import (
 from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
+from .trial_render import EXPORT_PROBLEM_SETTING, ExportProblem, export_problem
 
 _PROVENANCE_FIELDS: dict[str, int] = {
     "knowledge_source_id": 128,
@@ -917,7 +918,30 @@ def plan_and_persist_source_snapshot(
         sentence_segmenter=sentence_segmenter,
         sentence_batch_segmenter=sentence_batch_segmenter,
     )
-    return persist_source_plan(project, plan)
+    # A translation can be read in the workspace even if it cannot be exported,
+    # so a problem is noted with the project and does not stop it.
+    problem = export_problem(plan)
+    record, created = persist_source_plan(project, plan)
+    note_export_problem(project, problem)
+    return record, created
+
+
+def note_export_problem(
+    project: TranslationProject, problem: ExportProblem | None
+) -> None:
+    """Keep with the project what would stop its export, until nothing does."""
+
+    if problem is None and EXPORT_PROBLEM_SETTING not in (project.settings or {}):
+        return
+    # Planning takes minutes, and the owner may have changed a setting since.
+    db.session.flush()
+    db.session.refresh(project, ["settings"])
+    settings = dict(project.settings or {})
+    noted = settings.pop(EXPORT_PROBLEM_SETTING, None)
+    if problem is not None:
+        settings[EXPORT_PROBLEM_SETTING] = problem.to_dict()
+    if noted != settings.get(EXPORT_PROBLEM_SETTING):
+        project.settings = settings
 
 
 __all__ = [

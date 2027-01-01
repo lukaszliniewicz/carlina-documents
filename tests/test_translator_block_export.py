@@ -406,7 +406,11 @@ def test_export_request_rejects_invalid_format_before_rehydration():
     ("error", "expected"),
     [
         (BlockContractError("target-document-block-missing"), "target-incomplete"),
-        (BlockContractError("target-document-validation"), "target-tampered"),
+        (
+            BlockContractError("target-document-validation"),
+            "target-document-validation",
+        ),
+        (BlockContractError("target-render-core-span"), "target-tampered"),
     ],
 )
 def test_export_request_fails_closed_for_incomplete_or_tampered_target(error, expected):

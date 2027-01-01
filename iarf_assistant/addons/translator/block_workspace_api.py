@@ -99,6 +99,7 @@ from .translation_units import (
     TRANSLATION_UNIT_MODE_ALIGNED_SENTENCES,
     normalize_translation_unit_mode,
 )
+from .trial_render import EXPORT_PROBLEM_SETTING
 
 WORKSPACE_CONTRACT = "translator-block-workspace-v5"
 ALIGNED_SENTENCES_WORKSPACE_CONTRACT = "translator-block-workspace-v6"
@@ -358,12 +359,18 @@ def _safe_operation(operation: Any) -> dict[str, Any]:
 
 
 def _safe_project(project: Any) -> dict[str, Any]:
+    settings = getattr(project, "settings", None)
     return {
         "id": project.id,
         "name": project.name,
         "source_lang": project.source_lang,
         "target_lang": project.target_lang,
         "engine_contract": DOCUMENT_BLOCK_ENGINE_CONTRACT,
+        "export_problem": (
+            settings.get(EXPORT_PROBLEM_SETTING)
+            if isinstance(settings, Mapping)
+            else None
+        ),
     }
 
 

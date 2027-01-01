@@ -1991,6 +1991,7 @@
   $: operationActive = ACTIVE_OPERATION_STATES.has(operationState);
   $: cancellationRequested = ["cancel_requested", "cancelling"].includes(operationState);
   $: ownerAccess = accessRole === "owner";
+  $: exportProblem = workspaceProject.export_problem || null;
   $: reviewerAccess = accessRole === "reviewer";
   $: viewerAccess = accessRole === "viewer";
   $: settingsAllowed = ownerAccess && !operationActive && !exportBusy && !settingsBusy;
@@ -2143,6 +2144,20 @@
         <div class="alert error" role="alert">
           <span>{error}</span>
           <button type="button" class="btn btn-ghost" on:click={() => refresh()}>Retry</button>
+        </div>
+      {/if}
+
+      {#if ownerAccess && exportProblem}
+        <div class="alert warning" role="status">
+          <p>
+            <strong>This translation cannot be exported yet.</strong>
+            {exportProblem.message}
+            {#if exportProblem.blocks?.length}
+              Exclude {exportProblem.blocks.length === 1 ? "block" : "blocks"} {exportProblem.blocks.join(", ")}, or correct the document and create a new translation from it.
+            {:else}
+              Correct the document and create a new translation from it.
+            {/if}
+          </p>
         </div>
       {/if}
 
@@ -2518,6 +2533,8 @@
   .workspace-summary strong { font-family:var(--font-editorial,Georgia,serif); font-size:1.65rem; font-weight:450; line-height:1; }
   .workspace-summary small { align-self:end; color:var(--color-ink-muted,#675f56); font-size:.7rem; line-height:1.25; }
   .alert { display:flex; justify-content:space-between; align-items:center; gap:.75rem; padding:.7rem .8rem; border:1px solid transparent; font-size:.85rem; }
+  .alert p { margin:0; line-height:1.5; }
+  .alert.warning { margin-bottom:1rem; color:var(--color-ink-soft,#4d4842); background:var(--color-surface,#faf8f3); border-color:color-mix(in srgb,var(--color-warning,#a06a00) 45%,var(--color-rule,#ddd)); }
   .alert.error { color:var(--color-danger,#b33); background:var(--color-danger-muted,#fff0f0); border-color:color-mix(in srgb,var(--color-danger,#b33) 35%,var(--color-rule,#ddd)); }
   .btn { min-height:2.1rem; border:1px solid var(--color-rule,#d0c8bc); padding:.48rem .68rem; background:transparent; color:var(--color-ink-soft,#4d4842); cursor:pointer; font:inherit; font-size:.73rem; font-weight:650; letter-spacing:.025em; }
   .btn:disabled { opacity:.55; cursor:not-allowed; }

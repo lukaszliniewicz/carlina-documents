@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from mistune import InlineParser
 
+from carlina.core.semantic_html import CONTROL_CHARACTER_RE
 from carlina.core.utc import utc_iso
 
 from .block_contract import BlockContractError
@@ -49,6 +50,9 @@ _UNSET = object()
 _MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\([^\)]*\)")
 _TAG_RE = re.compile(r"<!--.*?-->|<[^>]*>", re.DOTALL)
 _NOTE_ID_RE = re.compile(r"[^A-Za-z0-9_.:-]+")
+_HIDDEN_CONTROL_RE = re.compile(
+    CONTROL_CHARACTER_RE.pattern + "|[\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def render_note_body(body: str) -> str:
@@ -170,7 +174,7 @@ class ReaderNoteCandidate:
             or not self.id
             or self.id != self.id.strip()
             or len(self.id.encode("utf-8")) > 256
-            or _unsafe_reader_text(self.id)
+            or has_hidden_controls(self.id)
         ):
             raise BlockContractError("reader-note-id")
         if (
@@ -206,7 +210,7 @@ class ReaderNoteCandidate:
             not isinstance(self.body, str)
             or not self.body.strip()
             or len(self.body) > MAX_READER_NOTE_BODY_CHARS
-            or _unsafe_reader_text(self.body)
+            or has_hidden_controls(self.body)
         ):
             raise BlockContractError("reader-note-body")
         if not isinstance(self.citations, tuple) or any(
@@ -226,17 +230,24 @@ def _reader_note_text(value: object, *, maximum: int, code: str) -> str:
         not isinstance(value, str)
         or not value.strip()
         or len(value) > maximum
-        or _unsafe_reader_text(value)
+        or has_hidden_controls(value)
     ):
         raise BlockContractError(code)
     return value
 
 
-def _unsafe_reader_text(value: str) -> bool:
-    return any(
-        unicodedata.category(char).startswith("C") and char not in "\t\n\r"
-        for char in value
-    )
+def has_hidden_controls(value: str) -> bool:
+    """Whether note text holds a control character or a bidirectional override.
+
+    Joiners, direction marks and soft hyphens belong to ordinary spelling.
+    Overrides and isolates can reorder the text around a note.
+    """
+
+    return _HIDDEN_CONTROL_RE.search(value) is not None
+
+
+def without_hidden_controls(value: str) -> str:
+    return _HIDDEN_CONTROL_RE.sub("", value)
 
 
 def _plain_note_text(value: object, *, maximum: int, code: str) -> str:
@@ -246,7 +257,7 @@ def _plain_note_text(value: object, *, maximum: int, code: str) -> str:
         or not value.strip()
     ):
         raise BlockContractError(code)
-    if any(unicodedata.category(char).startswith("C") for char in value):
+    if has_hidden_controls(value) or any(char in "\t\n\r" for char in value):
         raise BlockContractError(code)
     if "<" in value or ">" in value or _MARKDOWN_LINK_RE.search(value):
         raise BlockContractError(code)
@@ -576,7 +587,7 @@ def stable_reader_note_ids(note_id: str) -> tuple[str, str]:
         or not note_id
         or note_id != note_id.strip()
         or len(note_id.encode("utf-8")) > 256
-        or _unsafe_reader_text(note_id)
+        or has_hidden_controls(note_id)
     ):
         raise BlockContractError("reader-note-id")
     safe_note = _NOTE_ID_RE.sub("-", note_id).strip("-")

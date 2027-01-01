@@ -38,6 +38,7 @@ from .block_contract import TranslationSourcePlan as TranslationSourcePlanValue
 from .block_notes import ANNOTATION_PROFILE_STUDY, BlockNoteCandidate
 from .block_persistence import (
     ensure_database_transaction,
+    note_export_problem,
     persist_source_plan,
     rehydrate_source_plan,
     require_active_source_plan,
@@ -77,16 +78,18 @@ from .scholarly_review import (
     reader_note_summaries,
 )
 from .shared_glossary import SharedGlossaryError, carry_binding
-from .source_indexes import shared_source_indexes
+from .source_indexes import plan_block, shared_source_indexes
 from .source_plan_carry import (
     CARRY_RECEIPT_CONTRACT,
     PlanCarryMap,
     build_plan_carry_map,
 )
 from .source_plan_corrections import (
+    CORRECTION_MESSAGES,
     CORRECTION_SETTINGS_CONTRACT,
     MERGE_BOUNDARY_TEXT,
     SUPPORTED_CORRECTION_ACTIONS,
+    CorrectionPlanResult,
     build_successor_plan,
 )
 from .target_contract import (
@@ -105,6 +108,7 @@ from .target_persistence import (
 )
 from .target_validation import validate_target_candidate
 from .working_glossary import LoadedGlossary, carry_glossary, load_glossary
+from .trial_render import ExportProblem, block_problem, export_problem
 
 CORRECTION_RECEIPT_CONTRACT = "translation-source-plan-correction-v1"
 _CORRECTION_RECEIPT_PURPOSE = "translator-source-plan-correction-receipt-v1"
@@ -113,9 +117,31 @@ _CORRECTION_RECEIPT_PURPOSE = "translator-source-plan-correction-receipt-v1"
 class SourcePlanCorrectionError(RuntimeError):
     """A bounded correction failure safe for an API error code."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, reason: str | None = None):
         self.code = code
+        self.message = " ".join(
+            part for part in (CORRECTION_MESSAGES.get(code), reason) if part
+        )
         super().__init__(code)
+
+
+def _require_exportable(
+    predecessor: TranslationSourcePlanValue, result: CorrectionPlanResult
+) -> ExportProblem | None:
+    """Refuse a correction that would stop the export of the whole document.
+
+    A document that could not be exported before may still be corrected: that
+    can be the way to repair it. The problem that remains is returned.
+    """
+
+    with shared_source_indexes(predecessor, result.plan):
+        merged = plan_block(result.plan, result.result_block_id)
+        problem = block_problem(result.plan, merged) if merged is not None else None
+        if problem is None:
+            problem = export_problem(result.plan)
+            if problem is None or export_problem(predecessor) is not None:
+                return problem
+    raise SourcePlanCorrectionError("correction-unexportable", problem.message)
 
 
 def _block_semantic_identity(block: TranslationBlock) -> str:
@@ -1529,6 +1555,7 @@ def correct_active_source_plan(
             action=action,
         )
         verify_source_plan_identity(result.plan)
+        remaining_problem = _require_exportable(predecessor, result)
         pointer, prefetched = _lock_after_snapshot_reads(
             project,
             predecessor_record=predecessor_record,
@@ -1541,6 +1568,7 @@ def correct_active_source_plan(
         if find_active_operation(project.id, owner_user_id=owner_user_id) is not None:
             raise SourcePlanCorrectionError("source-plan-correction-active-operation")
         successor_record, _created = persist_source_plan(project, result.plan)
+        note_export_problem(project, remaining_problem)
         successor = rehydrate_source_plan(successor_record)
         # Block lookups and structural fingerprints are indexed once per plan
         # for the whole carry instead of once per carried record.

@@ -25,11 +25,13 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.exc import OperationalError
 
+from carlina.core.semantic_html import CONTROL_CHARACTER_RE
 from carlina.core.utc import utc_now_db
 
 from ...core.encryption import keyed_lookup_candidates, keyed_lookup_digest
 from ...extensions import db
 from .block_contract import BlockContractError, TranslationSourcePlan, canonical_json
+from .block_notes import has_hidden_controls
 from .block_persistence import active_source_plan_pointer, require_active_source_plan
 from .block_workspace_api import load_block_source_plan
 from .analysis_contract import GlossaryPayload, normalized_term
@@ -1754,8 +1756,11 @@ def _reader_target_projection(candidate: Any, block: Any) -> str:
             if slot is None or not isinstance(slot.source_value, str):
                 raise ScholarlyReviewError("target-projection")
             # Source slots retain entity spelling durably; the editor renders
-            # their decoded character values in the protected literal element.
-            visible.append(html.unescape(slot.source_value))
+            # their decoded character values in the protected literal element,
+            # with a space for a character that cannot be shown.
+            visible.append(
+                CONTROL_CHARACTER_RE.sub(" ", html.unescape(slot.source_value))
+            )
     return "".join(visible)
 
 
@@ -2109,7 +2114,7 @@ def create_reader_note(
         idempotency_key, "note-idempotency"
     )
     body = _safe_text(body, "note-body", _MAX_BODY_CHARS) or ""
-    if not body.strip():
+    if not body.strip() or has_hidden_controls(body):
         raise ScholarlyReviewError("note-body")
     citations_out = _validate_citations(
         citations, allow_internal=_allow_internal_citations
@@ -2259,7 +2264,11 @@ def revise_reader_note(
         if body is not None
         else _get(previous, "body", default="")
     )
-    if not body_out or not body_out.strip():
+    if (
+        not body_out
+        or not body_out.strip()
+        or (body is not None and has_hidden_controls(body_out))
+    ):
         raise ScholarlyReviewError("note-body")
     previous_citations = list(
         _get(previous, "citations_json", "citations", default=[])

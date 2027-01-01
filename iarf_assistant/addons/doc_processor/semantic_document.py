@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup, Comment, Tag
 
 from carlina.core.semantic_diagrams import diagnose_mermaid_diagrams
 from carlina.core.semantic_html import (
+    CONTROL_CHARACTER_RE,
     MAX_INLINE_IMAGE_CHARS,
     SAFE_CONTROL_RE,
     SAFE_DATA_IMAGE_RE,
@@ -162,7 +163,7 @@ def _canonical_image_source(
     if "%" in path:
         # Accept a single URI encoding of ordinary filename characters. Never
         # leave another decoding step, separators or traversal for a web server.
-        if re.search(r"%(?![0-9a-fA-F]{2})|%(?:2f|5c|3f|23|25|3a)", path, re.I):
+        if re.search(r"%(?![0-9a-fA-F]{2})|%(?:2f|5c|3f|23|25|3a)", path, re.IGNORECASE):
             return None
         try:
             path = unquote(path, encoding="utf-8", errors="strict")
@@ -493,6 +494,11 @@ def canonicalize_document_html(
     for comment in soup.find_all(string=lambda value: isinstance(value, Comment)):
         comment.extract()
         _diagnostic(diagnostics, "warning", "comment_removed")
+    # Often a lost backslash: ``"\frac"`` in JSON is a form feed and "rac". The
+    # checks below must see the text as it will be stored.
+    controls = soup.find_all(string=CONTROL_CHARACTER_RE)
+    for text in controls:
+        text.replace_with(CONTROL_CHARACTER_RE.sub("", text))
 
     for tag in list(soup.find_all(True)):
         # ``decompose()`` removes every descendant from the tree as well.  The
@@ -633,6 +639,16 @@ def canonicalize_document_html(
             (" ", "\t", "\r", "\n")
         ):
             subtitle.insert_before("\n")
+
+    cleaned = bool(controls)
+    for tag in soup.find_all(True):
+        for name, value in tag.attrs.items():
+            # The address of an image was checked as it is, and names a file.
+            if name != "src" and CONTROL_CHARACTER_RE.search(_attribute_text(value)):
+                tag[name] = CONTROL_CHARACTER_RE.sub("", _attribute_text(value))
+                cleaned = True
+    if cleaned:
+        _diagnostic(diagnostics, "warning", "control_character_removed")
 
     canonical = serialize_semantic_html(soup)
     return SemanticDocumentResult(

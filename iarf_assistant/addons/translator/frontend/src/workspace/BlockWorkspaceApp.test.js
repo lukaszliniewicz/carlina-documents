@@ -381,6 +381,33 @@ describe("BlockWorkspaceApp presentation", () => {
     expect([...view.container.querySelectorAll("[data-sentence-order]")].every((sentence) => sentence.dir === "auto")).toBe(true);
   });
 
+  it("says why a translation cannot be exported, and where, until that is corrected", async () => {
+    const page = workspace(verifiedBlock());
+    page.project.export_problem = {
+      code: "target-document-block-overlap",
+      message: "A block has text both before and after another block inside it.",
+      blocks: [3, 9]
+    };
+    let shown = page;
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(shown))));
+    const mount = () => render(BlockWorkspaceApp, {
+      props: {
+        project: { id: "project-1", name: "Blocks", engine_contract: "document-block-v1" },
+        bootstrapData: { projectId: "project-1" }
+      }
+    });
+    const first = mount();
+    await waitFor(() => expect(first.getByText("This translation cannot be exported yet.")).toBeTruthy());
+    expect(first.container.textContent).toMatch(/before and after another block/);
+    expect(first.container.textContent).toMatch(/Exclude blocks 3, 9, or correct the document/);
+    first.unmount();
+
+    shown = workspace(verifiedBlock());
+    const second = mount();
+    await waitFor(() => expect(second.getByRole("button", { name: "Block 1 actions" })).toBeTruthy());
+    expect(second.queryByText("This translation cannot be exported yet.")).toBeNull();
+  });
+
   it("offers quiet block corrections and refreshes against the successor plan", async () => {
     const first = verifiedBlock();
     const second = {

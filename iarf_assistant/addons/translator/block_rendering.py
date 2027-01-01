@@ -8,6 +8,7 @@ reconstructed from its exact source slices without normalization.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Iterable
 from html import unescape
 from itertools import pairwise
@@ -266,13 +267,14 @@ def _validate_plan(
     # overlap; reconstruction uses the enclosing token once.
     _non_overlapping(slot_spans, code="identity-slot-overlap")
     token_spans = _non_overlapping(token_spans, code="identity-inline-overlap")
+    # Sorted and disjoint: only the last token that starts before a slot can
+    # hold it.
+    token_starts = [start for start, _end, _value in token_spans]
     renderable_slots = [
         span
         for span in slot_spans
-        if not any(
-            token_start <= span[0] and span[1] <= token_end
-            for token_start, token_end, _ in token_spans
-        )
+        if not (index := bisect_right(token_starts, span[0]))
+        or token_spans[index - 1][1] < span[1]
     ]
     return _non_overlapping(
         renderable_slots + token_spans, code="identity-owned-overlap"

@@ -17,10 +17,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from carlina.core.semantic_html import CONTROL_CHARACTER_RE
+
 from .alignment_contract import target_alignment_scope
 from .block_contract import (
     BlockContractError,
     ProtectedInlineToken,
+    SourceSlot,
     TranslationBlock,
     TranslationSourcePlan,
 )
@@ -247,7 +250,21 @@ def _field_specs(block: TranslationBlock) -> tuple[tuple[str, Any], ...]:
     return tuple(result)
 
 
-def _source_candidate(
+def _readable(value: str) -> str:
+    """Show a control character as a space, so that no position changes.
+
+    Neither the packet nor a translation can hold one, and a book with a stray
+    control character could not be translated at all.
+    """
+
+    return CONTROL_CHARACTER_RE.sub(" ", value)
+
+
+def _slot_text(slot: SourceSlot) -> str:
+    return _readable(html.unescape(slot.source_value))
+
+
+def source_candidate(
     block: TranslationBlock,
 ) -> tuple[tuple[TargetTextPart, ...], tuple[TargetLexicalAttribute, ...]]:
     slots = {slot.id: slot for slot in block.slots}
@@ -275,11 +292,9 @@ def _source_candidate(
             # semantic text, so expose the character those references denote;
             # ``_markup_from_parts`` will escape XML-significant characters
             # exactly once when it constructs the compact fragment.
-            parts.append(
-                TargetTextPart(kind="text", text=html.unescape(slot.source_value))
-            )
+            parts.append(TargetTextPart(kind="text", text=_slot_text(slot)))
     attributes = tuple(
-        TargetLexicalAttribute(slot_id=slot.id, value=html.unescape(slot.source_value))
+        TargetLexicalAttribute(slot_id=slot.id, value=_slot_text(slot))
         for slot in lexical_slots(block)
     )
     return tuple(parts), attributes
@@ -421,7 +436,7 @@ def _markup_from_parts(
             local_ref = layout.literal_refs.get(slot_id)
             if slot is None or local_ref is None:
                 raise BlockContractError("compact-literal")
-            visible = html.unescape(slot.source_value)
+            visible = _slot_text(slot)
             rendered.append(
                 f'<lit r="{local_ref}">{_escape_markup_text(visible)}</lit>'
             )
@@ -475,7 +490,7 @@ def compact_source_block(
         raise BlockContractError("compact-block-number")
     if include_sentences and locate_sentences:
         raise BlockContractError("compact-source-sentences")
-    parts, attributes = _source_candidate(block)
+    parts, attributes = source_candidate(block)
     if implicit_outer_wrappers:
         wrapper_count = len(_complete_outer_wrappers(block, parts))
         if wrapper_count:
@@ -490,7 +505,7 @@ def compact_source_block(
         result["sentences"] = [
             {
                 "n": anchor.order,
-                "text": block.projection[anchor.start : anchor.end],
+                "text": _readable(block.projection[anchor.start : anchor.end]),
             }
             for anchor in block.anchors
         ]
@@ -511,7 +526,7 @@ def _located_source_sentences(
 ) -> list[dict[str, object]]:
     """Map native projection offsets to exact characters in the single source copy."""
 
-    parts, _attributes = _source_candidate(block)
+    parts, _attributes = source_candidate(block)
     layout = _layout(block)
     literal_slots = {slot.id: slot for slot in literal_reference_slots(block)}
     wrappers = (
@@ -557,7 +572,7 @@ def _located_source_sentences(
         fragment = fragments[part_index]
         start = cursor - prefix
         if slot is not None:
-            value = " " if slot.kind == "boundary" else html.unescape(slot.source_value)
+            value = " " if slot.kind == "boundary" else _slot_text(slot)
             if slot.id in literals:
                 body_start = fragment.find(">") + 1
                 body_end = fragment.rfind("</lit>")
@@ -590,7 +605,7 @@ def _located_source_sentences(
     if not isinstance(fields, list):
         raise BlockContractError("compact-source-locator-field")
     for (name, slot), field in zip(_field_specs(block), fields, strict=True):
-        value = html.unescape(slot.source_value)
+        value = _slot_text(slot)
         if name == "content" or field != {"name": name, "value": value}:
             raise BlockContractError("compact-source-locator-field")
         locations[slot.id] = _SourceLocation(name, 0, tuple(range(len(value) + 1)))
@@ -609,10 +624,10 @@ def _located_source_sentences(
             if slot.kind == "break"
             else " "
             if slot.kind == "boundary"
-            else html.unescape(slot.source_value)
+            else _slot_text(slot)
         )
         if (
-            block.projection[start:end] != expected
+            _readable(block.projection[start:end]) != expected
             or len(location.offsets) != end - start + 1
         ):
             raise BlockContractError("compact-source-locator-projection")
@@ -655,9 +670,9 @@ def _located_source_sentences(
                 if location.field != "content"
                 else html.unescape(field_value[left:right])
             )
-        if not spans or "".join(reconstructed) != block.projection[
-            anchor.start : anchor.end
-        ]:
+        if not spans or "".join(reconstructed) != _readable(
+            block.projection[anchor.start : anchor.end]
+        ):
             raise BlockContractError("compact-source-locator-anchor")
         sentences.append({"n": anchor.order, "spans": spans})
     return sentences
@@ -695,7 +710,7 @@ def compact_source_context_block(block: TranslationBlock) -> dict[str, object]:
     if oversized_text or oversized_field:
         return {
             "role": block.role,
-            "content": _escape_markup_text(block.projection),
+            "content": _escape_markup_text(_readable(block.projection)),
             "fields": [],
         }
     try:
@@ -705,7 +720,7 @@ def compact_source_context_block(block: TranslationBlock) -> dict[str, object]:
             raise
         return {
             "role": block.role,
-            "content": _escape_markup_text(block.projection),
+            "content": _escape_markup_text(_readable(block.projection)),
             "fields": [],
         }
     return {
@@ -731,7 +746,7 @@ def compact_candidate_projection(
 
 
 def compact_source_projection(block: TranslationBlock) -> dict[str, object]:
-    parts, attributes = _source_candidate(block)
+    parts, attributes = source_candidate(block)
     return {
         "contract_version": COMPACT_EDITOR_CONTRACT_VERSION,
         "content": _wrap_editor_source_only(
@@ -840,7 +855,7 @@ def _parts_from_markup(
     root = parse_compact_fragment(content, marked=sentence_ends is not None)
 
     layout = _layout(block)
-    source_parts, _source_attributes = _source_candidate(block)
+    source_parts, _source_attributes = source_candidate(block)
     outer_wrappers = (
         _complete_outer_wrappers(block, source_parts, layout=layout)
         if implicit_outer_wrappers
@@ -931,7 +946,7 @@ def _parts_from_markup(
             slot = literal_slots.get(slot_id or "")
             if slot is None or local_ref in used_literals:
                 raise BlockContractError("compact-literal-reference")
-            if (node.text or "") != html.unescape(slot.source_value):
+            if (node.text or "") != _slot_text(slot):
                 raise BlockContractError("compact-literal-value")
             used_literals.add(local_ref)
             parts.append(TargetTextPart(kind="literal", literal_slot_id=slot.id))

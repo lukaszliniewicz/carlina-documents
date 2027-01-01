@@ -64,6 +64,7 @@ from .export_cover import resolve_export_cover_path
 from .mcp_exports import completed_export_delivery
 from . import scholarly_review
 from .source_providers import resolve_capability_provider
+from .trial_render import assembly_message
 from iarf_assistant.addons.translator.operations import (
     TranslationOperationCancellation,
     TranslationOperationConflict,
@@ -252,6 +253,9 @@ def _operation_failure(exc: Exception) -> tuple[str, str]:
             "block and its required context. Raise the budget and try again."
         )
         return message, "translation_batch_too_small"
+    if isinstance(exc, BlockExportError) and exc.code.startswith("target-document-"):
+        message = f"This translation cannot be exported. {assembly_message(exc.code)}"
+        return message, "document_not_exportable"
     return "Translator operation failed.", "worker_failed"
 
 

@@ -6,15 +6,18 @@ import html
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate, pairwise
+from typing import Any
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
 from carlina.core.semantic_diagrams import diagnose_mermaid_diagrams
 from carlina.core.semantic_html import (
+    CONTROL_CHARACTER_RE,
     MAX_INLINE_IMAGE_CHARS,
     SAFE_DATA_IMAGE_RE,
     SAFE_LANGUAGE_RE,
@@ -23,6 +26,7 @@ from carlina.core.semantic_html import (
 from carlina.core.semantic_images import diagnose_image_descriptions
 
 from .block_contract import (
+    CORRECTED_BLOCK_PLANNER_VERSION,
     BlockContractError,
     ProtectedInlineToken,
     TranslationBlock,
@@ -37,14 +41,18 @@ from .block_notes import (
     stable_note_ids,
     stable_reader_note_ids,
     validate_note_candidates,
+    without_hidden_controls,
 )
 from .block_planner import (
+    _INLINE,
     _exclusion_reason,
     _LosslessParser,
     _Node,
     _source_offsets,
     _Text,
 )
+from .source_indexes import shared_source_indexes
+from .source_plan_corrections import corrected_exclusions
 from .target_contract import (
     TargetBlockCandidate,
     lexical_slots,
@@ -58,10 +66,6 @@ _OPEN_TAG_RE = re.compile(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)\b[^>]*>")
 _LANG_ATTR_RE = re.compile(
     r"\s+(?:xml:lang|lang)\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE
 )
-# HTML document whitespace is ordinary data, not a control-injection vector.
-# Keep the same boundary as the provider candidate DTO: reject C0/C1 controls
-# except tab, CR, and LF.
-_UNSAFE_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _INLINE_CLOSE_TAG_RE = re.compile(
     r"</\s*(?:a|abbr|b|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|"
     r"strong|sub|sup|time|u|var)\s*>",
@@ -698,12 +702,15 @@ def _apply_replacements(value: str, replacements: list[tuple[int, int, str]]) ->
     # against already shifted text and splice leftovers into the output.
     if any(left[1] > right[0] for left, right in pairwise(ordered)):
         raise BlockContractError("target-render-replacement-overlap")
-    result = value
-    for start, end, replacement in reversed(ordered):
-        if start < 0 or end <= start or end > len(result):
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, replacement in ordered:
+        if start < 0 or end <= start or end > len(value):
             raise BlockContractError("target-render-replacement")
-        result = result[:start] + replacement + result[end:]
-    return result
+        pieces.extend((value[cursor:start], replacement))
+        cursor = end
+    pieces.append(value[cursor:])
+    return "".join(pieces)
 
 
 def _derive_outer_language(fragment: str, target_language: str) -> str:
@@ -1007,7 +1014,7 @@ def _complete_document_root(roots: Sequence[_Node | _Text]) -> _Node | None:
 
 
 def _safe_url(value: str, *, image: bool = False) -> bool:
-    if _UNSAFE_CONTROL_RE.search(value) or not value or value.strip() != value:
+    if CONTROL_CHARACTER_RE.search(value) or not value or value.strip() != value:
         return False
     if image and value.lower().startswith("data:"):
         return len(value) <= MAX_INLINE_IMAGE_CHARS and bool(
@@ -1025,47 +1032,108 @@ def _safe_url(value: str, *, image: bool = False) -> bool:
     return not value.startswith("//") and " " not in value and not value.startswith(":")
 
 
-def validate_target_semantic_document(document: str) -> TargetSemanticValidationResult:
-    """Validate an assembled target document without source access or repair."""
+# Faults of a book's own markup. A reader sees them in the original as well, so
+# a translation may keep those its source has; every other fault stops it.
+# The formats accept these. They refuse a dead link, a note mark without its note
+# and a missing image description also when the source has them already.
+_INHERITABLE_FAULTS = frozenset(
+    {
+        "target-document-attribute-reference",
+        "target-document-figure",
+        "target-document-list",
+        "target-document-table",
+    }
+)
 
-    codes: set[str] = set()
+
+def validate_target_semantic_document(
+    document: str, *, source: str | None = None
+) -> TargetSemanticValidationResult:
+    """Validate an assembled target document without repairing it.
+
+    A fault that ``source``, the complete source document, has as often is
+    reported instead of rejected.
+    """
+
+    faults = _document_faults(document)
+    new = {code for code, _detail in faults}
+    inherited: set[str] = set()
+    if source is not None and new & _INHERITABLE_FAULTS:
+        of_source = _document_faults(source)
+        inherited = new & _INHERITABLE_FAULTS
+        new = {
+            code
+            for (code, detail), count in faults.items()
+            if code not in _INHERITABLE_FAULTS or count > of_source[code, detail]
+        }
+        inherited -= new
+    findings = [TargetValidationFinding(code) for code in sorted(new)]
+    findings.extend(
+        TargetValidationFinding(code, "report") for code in sorted(inherited)
+    )
+    if "target-document-heading-order" in new:
+        # A heading jump can be an intentional editorial choice.  Preserve it
+        # as evidence rather than changing or rejecting valid target bytes.
+        findings = [
+            item for item in findings if item.code != "target-document-heading-order"
+        ]
+        findings.append(
+            TargetValidationFinding("target-document-heading-order", "report")
+        )
+    return TargetSemanticValidationResult(tuple(findings))
+
+
+def _local_references(node: _Node) -> list[str]:
+    """Return the ids that one element refers to."""
+
+    result: list[str] = []
+    for attr in node.attrs:
+        name, value = attr.name.lower(), attr.value or ""
+        if name in {"aria-describedby", "aria-labelledby", "headers"}:
+            result.extend(value.split())
+        elif name == "href" and value.startswith("#"):
+            result.append(value[1:])
+    return result
+
+
+def _is_noteref(node: _Node) -> bool:
+    return (node.attr("role") or "").lower() == "doc-noteref" or "noteref" in (
+        node.attr("epub:type") or ""
+    ).lower()
+
+
+def _document_faults(document: str) -> Counter[tuple[str, str]]:
+    """Count the faults of one complete document by code and by what has it."""
+
+    faults: Counter[tuple[str, str]] = Counter()
     if (
         not isinstance(document, str)
         or not document
         or len(document.encode("utf-8")) > 20 * 1024 * 1024
     ):
-        return TargetSemanticValidationResult(
-            (TargetValidationFinding("target-document-size"),)
-        )
-    if _UNSAFE_CONTROL_RE.search(document):
-        return TargetSemanticValidationResult(
-            (TargetValidationFinding("target-document-control"),)
-        )
+        return Counter({("target-document-size", ""): 1})
+    if CONTROL_CHARACTER_RE.search(document):
+        return Counter({("target-document-control", ""): 1})
     try:
         parser = _LosslessParser(document)
         roots, _texts = parser.parse()
         root = _complete_document_root(roots)
         if root is None:
-            return TargetSemanticValidationResult(
-                (TargetValidationFinding("target-document-root"),)
-            )
+            return Counter({("target-document-root", ""): 1})
         if any(start > root.start for start, _end in parser.doctype_spans):
-            return TargetSemanticValidationResult(
-                (TargetValidationFinding("target-document-root"),)
-            )
+            return Counter({("target-document-root", ""): 1})
         for root in roots:
             if isinstance(root, _Node):
                 _source_offsets(root, document)
     except BlockContractError:
-        return TargetSemanticValidationResult(
-            (TargetValidationFinding("target-document-markup"),)
-        )
+        return Counter({("target-document-markup", ""): 1})
 
     nodes = _nodes(roots)
-    if diagnose_image_descriptions(BeautifulSoup(document, "html.parser")):
-        codes.add("target-document-image-description")
-    if diagnose_mermaid_diagrams(BeautifulSoup(document, "html.parser")):
-        codes.add("target-document-diagram")
+    soup = BeautifulSoup(document, "html.parser")
+    for detail in diagnose_image_descriptions(soup):
+        faults["target-document-image-description", str(detail)] += 1
+    for detail in diagnose_mermaid_diagrams(soup):
+        faults["target-document-diagram", str(detail)] += 1
     ids: set[str] = set()
     references: list[tuple[str, str]] = []
     note_ids: set[str] = set()
@@ -1075,7 +1143,7 @@ def validate_target_semantic_document(document: str) -> TargetSemanticValidation
         identifier = attrs.get("id")
         if identifier:
             if identifier in ids:
-                codes.add("target-document-id-duplicate")
+                faults["target-document-id-duplicate", identifier] += 1
             ids.add(identifier)
         if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             headings.append(int(node.tag[1]))
@@ -1091,19 +1159,20 @@ def validate_target_semantic_document(document: str) -> TargetSemanticValidation
             if value is None:
                 continue
             if name in {"lang", "xml:lang"} and not SAFE_LANGUAGE_RE.fullmatch(value):
-                codes.add("target-document-language")
+                faults["target-document-language", value] += 1
             if name in {"href", "src", "cite"} and not _safe_url(
                 value, image=node.tag == "img" and name == "src"
             ):
-                codes.add("target-document-url")
-            if name in {"aria-describedby", "aria-labelledby", "headers"}:
-                references.extend((name, item) for item in value.split() if item)
-            if name == "href" and value.startswith("#"):
-                references.append(("href", value[1:]))
-        if role == "doc-noteref" or "noteref" in epub:
+                faults["target-document-url", value] += 1
+        link = attrs.get("href") or ""
+        references.extend(
+            ("link" if link == f"#{item}" else "attribute", item)
+            for item in _local_references(node)
+        )
+        if _is_noteref(node):
             href = attrs.get("href")
             if not href or not href.startswith("#"):
-                codes.add("target-document-noteref")
+                faults["target-document-noteref", ""] += 1
             else:
                 references.append(("noteref", href[1:]))
         if node.tag in {"ul", "ol"} and any(
@@ -1111,13 +1180,13 @@ def validate_target_semantic_document(document: str) -> TargetSemanticValidation
             for child in node.children
             if isinstance(child, _Node)
         ):
-            codes.add("target-document-list")
+            faults["target-document-list", ""] += 1
         if node.tag == "table" and not any(
             child.tag in {"tbody", "thead", "tfoot", "tr"}
             for child in node.children
             if isinstance(child, _Node)
         ):
-            codes.add("target-document-table")
+            faults["target-document-table", ""] += 1
         if node.tag == "figure" and "mermaid-diagram-v1" not in (
             attrs.get("class") or ""
         ).split() and not any(
@@ -1125,20 +1194,16 @@ def validate_target_semantic_document(document: str) -> TargetSemanticValidation
             for child in node.children
             if isinstance(child, _Node)
         ):
-            codes.add("target-document-figure")
+            faults["target-document-figure", ""] += 1
     for kind, target in references:
         if target not in ids:
-            codes.add("target-document-reference")
+            named = "-attribute" if kind == "attribute" else ""
+            faults[f"target-document{named}-reference", target] += 1
         if kind == "noteref" and target not in note_ids:
-            codes.add("target-document-noteref")
-    findings = [TargetValidationFinding(code) for code in sorted(codes)]
-    if headings and any(right > left + 1 for left, right in pairwise(headings)):
-        # A heading jump can be an intentional editorial choice.  Preserve it
-        # as evidence rather than changing or rejecting valid target bytes.
-        findings.append(
-            TargetValidationFinding("target-document-heading-order", "report")
-        )
-    return TargetSemanticValidationResult(tuple(findings))
+            faults["target-document-noteref", target] += 1
+    if any(right > left + 1 for left, right in pairwise(headings)):
+        faults["target-document-heading-order", ""] += 1
+    return faults
 
 
 def _derive_document_language(document: str, target_language: str) -> str:
@@ -1251,13 +1316,15 @@ def _coerce_reader_note(
         if isinstance(citations, list):
             citations = tuple(citations)
         target_revision_id = value.get("target_revision_id")
+        # An earlier version saved notes that hold characters no export can.
+        body: Any = value.get("body")
         note = ReaderNoteCandidate(
             id=note_id,
             block_id=value.get("block_id", block_id),
             anchor_kind=kind,
             anchor_text=anchor_text,
             occurrence_index=occurrence,
-            body=value.get("body"),
+            body=without_hidden_controls(body) if isinstance(body, str) else body,
             citations=citations,
             target_revision_id=target_revision_id,
         )
@@ -1314,16 +1381,50 @@ def _visible_text_offsets(fragment: str) -> tuple[str, tuple[int, ...]]:
     return "".join(visible), tuple(ends)
 
 
-def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int:
-    visible, ends = _visible_text_offsets(fragment)
-    occurrences = _text_occurrences(visible, note.anchor_text or "")
+def _normalized_offsets(value: str) -> tuple[str, list[int]]:
+    """Normalize text as a saved anchor was, with each character's source end.
+
+    Characters that only normalize together, such as a letter and the accent
+    after it, share the end of their group.
+    """
+
+    normalized: list[str] = []
+    ends: list[int] = []
+    start = 0
+    while start < len(value):
+        end = start + 1
+        while True:
+            # Also a halfwidth voicing mark, which combines only once normalized.
+            while end < len(value) and unicodedata.combining(
+                unicodedata.normalize("NFKC", value[end])[0]
+            ):
+                end += 1
+            group = unicodedata.normalize("NFKC", value[start:end])
+            following = value[end : end + 1]
+            if not following or unicodedata.normalize(
+                "NFKC", value[start : end + 1]
+            ) == group + unicodedata.normalize("NFKC", following):
+                break
+            end += 1
+        normalized.append(group)
+        ends.extend([end] * len(group))
+        start = end
+    return "".join(normalized), ends
+
+
+def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int | None:
+    """Return where the text of a note ends, or ``None`` if it is not there."""
+
+    visible, raw_ends = _visible_text_offsets(fragment)
+    normalized, ends = _normalized_offsets(visible)
+    occurrences = _text_occurrences(
+        normalized, unicodedata.normalize("NFKC", note.anchor_text or "")
+    )
     occurrence = note.occurrence_index
     if occurrence is None or occurrence >= len(occurrences):
-        raise BlockContractError("target-document-note-occurrence")
-    _start, visible_end = occurrences[occurrence]
-    if visible_end <= 0 or visible_end > len(ends):
-        raise BlockContractError("target-document-note-occurrence")
-    raw_end = ends[visible_end - 1]
+        return None
+    _start, normalized_end = occurrences[occurrence]
+    raw_end = raw_ends[ends[normalized_end - 1] - 1]
     # A visible selection that ends inside nested inline elements belongs after
     # those closing elements.  Never cross the containing block close, which
     # keeps the noteref inside the rendered block.
@@ -1335,19 +1436,17 @@ def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int:
     return raw_end
 
 
-def _reader_source_anchor_is_valid(
-    block: TranslationBlock, note: ReaderNoteCandidate
-) -> None:
-    occurrences = _text_occurrences(block.projection, note.anchor_text or "")
-    if note.occurrence_index is None or note.occurrence_index >= len(occurrences):
-        raise BlockContractError("target-document-note-occurrence")
-
-
 def _block_end_insertion_point(fragment: str) -> int:
     """Choose a deterministic end-of-block insertion point."""
 
     closing_tags = list(re.finditer(r"</\s*[A-Za-z][A-Za-z0-9:_-]*\s*>", fragment))
     return closing_tags[-1].start() if closing_tags else len(fragment)
+
+
+def _without_controls(document: str) -> str:
+    """Drop characters of the source that no document format can hold."""
+
+    return CONTROL_CHARACTER_RE.sub("", document)
 
 
 def _existing_html_ids(document: str) -> set[str]:
@@ -1381,31 +1480,34 @@ def _apply_note_insertions(
 
 
 
-def _legacy_direct_prose_nested_blocks(
-    block: TranslationBlock,
+def _nested_blocks(
     content_blocks: Sequence[TranslationBlock],
-) -> tuple[TranslationBlock, ...]:
-    """Return independently translated blocks enclosed by a legacy prose envelope.
+) -> dict[str, tuple[TranslationBlock, ...]]:
+    """Return, for each block, the blocks translated on their own inside it.
 
-    A small number of persisted plans can give a ``direct_prose()`` block a
-    coarse source envelope that also covers nested structural content.  The
-    block's lexical slots remain disjoint from the nested blocks, so export can
-    safely reconstruct it from its actual lexical coverage instead of replacing
-    the whole coarse envelope.
+    An element with text of its own beside a nested block, such as
+    ``<dd>Intro<p>More.</p></dd>``, has a source envelope that covers the
+    nested block too. Their slots are disjoint, so such a block is
+    reconstructed from the text it owns instead of its whole envelope.
     """
 
-    if "/direct_prose()[" not in block.locator:
-        return ()
-    return tuple(
-        other
-        for other in content_blocks
-        if other.id != block.id
-        and block.source_start <= other.source_start
-        and other.source_end <= block.source_end
-    )
+    ordered = sorted(content_blocks, key=lambda block: block.source_start)
+    starts = [block.source_start for block in ordered]
+    return {
+        block.id: tuple(
+            other
+            for other in ordered[
+                bisect_left(starts, block.source_start) : bisect_left(
+                    starts, block.source_end
+                )
+            ]
+            if other.id != block.id and other.source_end <= block.source_end
+        )
+        for block in content_blocks
+    }
 
 
-def _legacy_direct_prose_fixed_token_ids(
+def _enclosing_token_ids(
     block: TranslationBlock,
     nested_blocks: Sequence[TranslationBlock],
 ) -> frozenset[str]:
@@ -1463,21 +1565,58 @@ def _target_replacement_span(
     return start, end
 
 
-def _require_target_replacement_spans_non_overlapping(
-    blocks: Sequence[TranslationBlock],
+def _attribute_and_content_blocks(
+    plan: TranslationSourcePlan,
+) -> tuple[list[TranslationBlock], list[TranslationBlock]]:
+    attribute_blocks: list[TranslationBlock] = []
+    content_blocks: list[TranslationBlock] = []
+    for block in plan.blocks:
+        if _is_accessibility_attribute_block(block):
+            attribute_blocks.append(block)
+        else:
+            content_blocks.append(block)
+    return attribute_blocks, content_blocks
+
+
+def _replacement_spans(
+    content_blocks: Sequence[TranslationBlock],
+    nested_blocks: Mapping[str, tuple[TranslationBlock, ...]],
     fixed_tokens: Mapping[str, frozenset[str]],
-    legacy_direct_prose: Mapping[str, bool],
-) -> None:
-    spans = sorted(
-        _target_replacement_span(
+) -> dict[str, tuple[int, int]]:
+    return {
+        block.id: _target_replacement_span(
             block,
-            fixed_tokens.get(block.id, frozenset()),
-            legacy_direct_prose=legacy_direct_prose.get(block.id, False),
+            fixed_tokens[block.id],
+            legacy_direct_prose=bool(nested_blocks[block.id]),
         )
-        for block in blocks
+        for block in content_blocks
+    }
+
+
+def _overlapping_ids(spans: Mapping[str, tuple[int, int]]) -> set[str]:
+    """Return the blocks whose replaced text reaches into the next one's."""
+
+    ordered = sorted((span, block_id) for block_id, span in spans.items())
+    return {
+        left_id
+        for (left, left_id), (right, _right_id) in pairwise(ordered)
+        if left[1] > right[0]
+    }
+
+
+def overlapping_blocks(plan: TranslationSourcePlan) -> tuple[TranslationBlock, ...]:
+    """Blocks with text on both sides of a block that is translated on its own."""
+
+    _attributes, content_blocks = _attribute_and_content_blocks(plan)
+    nested_blocks = _nested_blocks(content_blocks)
+    fixed_tokens = {
+        block.id: _enclosing_token_ids(block, nested_blocks[block.id])
+        for block in content_blocks
+    }
+    overlapping = _overlapping_ids(
+        _replacement_spans(content_blocks, nested_blocks, fixed_tokens)
     )
-    if any(left[1] > right[0] for left, right in pairwise(spans)):
-        raise BlockContractError("target-document-block-overlap")
+    return tuple(block for block in content_blocks if block.id in overlapping)
 
 
 def render_target_document(
@@ -1494,6 +1633,24 @@ def render_target_document(
 ) -> str:
     """Reconstruct one complete target document from exactly one result per block."""
 
+    with shared_source_indexes(plan):
+        return _render_target_document(
+            plan, plan_id, candidates, target_language=target_language, notes=notes
+        )
+
+
+def _render_target_document(
+    plan: TranslationSourcePlan,
+    plan_id: str,
+    candidates: Mapping[str, TargetBlockCandidate],
+    *,
+    target_language: str,
+    notes: Mapping[
+        str,
+        Sequence[BlockNoteCandidate | ReaderNoteCandidate | Mapping[str, object]],
+    ]
+    | None,
+) -> str:
     if not isinstance(target_language, str) or not SAFE_LANGUAGE_RE.fullmatch(
         target_language
     ):
@@ -1501,26 +1658,17 @@ def render_target_document(
     if set(candidates) != {block.id for block in plan.blocks}:
         raise BlockContractError("target-document-block-cardinality")
     candidates_by_block = dict(candidates)
-    attribute_blocks = [
-        block for block in plan.blocks if _is_accessibility_attribute_block(block)
-    ]
-    content_blocks = [block for block in plan.blocks if block not in attribute_blocks]
-    legacy_nested_blocks = {
-        block.id: _legacy_direct_prose_nested_blocks(block, content_blocks)
-        for block in content_blocks
-    }
-    legacy_direct_prose = {
-        block_id: bool(nested) for block_id, nested in legacy_nested_blocks.items()
-    }
+    attribute_blocks, content_blocks = _attribute_and_content_blocks(plan)
+    attribute_blocks.sort(key=lambda block: block.source_start)
+    attribute_starts = [block.source_start for block in attribute_blocks]
+    nested_blocks = _nested_blocks(content_blocks)
     fixed_tokens = {
-        block.id: _legacy_direct_prose_fixed_token_ids(
-            block, legacy_nested_blocks.get(block.id, ())
-        )
+        block.id: _enclosing_token_ids(block, nested_blocks[block.id])
         for block in content_blocks
     }
-    _require_target_replacement_spans_non_overlapping(
-        content_blocks, fixed_tokens, legacy_direct_prose
-    )
+    replacement_spans = _replacement_spans(content_blocks, nested_blocks, fixed_tokens)
+    if _overlapping_ids(replacement_spans):
+        raise BlockContractError("target-document-block-overlap")
     source_nodes = _source_nodes(plan)
     object_spans = _inline_object_spans(source_nodes)
     consumed_attribute_blocks: set[str] = set()
@@ -1542,11 +1690,16 @@ def render_target_document(
         candidate = candidates.get(block.id)
         if candidate is None:
             raise BlockContractError("target-document-block-missing")
+        replacement_start, replacement_end = replacement_spans[block.id]
         nested = _contained_attribute_values(
             plan,
             plan_id,
-            block,
-            attribute_blocks,
+            replacement_spans[block.id],
+            attribute_blocks[
+                bisect_left(attribute_starts, replacement_start) : bisect_left(
+                    attribute_starts, replacement_end
+                )
+            ],
             candidates_by_block,
         )
         consumed_attribute_blocks.update(nested[1])
@@ -1600,8 +1753,8 @@ def render_target_document(
             candidate,
             target_language=target_language,
             nested_lexical_replacements=nested[0],
-            fixed_token_ids=fixed_tokens.get(block.id, frozenset()),
-            legacy_direct_prose=legacy_direct_prose.get(block.id, False),
+            fixed_token_ids=fixed_tokens[block.id],
+            legacy_direct_prose=bool(nested_blocks[block.id]),
             inline_object_spans=object_spans,
             note_anchor_texts=tuple(note.anchor_text for note in block_notes),
         )
@@ -1622,10 +1775,6 @@ def render_target_document(
                 note_id, reference_id = stable_note_ids(block.id, note.order_index)
             else:
                 note_id, reference_id = stable_reader_note_ids(note.id)
-                if note.anchor_kind == "target":
-                    _reader_target_anchor_end(fragment, note)
-                elif note.anchor_kind == "source":
-                    _reader_source_anchor_is_valid(block, note)
             note_specs.append((note, note_id, reference_id, note_number))
             note_endnotes.append((note, note_id, reference_id, note_number))
 
@@ -1633,12 +1782,17 @@ def render_target_document(
         for service_order, (note, note_id, reference_id, number) in enumerate(
             note_specs
         ):
+            end = None
             if isinstance(note, BlockNoteCandidate):
                 _start, end = note_anchor_span(fragment, note.anchor_text)
             elif note.anchor_kind == "target":
                 end = _reader_target_anchor_end(fragment, note)
-            else:
-                end = _block_end_insertion_point(fragment)
+            if end is None:
+                end = (
+                    len(fragment.rstrip())
+                    if nested_blocks[block.id]  # Its text, without the element.
+                    else _block_end_insertion_point(fragment)
+                )
             reference = (
                 f'<a id="{html.escape(reference_id, quote=True)}" '
                 f'href="#{html.escape(note_id, quote=True)}" role="doc-noteref" '
@@ -1647,12 +1801,8 @@ def render_target_document(
             insertions.append((end, service_order, reference))
         if insertions:
             fragment = _apply_note_insertions(fragment, insertions)
-        replacement_start, replacement_end = _target_replacement_span(
-            block,
-            fixed_tokens.get(block.id, frozenset()),
-            legacy_direct_prose=legacy_direct_prose.get(block.id, False),
-        )
         replacements.append((replacement_start, replacement_end, fragment))
+    text_replacements = list(replacements)
     replacements.extend(
         _render_standalone_attribute_opening_tags(
             plan,
@@ -1667,17 +1817,24 @@ def render_target_document(
             source_nodes=source_nodes,
         )
     )
-    from .source_plan_corrections import corrected_exclusion_spans
-
-    replacements.extend(
-        (start, end, "") for start, end in corrected_exclusion_spans(plan)
-    )
+    exclusions = corrected_exclusions(plan)
+    if exclusions:
+        # A label goes with the element that was excluded around it.
+        replacements = [
+            item for item in replacements if not _lies_within(item, exclusions)
+        ]
+        replacements.extend(exclusions)
     # Source plans prove non-overlapping canonical blocks.  Keep an explicit
     # check here because target reconstruction is a separate trust boundary.
     ordered = sorted(replacements)
     if any(left[1] > right[0] for left, right in pairwise(ordered)):
         raise BlockContractError("target-document-block-overlap")
     document = _apply_replacements(plan.snapshot.output_html, replacements)
+    if plan.planner_version == CORRECTED_BLOCK_PLANNER_VERSION:
+        document = _reconnect_references(
+            document, source_nodes, text_replacements, replacements, exclusions
+        )
+    document = _without_controls(document)
     document = _complete_target_document(document, target_language)
     generated_ids = [item[1] for item in note_endnotes] + [
         item[2] for item in note_endnotes
@@ -1696,8 +1853,106 @@ def render_target_document(
         )
     result = validate_target_semantic_document(document)
     if not result.valid:
+        result = validate_target_semantic_document(
+            document,
+            source=_complete_target_document(
+                _without_controls(plan.snapshot.output_html), target_language
+            ),
+        )
+    if not result.valid:
         raise BlockContractError("target-document-validation")
     return document
+
+
+def _lies_within(
+    item: tuple[int, int, str], spans: Sequence[tuple[int, int, str]]
+) -> bool:
+    return any(start <= item[0] and item[1] <= end for start, end, _text in spans)
+
+
+def _reconnect_references(
+    document: str,
+    source_nodes: Sequence[_Node],
+    text_replacements: Sequence[tuple[int, int, str]],
+    replacements: Sequence[tuple[int, int, str]],
+    exclusions: Sequence[tuple[int, int, str]],
+) -> str:
+    """Keep what refers to an element that a correction removed in working order.
+
+    A merge drops the second element and its id, and an exclusion drops all it
+    covers. A link to such an id leads to an empty anchor in the block that now
+    stands in its place. The mark of an excluded note stays as plain text.
+    """
+
+    try:
+        nodes = _nodes(_LosslessParser(document).parse()[0])
+    except BlockContractError:
+        return document
+    present = {node.attr("id") for node in nodes}
+    removed = {
+        identifier: node.start
+        for node in source_nodes
+        if (identifier := node.attr("id")) and identifier not in present
+    }
+    if not removed:
+        return document
+
+    # Where the text of each block stands in the source and in this document.
+    shift = 0
+    texts = set(text_replacements)
+    placed: list[tuple[int, int, int]] = []
+    for item in sorted(replacements):
+        start, end, text = item
+        if item in texts:
+            placed.append((start, end, start + shift))
+        shift += len(text) - (end - start)
+    by_start = {node.start: node for node in reversed(nodes)}
+
+    referenced = {name for node in nodes for name in _local_references(node)}
+    edits: list[tuple[int, int, str]] = []
+    anchored: set[str] = set()
+    for node in nodes:
+        if _is_noteref(node) and (note := (node.attr("href") or "")[1:]) in removed:
+            offset = removed[note]
+            if any(start <= offset < end for start, end, _text in exclusions):
+                if node.end_tag_start is not None and node.end is not None:
+                    opening, closing = "", ""
+                    if (own := node.attr("id")) and own in referenced:
+                        opening = f'<span id="{html.escape(own, quote=True)}">'
+                        closing = "</span>"
+                    edits.append((node.start, node.start_tag_end, opening))
+                    edits.append((node.end_tag_start, node.end, closing))
+                continue
+        for identifier in _local_references(node):
+            offset = removed.get(identifier)
+            if offset is None or identifier in anchored:
+                continue
+            position = _anchor_position(offset, placed, by_start)
+            if position is not None:
+                escaped = html.escape(identifier, quote=True)
+                edits.append((position, position, f'<span id="{escaped}"></span>'))
+                anchored.add(identifier)
+    for start, end, text in sorted(edits, reverse=True):
+        document = document[:start] + text + document[end:]
+    return document
+
+
+def _anchor_position(
+    offset: int,
+    placed: Sequence[tuple[int, int, int]],
+    by_start: Mapping[int, _Node],
+) -> int | None:
+    """Return the start of the block at, after or else before a source offset."""
+
+    if not placed:
+        return None
+    position = next(
+        (output for _start, end, output in placed if end > offset), placed[-1][2]
+    )
+    node = by_start.get(position)
+    if node is None or node.tag in _INLINE:
+        return position
+    return node.start_tag_end
 
 
 def _is_accessibility_attribute_block(block: TranslationBlock) -> bool:
@@ -1706,31 +1961,23 @@ def _is_accessibility_attribute_block(block: TranslationBlock) -> bool:
     )
 
 
-def _require_non_attribute_spans_non_overlapping(
-    blocks: Sequence[TranslationBlock],
-) -> None:
-    spans = sorted((block.source_start, block.source_end) for block in blocks)
-    if any(left[1] > right[0] for left, right in pairwise(spans)):
-        raise BlockContractError("target-document-block-overlap")
-
-
 def _contained_attribute_values(
     plan: TranslationSourcePlan,
     plan_id: str,
-    container: TranslationBlock,
+    container: tuple[int, int],
     attribute_blocks: Sequence[TranslationBlock],
     candidates: Mapping[str, TargetBlockCandidate],
 ) -> tuple[dict[tuple[int, int], str], set[str]]:
-    """Map declared accessibility blocks into one containing source block."""
+    """Map declared accessibility blocks into one replaced source span."""
 
     values: dict[tuple[int, int], str] = {}
     consumed: set[str] = set()
     for attribute_block in attribute_blocks:
         if not (
-            container.source_start
+            container[0]
             <= attribute_block.source_start
             < attribute_block.source_end
-            <= container.source_end
+            <= container[1]
         ):
             continue
         slots = lexical_slots(attribute_block)
@@ -1849,6 +2096,7 @@ def _render_standalone_attribute_opening_tags(
 __all__ = [
     "TARGET_SEMANTIC_VALIDATOR_VERSION",
     "TargetSemanticValidationResult",
+    "overlapping_blocks",
     "render_target_block_fragment",
     "render_target_document",
     "validate_target_semantic_document",
