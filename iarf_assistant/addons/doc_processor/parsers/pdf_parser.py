@@ -5717,6 +5717,13 @@ class PdfParser(PdfImageRenderer):
                     os.remove(png_path)
         return cropped
 
+    def discard_recovered_pictures(self):
+        """Delete the pictures that this recovery cut out; page images stay."""
+
+        for url in list(self.image_crop_sources):
+            (Path(self.output_folder) / url.rsplit("/", 1)[-1]).unlink(missing_ok=True)
+            del self.image_crop_sources[url]
+
     def resume_processing(self):
         pdf_opts = self._normalize_pdf_options()
         html_parts = list(self.state.get("html_parts", []))

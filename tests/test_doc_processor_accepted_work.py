@@ -13,6 +13,7 @@ from sqlalchemy.exc import OperationalError
 from test_doc_processor_assembly_recovery import (
     AssemblyRecoveryService,
     DocProcessorMcpServiceError,
+    assembly_recovery,
 )
 from test_doc_processor_execution_recovery import suspend_execution
 from test_doc_processor_image_crops import image_crops
@@ -281,6 +282,33 @@ def test_a_caption_from_the_picture_review_survives_a_recovery(
     assert "<figcaption>The gate</figcaption>" in fetched["pages"][0]["html"]
 
 
+def test_a_picture_deleted_in_the_review_stays_deleted(illustrated, monkeypatch):
+    illustrated.answers = {
+        1: page_html(
+            '<p>One.</p><p><img src="[100, 100, 300, 300]"/></p>'
+            '<p>Two.</p><p><img src="[400, 400, 600, 600]"/></p>'
+        )
+    }
+    illustrated.extract()
+
+    def correct(review):
+        first, second = review[0]["images"]
+        first["keep"] = False
+        second["bbox"] = [400, 400, 700, 700]
+
+    payload = illustrated.review_pictures(correct)
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+    fetched = _service(illustrated).run(
+        illustrated.execution_id, "fetch", page_numbers=[1]
+    )
+    html = fetched["pages"][0]["html"]
+    assert html.count("<img") == 1
+    assert 'src="[400.0, 400.0, 700.0, 700.0]"' in html
+
+
 def _recover(run, key):
     service = _service(run)
     revision = service.run(run.execution_id)["snapshot_revision"]
@@ -329,6 +357,48 @@ def test_a_picture_that_cannot_be_written_stops_the_recovery(
     assert _recover(stranded, "second")["state"] == "queued"
     assert stranded.work_off()["status"] == "completed"
     assert 'src="/uploads/1/' in stranded.state()[0].output_html
+
+
+@pytest.mark.parametrize("step", ["second picture", "document"])
+def test_a_failed_recovery_leaves_no_pictures_behind(
+    illustrated, monkeypatch, tmp_path, step
+):
+    illustrated.answers = {
+        1: page_html(
+            '<p>One.</p><img src="[100, 100, 300, 300]"/>'
+            '<img src="[400, 400, 600, 600]"/>'
+        )
+    }
+    illustrated.extract()
+    payload = illustrated.review_pictures()
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+    before = set(tmp_path.rglob("extracted_*.png"))
+    save = image_crops.Image.Image.save
+    saved = []
+
+    def save_once(image, *args, **kwargs):
+        if saved:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        saved.append(args)
+        return save(image, *args, **kwargs)
+
+    def refuse(*_args, **_kwargs):
+        raise ValueError("something unforeseen")
+
+    _recover(illustrated, "first")
+    with monkeypatch.context() as patched:
+        if step == "document":
+            patched.setattr(assembly_recovery, "semantic_settings", refuse)
+        else:
+            patched.setattr(image_crops.Image.Image, "save", save_once)
+        assert illustrated.work_off()["status"] == "failed"
+    assert set(tmp_path.rglob("extracted_*.png")) == before
+    _recover(illustrated, "second")
+    assert illustrated.work_off()["status"] == "completed"
+    assert len(set(tmp_path.rglob("extracted_*.png")) - before) == 2
 
 
 def test_a_recovered_picture_is_cut_from_the_page_the_agent_saw(stranded):

@@ -13,6 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from carlina.content_storage import content_codec_from_context
 from carlina.runtime_profiles import ContentPolicy, RuntimeProfile
+from iarf_assistant.addons.doc_processor import assembly_recovery
 from iarf_assistant.addons.doc_processor.assembly_recovery import (
     AssemblyRecoveryService,
     _topology_signature,
@@ -252,8 +253,6 @@ def test_newer_execution_prevents_recovery(recovery):
 
 
 def test_failed_knowledge_sync_rolls_back_all_recovery_writes(recovery, monkeypatch):
-    from iarf_assistant.addons.doc_processor import assembly_recovery
-
     service, document, execution, work, _source = recovery
     original = dict(work.accepted_response_json)
     execution_count = McpExecution.query.count()

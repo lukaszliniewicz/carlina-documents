@@ -208,20 +208,19 @@ def _topology_signature(html: str) -> tuple:
 
 
 def _without_pictures(html: str) -> str:
-    """Return a page without its pictures and what held nothing but a picture.
+    """Return a page without its pictures and without empty paragraphs.
 
-    The review moves a picture that gets a caption out of its paragraph.
+    The review moves a picture that gets a caption out of its paragraph, and
+    leaves the paragraph of a picture that it deletes.
     """
 
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["figure", "img"]):
-        if tag.decomposed:
-            continue
-        parent = tag.parent
-        tag.decompose()
-        while parent is not None and is_left_empty(parent):
-            emptied, parent = parent, parent.parent
-            emptied.decompose()
+        if not tag.decomposed:
+            tag.decompose()
+    for tag in reversed(soup.find_all(True)):
+        if is_left_empty(tag):
+            tag.decompose()
     return "".join(str(soup).split())
 
 
@@ -760,6 +759,10 @@ def recover_with_pictures(payload: Mapping[str, Any], parser: Any) -> dict[str, 
     )
     try:
         return service.run(payload["execution_id"], "apply", **arguments, crop=crop)
-    except DocProcessorMcpServiceError as exc:
+    except Exception as exc:
+        # Nothing was saved, so no document shows the pictures of this attempt.
+        parser.discard_recovered_pictures()
+        if not isinstance(exc, DocProcessorMcpServiceError):
+            raise
         db.session.rollback()
         return {"state": "failed", "error_code": exc.code, "error": exc.detail}
