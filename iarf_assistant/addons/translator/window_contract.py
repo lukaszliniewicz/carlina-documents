@@ -71,6 +71,8 @@ _SENTENCE_ALIGNED_WRITABLE_SOURCE_CONTRACT_VERSIONS = frozenset(
 PROVIDER_MESSAGE_MAX_BYTES = 2 * 1024 * 1024
 STANDING_DECISIONS_CONTRACT_VERSION = "translation-standing-decisions-v1"
 STANDING_DECISIONS_RESOLVER = "phase5-external-dossier-decisions-v1"
+# A window gets the analysis and research that concern its own blocks.
+WINDOW_EVIDENCE_POLICY = "relevant-to-window-v1"
 CONTEXT_SLOT_TYPES = (
     "control_contract",
     "project_policy",

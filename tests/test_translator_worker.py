@@ -1213,7 +1213,8 @@ def test_worker_publishes_actionable_batch_budget_failure(translator_db_app):
     assert stored.error_code == "translation_batch_too_small"
     assert stored.message == (
         "The translation batch budget is too small for the next complete block "
-        "and its required context. Raise the budget and try again."
+        "with its glossary and its analysis or research dossier. "
+        "Raise the budget and try again."
     )
     queue.set_status.assert_called_with(
         "job-batch-budget",

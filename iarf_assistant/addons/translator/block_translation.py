@@ -54,6 +54,7 @@ from .window_contract import (
     SENTENCE_ALIGNED_WRITABLE_SOURCE_CONTRACT_VERSION,
     SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
     STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+    WINDOW_EVIDENCE_POLICY,
     WINDOW_PROMPT_CONTRACT_VERSION,
     WRITABLE_SOURCE_CONTRACT_VERSION,
     ContextSlot,
@@ -63,6 +64,7 @@ from .window_contract import (
     omitted_slot_types,
     render_admitted_packet,
 )
+from .window_evidence import evidence_for_window
 from .window_execution import ModelExecutionProfile, admit_packet
 from .window_persistence import (
     VerifiedWindowEvidence,
@@ -1575,6 +1577,8 @@ def build_window_material(
         pin_owner_policy=profile.profile_version != "1",
     )
     baseline = baseline_slots_for_window_profile(baseline_slots, profile)
+    if frozen_config.get("window_evidence") == WINDOW_EVIDENCE_POLICY:
+        baseline = evidence_for_window(baseline, plan, window)
     translation_context_version, continuity_mode = _translation_context_spec(
         frozen_config
     )

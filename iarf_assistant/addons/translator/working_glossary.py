@@ -6,11 +6,10 @@ model provider call, fabricated human approval or mutation of prepared packets.
 from __future__ import annotations
 
 import copy
-import re
-import unicodedata
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -52,6 +51,7 @@ from .models import (
 )
 from .refusals import EntryFailures
 from .source_plan_carry import PlanCarryMap
+from .term_matching import InflectedText, contains_form, normalize_match
 from .window_contract import ContextSlot
 
 GLOSSARY_CONTRACT = "translator-working-glossary-v1"
@@ -65,58 +65,6 @@ MAX_READ_CHARS = 128_000
 
 def _sense(payload: GlossaryPayload) -> str:
     return str((payload.usage or {}).get("sense", ""))
-
-
-def _normalize_match(value: object) -> str:
-    """In-memory matching only; stored digests keep unicode-casefold-v1 bytes."""
-    if not isinstance(value, str):
-        return ""
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-
-# Normalized (NFKC + casefold + whitespace) script ranges where words run
-# without spaces. Lookup-only substring fallback applies here; spaced scripts
-# and Hangul keep strict word boundaries (no morphology analyzer claimed).
-_UNSPACED_SCRIPT_RANGES: tuple[tuple[int, int], ...] = (
-    (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF),
-    (0x2E80, 0x2EFF), (0x2F800, 0x2FA1F),
-    (0x20000, 0x2A6DF), (0x2A600, 0x2B73F), (0x2B740, 0x2B81F),
-    (0x2B820, 0x2CEAF), (0x2CEB0, 0x2EBE0), (0x30000, 0x3134A),
-    (0x3040, 0x309F), (0x30A0, 0x30FF), (0x31F0, 0x31FF),
-    (0x0E00, 0x0E7F), (0x0E80, 0x0EFF),
-    (0x1000, 0x109F), (0xAA60, 0xAA7F), (0xA9E0, 0xA9FE),
-    (0x1780, 0x17FF), (0x19E0, 0x19FF),
-)
-
-
-def _has_unspaced_script(value: str) -> bool:
-    for char in value:
-        point = ord(char)
-        for low, high in _UNSPACED_SCRIPT_RANGES:
-            if low <= point <= high:
-                return True
-    return False
-
-
-def _contains_form(haystack_normalized: str, form: object) -> bool:
-    """Word-boundary match, plus lookup-only substring for unspaced scripts.
-
-    Short ASCII/spaced-script headwords never fire inside compounds (Rat does
-    not match Beratung). Han (including supplementary ideographs),
-    Hiragana/Katakana, Thai (likewise Lao/Myanmar/Khmer) also match as a plain
-    substring of the normalized window text, because those scripts run without
-    spaces and ``\\\\w`` boundaries would otherwise suppress every continuous
-    occurrence. Hangul keeps strict boundaries: no morphology analyzer is
-    claimed. This is a retrieval advisory for window assembly, not an
-    automatic equivalence claim; exact anchored occurrence quotes still resolve
-    by exact codepoint against the canonical source projection.
-    """
-    needle = _normalize_match(form)
-    if not needle:
-        return False
-    if re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack_normalized) is not None:
-        return True
-    return _has_unspaced_script(needle) and needle in haystack_normalized
 
 
 def _entry(revision: Any, record: Any, *, locked: bool = False) -> dict[str, Any]:
@@ -267,14 +215,14 @@ def current_lemma_map(record: Any) -> LemmaMap:
     entries (latest revision per concept, exact rejected dossier links hidden,
     human locks included). Legacy ``normalized_term`` digests are casefold-only
     and miss NFKC equivalents such as fullwidth forms, so this map compares the
-    CURRENT ``_normalize_match`` (NFKC + casefold + whitespace) lemma AND sense.
+    CURRENT ``normalize_match`` (NFKC + casefold + whitespace) lemma AND sense.
     Stored ``normalized_term`` hashes, profiles, and historical receipts are
     untouched. Different senses are distinct keys and remain allowed.
     """
     mapping: dict[tuple[str, str], dict[str, str]] = {}
     for entry in _entries(record):
-        key = (_normalize_match(entry.get("source_term")),
-               _normalize_match(entry.get("sense", "")))
+        key = (normalize_match(entry.get("source_term")),
+               normalize_match(entry.get("sense", "")))
         if not key[0]:
             continue
         mapping.setdefault(key, {})[str(entry["concept_id"])] = str(entry.get("authority", ""))
@@ -370,11 +318,11 @@ def read_glossary(project: Any, *, query: str = "", offset: int = 0, limit: int 
         by_verification[_verification_state(entry)] += 1
     if verification is not None:
         entries = [entry for entry in entries if _verification_state(entry) == verification]
-    needle = _normalize_match(query)
+    needle = normalize_match(query)
     if needle:
         normalized_entries = []
         for entry in entries:
-            haystacks = [_normalize_match(value) for value in
+            haystacks = [normalize_match(value) for value in
                          (entry["source_term"], entry["target_term"], entry["sense"], *entry["source_forms"])]
             if any(needle in haystack for haystack in haystacks):
                 normalized_entries.append(entry)
@@ -569,8 +517,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             # CURRENT NFKC duplicate fence (legacy digests miss equivalents).
             # Same lemma + same sense on another concept is blocked; different
             # senses stay allowed. Locked collisions report human-locked.
-            _lemma = _normalize_match(term.source_term)
-            _sense_key = _normalize_match(term.sense)
+            _lemma = normalize_match(term.source_term)
+            _sense_key = normalize_match(term.sense)
             _collision = _map_collision(current_map, key=(_lemma, _sense_key),
                                         self_concept_id=term.concept_id)
             if _collision is not None:
@@ -618,8 +566,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
                 persist_glossary_occurrences(revision, positions, verified_plan=plan)
             saved.append(_entry(revision, record))
             _map_upsert(current_map, concept_id=concept.id,
-                        lemma=_normalize_match(term.source_term),
-                        sense=_normalize_match(term.sense))
+                        lemma=normalize_match(term.source_term),
+                        sense=normalize_match(term.sense))
         if failures:
             raise GlossaryEntryConflict(failures)
     return {"contract": GLOSSARY_CONTRACT, "project_id": project.id,
@@ -638,20 +586,26 @@ def snapshot_current_glossary_entries(record: Any) -> list[dict[str, Any]]:
 
 
 def build_glossary_slot(record: Any, plan: Any, window: Any, *,
-                        entries: list[dict[str, Any]] | None = None) -> ContextSlot | None:
+                        entries: list[dict[str, Any]] | None = None,
+                        inflected: bool = False) -> ContextSlot | None:
     """Bounded relevant terminology, already-inflected forms kept as evidence.
 
     ``entries`` is a snapshot chosen by the caller. Without one, only model
-    proposals are used, because locks belong to the baseline.
+    proposals are used, because locks belong to the baseline. With ``inflected``,
+    a term is also found in a form that nobody has recorded.
     """
     block_ids = set(window.block_ids)
-    text = _normalize_match(" ".join(
+    words = InflectedText(" ".join(
         block.projection for block in plan.blocks if block.id in block_ids))
     selected = []
+    resembling: set[str] = set()
     if entries is None:
         entries = [entry for entry in _entries(record) if entry["authority"] == "model_advisory"]
     for entry in entries:
-        if any(_contains_form(text, form) for form in entry["source_forms"]):
+        exact = any(contains_form(words.text, form) for form in entry["source_forms"])
+        if exact or (inflected and any(map(words.has, entry["source_forms"]))):
+            if not exact:
+                resembling.add(entry["concept_id"])
             item = {key: entry[key] for key in (
                 "concept_id", "revision_id", "source_term", "target_term", "sense",
                 "match_policy", "source_forms", "notes", "authority")}
@@ -665,10 +619,17 @@ def build_glossary_slot(record: Any, plan: Any, window: Any, *,
             selected.append(item)
     if not selected:
         return None
-    # When a window has more terms than fit, the owner's come first.
-    selected.sort(key=lambda item: item["authority"] != "human_locked")
+    # When a window has more terms than fit, the owner's come first, and then those
+    # that the text has as they are written here.
+    selected.sort(key=lambda item: (
+        item["authority"] != "human_locked", item["concept_id"] in resembling))
     total = len(selected)
-    selected = selected[:MAX_WINDOW_TERMS]
+    if not inflected:
+        # Runs with the older policy keep the limit of number that they had.
+        selected = selected[:MAX_WINDOW_TERMS]
+    # What cannot fit goes at once, so that the loop writes the text only a few times.
+    sizes = accumulate(len(canonical_json(item)) + 1 for item in selected)
+    selected = selected[:sum(size <= MAX_WINDOW_CHARS + 1 for size in sizes)]
     while selected:
         content = canonical_json({"contract_version": GLOSSARY_CONTRACT, "terms": selected,
             "omitted_terms": total - len(selected),

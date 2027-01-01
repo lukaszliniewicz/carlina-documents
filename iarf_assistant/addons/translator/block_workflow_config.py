@@ -83,6 +83,7 @@ from .window_contract import (
     SENTENCE_ALIGNED_WRITABLE_SOURCE_CONTRACT_VERSION,
     SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
     STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+    WINDOW_EVIDENCE_POLICY,
     WRITABLE_SOURCE_CONTRACT_VERSION,
 )
 
@@ -159,6 +160,7 @@ _CONFIG_OPTIONAL_KEYS = frozenset(
         "translation_unit_mode",
         "translation_brief",
         "response_flags_contract",
+        "window_evidence",
     }
 )
 _RESEARCH_DOSSIER_KEYS = frozenset(
@@ -1151,6 +1153,8 @@ def _validate_config(config: object) -> dict[str, Any]:
         }
     ):
         raise _error("workflow-config-response-flags")
+    if config.get("window_evidence", WINDOW_EVIDENCE_POLICY) != WINDOW_EVIDENCE_POLICY:
+        raise _error("workflow-config-window-evidence")
     translation = config.get("translation")
     if not isinstance(translation, Mapping) or set(translation) != {
         "model",
@@ -1612,6 +1616,8 @@ def freeze_block_workflow_config(
     # New operations let each window result carry reviewer flags; operations
     # frozen before this contract keep their exact historical response shape.
     config["response_flags_contract"] = RESPONSE_FLAGS_CONTRACT_VERSION
+    # Each window gets the analysis and research that concern its own blocks.
+    config["window_evidence"] = WINDOW_EVIDENCE_POLICY
     # Disabled phases are represented by a flag plus absent material, never by
     # null placeholders in the canonical encrypted payload.
     if not pre_analysis:

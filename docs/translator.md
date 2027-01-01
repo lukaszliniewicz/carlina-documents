@@ -1301,6 +1301,38 @@ evidence slot into their own required `document_style_brief` slot
 system message tells the model to apply them in every block unless the source
 plainly contradicts one. They stay external, unverified reference data.
 
+#### What a window gets from the analysis and the dossier
+
+Both are made once, for the whole book. Repeated in every packet they would cost more
+than the text, and with a few hundred terms no block would fit beside them.
+Operations with the frozen policy `window_evidence: relevant-to-window-v1` therefore
+give each window the part that concerns it (`window_evidence.py`):
+
+- The brief, the style guidance and the open questions about the whole book come with
+  every window, up to 8,000 characters each.
+- Entities come if their name or an alias occurs in the text of the window, whole or
+  by one of its words, or if a dossier recorded them for one of its blocks. Recorded
+  ones come first, then whole names, then single words.
+- Terms come from the live glossary, which already holds the proposals of both. In
+  these operations it also finds a term in a form that nobody recorded. Added to it
+  are terms that were recorded for a block whose text has nothing like them, and the
+  notes about terms that have no translation yet.
+- Allusions, note proposals, questions and the references that they cite come with the
+  blocks that they were recorded for, as block numbers of the window.
+
+Names and terms are found in inflected forms without a dictionary
+(`InflectedText` in `term_matching.py`): the beginnings of words are compared, without
+accents, and in Arabic, Hebrew and Korean also what is written together with a word.
+This can show a name too many. A form with another stem ("go" and "went") is not found,
+so it should be recorded as a source form or with its blocks. Each kind of evidence has
+its own room in a packet. What does not fit is counted under `omitted`.
+
+The stored analysis and dossier stay complete. A dossier is split into a part that is
+the same for all windows and one for the blocks, so a retained context does not have
+to be sent the first part again. Operations without the policy keep their packets. An
+item without `source_block_ids` is not shown where the text has nothing like its name,
+so an executor should record the blocks.
+
 An external executor may organise its own agents and tools, then submit bounded
 conclusions through the owner-scoped HTTP or Translator MCP dossier contract.
 Carlina does not pretend that passive translation windows are native research

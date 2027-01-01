@@ -133,7 +133,7 @@ from .research_input_contract import (
     build_research_source_material,
 )
 from .research_persistence import ResearchVerificationContext
-from .window_contract import TranslationWindow
+from .window_contract import WINDOW_EVIDENCE_POLICY, TranslationWindow
 from .window_execution import (
     execute_window_attempt,
     execution_profile_from_frozen_phase,
@@ -1900,6 +1900,7 @@ def run_document_block_workflow(
             if entry["concept_id"] not in _frozen_concepts
         ]
 
+    _inflected = config.get("window_evidence") == WINDOW_EVIDENCE_POLICY
     _glossary_memo: dict[tuple[int, tuple[str, ...]], Any] = {}
     # Scopes with durable attempts are issued: their snapshots always come
     # from the stored packet, never from today's glossary.
@@ -1941,6 +1942,7 @@ def run_document_block_workflow(
                     plan,
                     candidate,
                     entries=_glossary_snapshot[0],
+                    inflected=_inflected,
                 )
         return _glossary_memo[key]
 
@@ -2273,7 +2275,8 @@ def run_document_block_workflow(
             # submission/continuation, so no stale glossary survives across
             # windows and no issued packet is rebuilt from live data.
             live_glossary = build_glossary_slot(
-                source_plan, plan, preliminary, entries=_glossary_snapshot[0])
+                source_plan, plan, preliminary, entries=_glossary_snapshot[0],
+                inflected=_inflected)
         try:
             material = build_window_material(
                 plan=plan,

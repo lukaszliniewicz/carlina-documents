@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ from iarf_assistant.addons.translator.analysis_contract import (
     private_witness,
 )
 from iarf_assistant.addons.translator.api_client import TranslatorClient
-from iarf_assistant.addons.translator.block_contract import BlockContractError
+from iarf_assistant.addons.translator.block_contract import BlockContractError, canonical_json
 from iarf_assistant.addons.translator.block_translation import build_window_material
 from iarf_assistant.addons.translator.glossary_persistence import (
     approve_glossary_proposal,
@@ -39,6 +40,7 @@ from iarf_assistant.addons.translator.window_persistence import (
     rehydrate_window_attempt,
 )
 from iarf_assistant.addons.translator.working_glossary import (
+    MAX_WINDOW_CHARS,
     build_glossary_slot,
     current_lemma_map,
     glossary_slot_for_window,
@@ -289,6 +291,54 @@ def test_compound_substring_does_not_select_term(app):
     _save(client, project, record, [_term(source_term="Rat", target_term="council", sense="")])
     assert build_glossary_slot(record, plan, _window(plan, start=0, end=1)) is None
     assert build_glossary_slot(record, plan, _window(plan, start=1, end=2)) is not None
+
+
+def test_newer_runs_also_find_a_term_in_a_form_that_nobody_recorded(app):
+    project, plan, record, _operation, client = _setup(
+        "<html><body><p>In den Gemeinden gilt Regel0.</p><p>"
+        + " ".join(f"Regel{index}" for index in range(60)) + "</p></body></html>")
+    _save(client, project, record, [
+        {"source_term": "Gemeinde", "target_term": "kongregacja", "sense": ""}])
+    for first in (0, 30):
+        _save(client, project, record, [
+            {"source_term": f"Regel{index}", "target_term": f"zasada{index}", "sense": ""}
+            for index in range(first, first + 30)], key=f"from-{first}")
+
+    def found(start, **options):
+        slot = build_glossary_slot(record, plan, _window(plan, start=start, end=start + 1), **options)
+        return json.loads(slot.content)
+    assert [term["target_term"] for term in found(0)["terms"]] == ["zasada0"]
+    # A term that the text has exactly like this comes first.
+    assert [term["target_term"] for term in found(0, inflected=True)["terms"]] == [
+        "zasada0", "kongregacja"]
+    assert found(1)["omitted_terms"] == 12
+    assert found(1, inflected=True)["omitted_terms"] == 0
+
+
+def test_terms_that_do_not_fit_are_left_out_in_one_go(app, monkeypatch):
+    _project, plan, record, _operation, _client = _setup(
+        "<html><body><p>" + " ".join(f"Regel{index}" for index in range(400)) + "</p></body></html>")
+    entries = [{
+        "concept_id": str(index), "revision_id": str(index), "source_term": f"Regel{index}",
+        "target_term": "zasada", "sense": "", "match_policy": "preferred", "accepted_target_forms": [],
+        "source_forms": [f"Regel{index}"], "notes": "x" * 900, "authority": "model_advisory",
+    } for index in range(400)]
+    written = []
+
+    def counted(value):
+        if "terms" in value:
+            written.append(len(value["terms"]))
+        return canonical_json(value)
+    monkeypatch.setattr(sys.modules[build_glossary_slot.__module__], "canonical_json", counted)
+
+    slot = build_glossary_slot(
+        record, plan, _window(plan, start=0, end=1), entries=entries, inflected=True)
+
+    content = json.loads(slot.content)
+    kept = len(content["terms"])
+    assert content["omitted_terms"] == 400 - kept
+    assert len(slot.content) <= MAX_WINDOW_CHARS < len(slot.content) + 1000
+    assert len(written) < 4 and written[-1] == kept
 
 
 def test_sense_whitespace_case_insensitive_duplicate(app):
@@ -802,7 +852,7 @@ def test_nfkc_duplicate_fence_and_human_lock(app):
 def test_myanmar_extension_ranges_exclude_bamum():
     import unicodedata
 
-    from iarf_assistant.addons.translator.working_glossary import (
+    from iarf_assistant.addons.translator.term_matching import (
         _has_unspaced_script,
     )
     # A6E0 is Bamum, not Myanmar; AA60/A9E0 are Myanmar extensions.

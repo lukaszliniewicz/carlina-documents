@@ -128,7 +128,6 @@ def _analysis_terminology_slot(
             or raw["scope"] != "document"
             or raw["status"] != "proposed"
             or not isinstance(links, list)
-            or len(links) > 128
             or any(
                 not isinstance(link, str)
                 or not link.strip()

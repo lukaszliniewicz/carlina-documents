@@ -106,12 +106,16 @@ Load section 2 of `SKILL.md` and the target-language file, not the whole skill.
 packet carries them verbatim, and a second version drifts.
 
 - **Check which context slots actually arrived.** When a packet does not fit its budget,
-  whole optional slots are dropped, research evidence first, then memory, precedents, linked
-  notes, the continuity excerpt, style brief and metadata. The source is never truncated, but
-  the style brief you are counting on may not be there. In passive mode a newly prepared
-  window names what was dropped in `request.dispatch.translator_context_omitted_slots`;
-  recover what you need through the review tools before translating (a dropped continuity
-  excerpt with `carlina_translator_context_get`, your pinned dossier from your own record).
+  whole optional slots are dropped: memory first, then precedents, linked notes and the
+  continuity excerpt. The source, the glossary, the standing decisions, the analysis and a
+  pinned dossier are never dropped. The last two arrive as the part that concerns the
+  window: entities that occur in its text, and the allusions, questions, note proposals and
+  references recorded for its blocks. So give `source_block_ids` wherever you can when you
+  write a dossier, and keep what every window must obey in `standing_decisions`. In passive
+  mode a newly prepared window names what was dropped in
+  `request.dispatch.translator_context_omitted_slots`; recover what you need through the
+  review tools before translating (a dropped continuity excerpt with
+  `carlina_translator_context_get`).
   Older packets carry no such list: read the packet, do not assume.
 - **Re-anchor at every boundary.** In self-contained mode the packet carries a bounded
   preceding excerpt: read its source and target before the first sentence of the window. In

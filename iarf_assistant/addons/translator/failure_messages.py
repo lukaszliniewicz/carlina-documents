@@ -61,7 +61,8 @@ def operation_failure(error: BaseException) -> tuple[str, str]:
     if code == "window-oversized-block":
         return (
             "The translation batch budget is too small for the next complete "
-            "block and its required context. Raise the budget and try again."
+            "block with its glossary and its analysis or research dossier. "
+            "Raise the budget and try again."
         ), "translation_batch_too_small"
     if code.startswith("target-document-"):
         message = f"This translation cannot be exported. {assembly_message(code)}"
