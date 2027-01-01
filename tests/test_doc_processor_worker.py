@@ -1178,6 +1178,7 @@ def test_final_worker_imports_issues_after_canonical_output_and_clears_checkpoin
             assert image_crop_sources == {}
             doc.output_html = "<main_content><p>canonical</p></main_content><footnotes></footnotes>"
             order.append("store")
+            return ()
 
         def import_issues(doc, captured_pages):
             assert doc.output_html is not None

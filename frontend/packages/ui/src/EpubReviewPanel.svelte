@@ -39,6 +39,7 @@
     "long-description-review": "Review the full description or diagram topology for equivalent information, separately from the short alt text.",
     "ace-findings": "Ace found accessibility issues in this review draft. Resolve them and run the required publishing check before release. A completed manual accessibility evaluation may also be needed.",
     "table-headers-missing": "Review the table’s header row or column.",
+    "figure-captions-merged": "This figure has several captions. They are exported as one.",
     "page-label-context": "Page navigation currently uses source PDF positions. Supply printed labels when known.",
     "language-needs-review": "The publication language is unknown. Correct the book details.",
     "generated-label-language": "Generated navigation labels use English for this edition’s language.",

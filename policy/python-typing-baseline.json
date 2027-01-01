@@ -62,32 +62,6 @@
         }
       }
     ],
-    "./iarf_assistant/addons/doc_processor/assembly_recovery.py": [
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 95,
-          "endColumn": 103,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 39,
-          "endColumn": 47,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 65,
-          "endColumn": 77,
-          "lineCount": 1
-        }
-      }
-    ],
     "./iarf_assistant/addons/doc_processor/document_review.py": [
       {
         "code": "reportArgumentType",
@@ -1708,22 +1682,6 @@
         "range": {
           "startColumn": 43,
           "endColumn": 48,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 16,
-          "endColumn": 26,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 27,
-          "endColumn": 32,
           "lineCount": 1
         }
       }
@@ -3910,78 +3868,6 @@
         "range": {
           "startColumn": 12,
           "endColumn": 23,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 12,
-          "endColumn": 23,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 15,
-          "endColumn": 40,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 15,
-          "endColumn": 40,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 15,
-          "endColumn": 40,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 15,
-          "endColumn": 40,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 38,
-          "endColumn": 55,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 38,
-          "endColumn": 55,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 38,
-          "endColumn": 55,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 38,
-          "endColumn": 55,
           "lineCount": 1
         }
       },

@@ -41,12 +41,15 @@ def register_recovery_tools(
     @server.tool(
         name="carlina_document_recover",
         description=(
-            "Inspect or recover a passive PDF list-assembly failure using retained page responses. "
-            "inspect returns coverage and a snapshot revision; fetch reads up to four selected page HTML/hash pairs. "
-            "preview checks topology-only repairs against expected_revision and returns a preview_token. "
+            "Turn a failed or suspended passive PDF run into a document from its accepted page responses, "
+            "whatever the error was. Every selected page needs an accepted response. "
+            "inspect returns coverage, excluded pages, any list conflict and a snapshot revision; fetch reads up to four selected page HTML/hash pairs. "
+            "preview checks optional topology-only repairs against expected_revision and returns a preview_token. "
             "apply requires that token, unchanged repairs, expected_revision and an idempotency_key. "
             "Each repair has page_number, expected_sha256 and html. Text, printed labels, notes and root ownership must be preserved. "
-            "Incomplete evidence, image-bearing pages and evaluator-finalized or duplicate-unit batches are outside this bounded recovery path. "
+            "Repeated ids and links without a target are repaired automatically and listed as reference_repairs. "
+            "A book with pictures returns state=queued while the worker cuts them out; repeat the same apply call until state=completed. "
+            "Incomplete pages and evaluator-finalized or duplicate-unit batches are outside this recovery path. "
             "The original failed execution and accepted responses remain immutable; successful recovery records a new completed execution."
         ),
     )

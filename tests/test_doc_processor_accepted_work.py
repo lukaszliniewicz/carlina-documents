@@ -1,0 +1,395 @@
+"""A book whose pages are all accepted becomes a document, whatever happens last."""
+
+from __future__ import annotations
+
+import errno
+import sqlite3
+
+import pytest
+from bs4 import BeautifulSoup
+from passive_run_support import ISSUES_POLICY, page_html, passive_run
+from sqlalchemy.exc import OperationalError
+from test_doc_processor_assembly_recovery import (
+    AssemblyRecoveryService,
+    DocProcessorMcpServiceError,
+)
+from test_doc_processor_execution_recovery import suspend_execution
+from test_doc_processor_issue_ledger import IssueLedgerService
+from test_doc_processor_recovery_fences import JobRetryLaterError
+from test_doc_processor_resume_integration import (
+    McpExecution,
+    PdfParser,
+    db,
+    resume_execution,
+    worker,
+)
+
+PICTURES = {"extract_images": True, "correct_images": True}
+MAP = (
+    '<figure><img src="[100, 100, 500, 500]" alt="Map"/>'
+    "<figcaption>A <i>map</i></figcaption></figure>"
+)
+FIRST = (
+    '<p>See <a href="#chapter-9">chapter 9</a>.</p>'
+    '<p id="rule">First rule, see <a href="#rule">above</a>.</p>'
+)
+LAST = '<p id="rule">Last rule, see <a href="#rule">above</a>.</p>'
+
+
+def _book(run, *, picture=False):
+    run.answers = {
+        1: page_html("<p>Page one.</p>" + (MAP if picture else "") + FIRST),
+        4: page_html("<p>Page four.</p>" + LAST),
+    }
+
+
+def _check_repaired(document):
+    html = document.output_html
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup.get_text(" ", strip=True)
+    for passage in ("See chapter 9", "First rule", "Last rule", "passage number 2"):
+        assert passage in text
+    assert "#chapter-9" not in html
+    first, last = (
+        link for link in soup.find_all("a") if link.get_text(strip=True) == "above"
+    )
+    assert first["href"] == "#rule"
+    assert last["href"] == "#rule-p4"
+    assert last.parent["id"] == "rule-p4"
+
+
+@pytest.fixture
+def plain(tmp_path):
+    with passive_run(tmp_path, pages=4, batches=[(1, 2), (3, 4)]) as run:
+        yield run
+
+
+@pytest.fixture
+def illustrated(tmp_path):
+    with passive_run(
+        tmp_path, pages=4, batches=[(1, 2), (3, 4)], pdf_options=PICTURES
+    ) as run:
+        yield run
+
+
+def _service(run):
+    return AssemblyRecoveryService(run.service())
+
+
+def _break_last_step(monkeypatch, error):
+    """Make the last step of the run fail; return the way to repair it."""
+
+    original = worker._store_semantic_output
+
+    def broken(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(worker, "_store_semantic_output", broken)
+    return lambda: monkeypatch.setattr(worker, "_store_semantic_output", original)
+
+
+def _locked():
+    return OperationalError(
+        "UPDATE", {}, sqlite3.OperationalError("database is locked")
+    )
+
+
+def test_a_dead_link_and_a_repeated_id_do_not_lose_the_book(plain):
+    _book(plain)
+    plain.extract()
+    document, execution = plain.state()
+    assert document.error_message is None
+    assert (document.status, execution.status) == ("completed", "completed")
+    _check_repaired(document)
+    check = plain.service().job_projection("synthetic")["assembly_check"]
+    assert "references_repaired" in check["advisories"]
+    assert check["reference_repairs"] == [
+        {"code": "repeated_id_renamed", "page": 4},
+        {"code": "dead_link_removed", "page": 1},
+    ]
+
+
+def test_a_book_with_pictures_is_repaired_after_the_review(illustrated):
+    _book(illustrated, picture=True)
+    illustrated.extract()
+    assert illustrated.state()[0].status == "reviewing_images"
+    illustrated.finish_review(illustrated.review_pictures())
+    document, execution = illustrated.state()
+    assert document.error_message is None
+    assert (document.status, execution.status) == ("completed", "completed")
+    _check_repaired(document)
+    assert "<figcaption>A <i>map</i></figcaption>" in document.output_html
+    assert '<img alt="Map" src="/uploads/1/' in document.output_html
+
+
+def test_a_dead_link_is_listed_as_an_issue_of_its_page(tmp_path):
+    with passive_run(
+        tmp_path,
+        pages=4,
+        batches=[(1, 4)],
+        settings={"mcp_extraction_issues_policy": ISSUES_POLICY},
+    ) as run:
+        _book(run)
+        run.extract()
+        document, _ = run.state()
+        assert document.error_message is None
+        listed = IssueLedgerService(run.service()).list("synthetic")["items"]
+        assert [
+            (item["page_number"], item["report"]["excerpt"]) for item in listed
+        ] == [(1, "chapter 9")]
+
+
+def test_a_locked_database_after_the_review_postpones_the_job(illustrated, monkeypatch):
+    _book(illustrated, picture=True)
+    illustrated.extract()
+    payload = illustrated.review_pictures()
+    repair = _break_last_step(monkeypatch, _locked())
+    with pytest.raises(JobRetryLaterError):
+        illustrated.finish_review(payload)
+    document, execution = illustrated.state()
+    assert document.status == "processing"
+    assert execution.status not in {"failed", "suspended"}
+    repair()
+    illustrated.finish_review(payload)
+    document, execution = illustrated.state()
+    assert (document.status, execution.status) == ("completed", "completed")
+
+
+def test_a_full_disk_after_the_review_suspends_and_needs_no_second_review(
+    illustrated, monkeypatch
+):
+    _book(illustrated, picture=True)
+    illustrated.extract()
+    payload = illustrated.review_pictures()
+    repair = _break_last_step(monkeypatch, OSError(errno.ENOSPC, "No space left"))
+    illustrated.finish_review(payload)
+    document, execution = illustrated.state()
+    assert (document.status, execution.status) == ("suspended", "suspended")
+    repair()
+    resumed = resume_execution(
+        illustrated.service(), illustrated.execution_id, "after-cleaning-up"
+    )
+    job = illustrated.work_off()
+    assert job["task_name"] == "resume_pdf_parsing"
+    assert illustrated.queue.get_status(resumed["queue_job_id"]) == job
+    document, execution = illustrated.state()
+    assert document.error_message is None
+    assert (document.status, execution.status) == ("completed", "completed")
+
+
+@pytest.mark.parametrize("picture", [False, True])
+def test_a_stranded_run_is_recovered_whatever_the_error_was(
+    tmp_path, monkeypatch, picture
+):
+    with passive_run(
+        tmp_path,
+        pages=4,
+        batches=[(1, 2), (3, 4)],
+        pdf_options=PICTURES if picture else None,
+    ) as run:
+        _book(run, picture=picture)
+        repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+        with pytest.raises(ValueError, match="unforeseen"):
+            run.extract()
+            run.finish_review(run.review_pictures())
+        repair()
+        document, execution = run.state()
+        assert (document.status, execution.status) == ("error", "failed")
+        offered = run.service().job_projection("synthetic")["assembly_recovery"]
+        assert offered["call"]["tool"] == "carlina_document_recover"
+
+        service = _service(run)
+        inspected = service.run(run.execution_id)
+        assert inspected["ready"] is True
+        assert inspected["pictures"] == int(picture)
+        revision = inspected["snapshot_revision"]
+        preview = service.run(run.execution_id, "preview", expected_revision=revision)
+        request = {
+            "expected_revision": revision,
+            "preview_token": preview["preview_token"],
+            "idempotency_key": "rescue",
+        }
+        applied = service.run(run.execution_id, "apply", **request)
+        if picture:
+            assert applied["state"] == "queued"
+            assert run.state()[0].status == "error"
+            assert (
+                service.run(run.execution_id, "apply", **request)["state"] == "queued"
+            )
+            assert run.work_off()["status"] == "completed"
+            applied = service.run(run.execution_id, "apply", **request)
+        assert applied["state"] == "completed"
+        document, execution = run.state()
+        assert document.status == "completed"
+        assert document.error_message is None
+        assert execution.status == "failed"
+        _check_repaired(document)
+        successor = db.session.get(McpExecution, applied["new_execution_id"])
+        assert successor is not None
+        assert successor.status == "completed"
+        if picture:
+            assert '<img alt="Map" src="/uploads/1/' in document.output_html
+            assert document.settings["image_crops"]
+
+
+def test_corrections_from_the_picture_review_survive_a_recovery(
+    illustrated, monkeypatch
+):
+    _book(illustrated, picture=True)
+    illustrated.extract()
+
+    def correct(review):
+        (image,) = review[0]["images"]
+        image["bbox"] = [200, 200, 600, 600]
+
+    payload = illustrated.review_pictures(correct)
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+    fetched = _service(illustrated).run(
+        illustrated.execution_id, "fetch", page_numbers=[1]
+    )
+    assert 'src="[200.0, 200.0, 600.0, 600.0]"' in fetched["pages"][0]["html"]
+
+
+def test_a_failed_picture_job_says_so_and_a_new_key_starts_another(
+    illustrated, monkeypatch
+):
+    _book(illustrated, picture=True)
+    illustrated.extract()
+    payload = illustrated.review_pictures()
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+
+    def apply(key):
+        service = _service(illustrated)
+        revision = service.run(illustrated.execution_id)["snapshot_revision"]
+        preview = service.run(
+            illustrated.execution_id, "preview", expected_revision=revision
+        )
+        return service.run(
+            illustrated.execution_id,
+            "apply",
+            expected_revision=revision,
+            preview_token=preview["preview_token"],
+            idempotency_key=key,
+        )
+
+    original = PdfParser._render_page_to_png
+
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("/private/path/of/the/page")
+
+    monkeypatch.setattr(PdfParser, "_render_page_to_png", unreadable)
+    assert apply("first")["state"] == "queued"
+    assert illustrated.work_off()["status"] == "failed"
+    with pytest.raises(DocProcessorMcpServiceError) as failed:
+        apply("first")
+    assert failed.value.code == "recovery_failed"
+    assert "private" not in failed.value.detail
+    assert illustrated.state()[0].status == "error"
+
+    monkeypatch.setattr(PdfParser, "_render_page_to_png", original)
+    assert apply("second")["state"] == "queued"
+    read_status = illustrated.queue.get_status
+
+    def finish_first(job_id):
+        """The worker finishes while the repeated call is still being answered."""
+
+        monkeypatch.setattr(illustrated.queue, "get_status", read_status)
+        illustrated.work_off()
+        return read_status(job_id)
+
+    monkeypatch.setattr(illustrated.queue, "get_status", finish_first)
+    assert apply("second")["state"] == "completed"
+    assert illustrated.state()[0].status == "completed"
+
+
+def test_a_run_whose_replay_was_refused_is_offered_recovery(plain):
+    _book(plain)
+    for _ in range(2):
+        assert plain.poll() is None
+        plain.answer_all()
+    document, _ = plain.state()
+    assert suspend_execution(
+        document.id,
+        plain.execution_id,
+        "initial",
+        {"error_code": "recovery_replay_conflict"},
+    )
+    product = plain.service().job_projection("synthetic")
+    assert product["recovery"]["resumable"] is False
+    assert product["recovery"]["call"]["tool"] == "carlina_document_recover"
+    assert product["assembly_recovery"]["supported"] is True
+    assert _service(plain).run(plain.execution_id)["ready"] is True
+
+
+def test_a_run_that_left_pages_out_is_recovered_without_them(tmp_path, monkeypatch):
+    with passive_run(
+        tmp_path,
+        pages=5,
+        batches=[(1, 2), (3, 5)],
+        pdf_options={"excluded_pages": [2, 4]},
+    ) as run:
+        run.answers = {1: page_html("<p>Page one.</p>")}
+        repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+        with pytest.raises(ValueError, match="unforeseen"):
+            run.extract()
+        repair()
+        inspected = _service(run).run(run.execution_id)
+        assert inspected["ready"] is True
+        assert inspected["validated_pages"] == 3
+        assert inspected["excluded_pages"] == [3, 5]
+
+
+def test_a_run_with_an_open_page_is_not_recoverable(plain, monkeypatch):
+    _book(plain)
+    assert plain.poll() is None
+    plain.answer_all()
+    document, execution = plain.state()
+    worker._mark_document_error(
+        document.id,
+        ValueError("something unforeseen"),
+        payload={"mcp_execution_id": execution.id},
+        job_id="initial",
+    )
+    assert "assembly_recovery" not in plain.service().job_projection("synthetic")
+    with pytest.raises(DocProcessorMcpServiceError) as refused:
+        _service(plain).run(plain.execution_id)
+    assert refused.value.code == "recovery_incomplete"
+
+
+def test_a_checkpoint_from_an_older_version_does_not_block_recovery(plain, monkeypatch):
+    _book(plain)
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        plain.extract()
+    repair()
+    document, _ = plain.state()
+    state = dict(document.settings["pdf_state"])
+    state["html_parts"] = [page_html("<p>Page one, cut short.</p>"), None, None, None]
+    document.settings = {**document.settings, "pdf_state": state}
+    db.session.commit()
+    fetched = _service(plain).run(plain.execution_id, "fetch", page_numbers=[1])
+    assert "First rule" in fetched["pages"][0]["html"]
+
+
+def test_a_finished_managed_run_is_kept_when_the_pause_comes_too_late(
+    plain, monkeypatch
+):
+    document, _ = plain.state()
+    settings = {**document.settings, "active_job_id": "managed"}
+    for key in ("mcp_execution_id", "mcp_execution_mode"):
+        settings.pop(key)
+    document.settings = settings
+    document.status = "pausing"
+    db.session.commit()
+    assert worker._reserve_document_result_persistence(document, {}, "managed")
+    db.session.rollback()
+    assert worker._mark_document_error(
+        "synthetic", ValueError("too late"), payload={}, job_id="managed"
+    )
+    assert plain.state()[0].status == "error"

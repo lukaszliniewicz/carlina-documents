@@ -1,0 +1,454 @@
+"""Repair references that only break when the pages of a book are joined.
+
+Every page is checked before it is accepted, but a page cannot show that its id
+occurs on another page as well, or that the chapter it links to was never
+marked. Such a fault must not cost the whole book. The repairs keep all text,
+and each one is reported with its page.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
+from typing import Any
+
+from bs4 import BeautifulSoup
+from bs4.element import AttributeValueList, Tag
+
+from carlina.core.semantic_diagrams import (
+    DIAGRAM_CLASS,
+    LABELS_CLASS,
+    MAX_DIAGRAMS,
+    TEMPLATE_CLASS,
+    diagnose_mermaid_diagrams,
+)
+from carlina.core.semantic_images import (
+    IMAGE_ALT_CLASS,
+    IMAGE_DESCRIPTION_CLASS,
+    IMAGE_DESCRIPTION_LINK_CLASS,
+    MAX_IMAGE_DESCRIPTIONS,
+    diagnose_image_descriptions,
+)
+
+from .extraction_issues import MAX_ISSUE_REPORTS_PER_PAGE
+from .parsers.semantic_validation import diagnose_source_toc_blocks
+from .semantic_document import (
+    SemanticDocumentResult,
+    canonicalize_document_html,
+    diagnose_semantic_export,
+    is_doc_endnote,
+    is_doc_noteref,
+    serialize_semantic_html,
+)
+
+MAX_IDENTIFIER_CHARS = 128
+MAX_EXCERPT_CHARS = 200
+_TOKEN_REFERENCES = ("aria-describedby", "aria-labelledby", "headers")
+
+# A renamed id changes nothing that a reader sees, so it is no issue to review.
+_ISSUE_REASONS = {
+    "dead_link_removed": (
+        "The link had no target anywhere in the document, so it was changed to plain text."
+    ),
+    "note_reference_released": (
+        "The note reference did not lead to a note with text, so it is no longer marked as one."
+    ),
+    "source_toc_released": (
+        "The printed table of contents was incomplete after the pages were joined, "
+        "so it is kept as ordinary content."
+    ),
+    "diagram_released": (
+        "The diagram could not be used in the joined document, so it is kept as ordinary content."
+    ),
+    "image_description_released": (
+        "The image description could not be used in the joined document, "
+        "so it is kept as ordinary content."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ReferenceRepair:
+    """One repair; ``page`` is the physical page, if the document has pages."""
+
+    code: str
+    page: int | None = None
+    excerpt: str = ""
+
+
+def canonicalize_complete_document(
+    html: str, *, user_id: int, source_file_path: str | None
+) -> tuple[SemanticDocumentResult, tuple[ReferenceRepair, ...]]:
+    """Canonicalize finished output, repairing it only if it needs that."""
+
+    result = canonicalize_document_html(
+        html, user_id=user_id, source_file_path=source_file_path
+    )
+    if not result.errors and not diagnose_semantic_export(
+        BeautifulSoup(result.html, "html.parser")
+    ):
+        return result, ()
+    repaired, repairs = repair_document_references(result.html)
+    final = canonicalize_document_html(
+        repaired, user_id=user_id, source_file_path=source_file_path
+    )
+    notes = [
+        {
+            "level": "warning",
+            "code": repair.code,
+            **({"page": str(repair.page)} if repair.page else {}),
+        }
+        for repair in repairs
+    ]
+    earlier = [item for item in result.diagnostics if item["level"] == "warning"]
+    later = [item for item in final.diagnostics if item not in earlier]
+    return replace(final, diagnostics=(*notes, *later, *earlier)), repairs
+
+
+def repair_document_references(html: str) -> tuple[str, tuple[ReferenceRepair, ...]]:
+    """Return the document with unique ids and only links that lead somewhere."""
+
+    soup = BeautifulSoup(html, "html.parser")
+    pages = _Pages(soup)
+    repairs = [
+        *_rename_repeated_ids(soup, pages),
+        *_remove_dead_links(soup, pages),
+        *_release_false_note_references(soup, pages),
+        *_release_invalid_blocks(soup, pages),
+    ]
+    return serialize_semantic_html(soup), tuple(repairs)
+
+
+def with_repair_issues(
+    pages: Sequence[dict[str, Any]], repairs: Iterable[ReferenceRepair]
+) -> list[dict[str, Any]]:
+    """Add the repairs a reader would notice to the issues reported per page."""
+
+    issues: dict[int, list[dict[str, Any]]] = {
+        page["page_number"]: list(page["issues"]) for page in pages
+    }
+    for number, repair in enumerate(repairs, 1):
+        reason = _ISSUE_REASONS.get(repair.code)
+        if reason is None or repair.page is None:
+            continue
+        reports = issues.setdefault(repair.page, [])
+        if len(reports) < MAX_ISSUE_REPORTS_PER_PAGE:
+            reports.append(
+                {
+                    "key": f"assembly-{number}",
+                    "kind": "structure",
+                    "excerpt": repair.excerpt,
+                    "reason": reason,
+                    "suggested_readings": [],
+                    "references": [],
+                }
+            )
+    return [
+        {"page_number": page, "issues": reports}
+        for page, reports in sorted(issues.items())
+    ]
+
+
+class _Pages:
+    """Physical page of every element, read from the page markers."""
+
+    def __init__(self, soup: BeautifulSoup) -> None:
+        self._page_of: dict[int, int | None] = {}
+        page = None
+        notes: dict[str, Tag] = {}
+        references: dict[str, Tag] = {}
+        for tag in soup.find_all(True):
+            if _is_page_marker(tag):
+                number = _text(tag, "id").rpartition("-")[2]
+                page = int(number) if number.isdecimal() else page
+                # Elements that open with the marker begin on the new page too.
+                inner: Tag = tag
+                while inner.parent is not None and not _has_content_before(inner):
+                    inner = inner.parent
+                    self._page_of[id(inner)] = page
+            self._page_of[id(tag)] = page
+            if is_doc_endnote(tag):
+                notes.setdefault(_text(tag, "id"), tag)
+            elif is_doc_noteref(tag):
+                references.setdefault(_text(tag, "href").removeprefix("#"), tag)
+        # The notes stand together after the last page.
+        for identifier, note in notes.items():
+            reference = references.get(identifier)
+            of_note = self._page_of[id(reference)] if reference is not None else None
+            for tag in (note, *note.find_all(True)):
+                self._page_of[id(tag)] = of_note
+
+    def of(self, tag: Tag) -> int | None:
+        return self._page_of.get(id(tag))
+
+
+def _rename_repeated_ids(soup: BeautifulSoup, pages: _Pages) -> list[ReferenceRepair]:
+    owners: dict[str, list[Tag]] = {}
+    for tag in soup.find_all(id=True):
+        owners.setdefault(_text(tag, "id"), []).append(tag)
+    repeated = {name: tags for name, tags in owners.items() if len(tags) > 1}
+    if not repeated:
+        return []
+    # Say which element each reference means while the old ids still stand.
+    follow = list(_references(soup, repeated, pages))
+    taken = set(owners)
+    renamed: set[int] = set()
+    repairs: list[ReferenceRepair] = []
+    for name, tags in repeated.items():
+        keep = next((tag for tag in tags if _is_page_marker(tag)), tags[0])
+        for tag in tags:
+            if tag is keep or id(tag) in renamed:
+                continue
+            # The labels of a diagram carry the id of their figure.
+            figure = tag.find_parent("figure", class_=DIAGRAM_CLASS)
+            owner = (
+                figure
+                if figure is not None and name.startswith(f"{_text(figure, 'id')}--")
+                else tag
+            )
+            _rename(owner, pages.of(owner), taken, renamed)
+            repairs.append(ReferenceRepair("repeated_id_renamed", pages.of(tag)))
+    for update in follow:
+        update()
+    return repairs
+
+
+def _rename(owner: Tag, page: int | None, taken: set[str], renamed: set[int]) -> None:
+    old = _text(owner, "id")
+    parts = (
+        [
+            tag
+            for tag in owner.find_all(id=True)
+            if _text(tag, "id").startswith(f"{old}--")
+        ]
+        if _has_class(owner, DIAGRAM_CLASS)
+        else []
+    )
+    endings = ["", *(_text(tag, "id").removeprefix(old) for tag in parts)]
+    room = MAX_IDENTIFIER_CHARS - max(map(len, endings))
+    suffix = f"-p{page}" if page else "-2"
+    number = 2
+    while any(
+        f"{old[: room - len(suffix)]}{suffix}{ending}" in taken for ending in endings
+    ):
+        number += 1
+        suffix = f"-p{page}-{number}" if page else f"-{number}"
+    for tag, ending in zip((owner, *parts), endings, strict=True):
+        tag["id"] = f"{old[: room - len(suffix)]}{suffix}{ending}"
+        taken.add(_text(tag, "id"))
+        renamed.add(id(tag))
+
+
+def _references(
+    soup: BeautifulSoup, repeated: dict[str, list[Tag]], pages: _Pages
+) -> Iterable[Callable[[], None]]:
+    """Yield one update for every attribute that names a repeated id."""
+
+    for tag in soup.find_all(True):
+        target = _text(tag, "href")
+        if target.startswith("#") and target[1:] in repeated:
+            owner = _meant(tag, repeated[target[1:]], pages)
+
+            def update_link(tag: Tag = tag, owner: Tag = owner) -> None:
+                tag["href"] = f"#{_text(owner, 'id')}"
+
+            yield update_link
+        for attribute in _TOKEN_REFERENCES:
+            tokens = _text(tag, attribute).split()
+            if not repeated.keys() & set(tokens):
+                continue
+            named = [
+                _meant(tag, repeated[token], pages) if token in repeated else token
+                for token in tokens
+            ]
+
+            def update_tokens(
+                tag: Tag = tag,
+                attribute: str = attribute,
+                named: Sequence[Tag | str] = named,
+            ) -> None:
+                tag[attribute] = " ".join(
+                    _text(item, "id") if isinstance(item, Tag) else item
+                    for item in named
+                )
+
+            yield update_tokens
+
+
+def _meant(reference: Tag, candidates: list[Tag], pages: _Pages) -> Tag:
+    """Choose the element a reference means: same figure or table, page, first."""
+
+    if is_doc_noteref(reference):
+        candidates = [tag for tag in candidates if is_doc_endnote(tag)] or candidates
+    for scope in (reference, *reference.parents):
+        if scope.name in {"figure", "table"}:
+            for tag in candidates:
+                if any(parent is scope for parent in (tag, *tag.parents)):
+                    return tag
+    page = pages.of(reference)
+    return next((tag for tag in candidates if pages.of(tag) == page), candidates[0])
+
+
+def _remove_dead_links(soup: BeautifulSoup, pages: _Pages) -> list[ReferenceRepair]:
+    targets = {_text(tag, "id") for tag in soup.find_all(id=True)}
+    # Older books mark a place with <a name>.
+    for anchor in soup.find_all("a", attrs={"name": True}):
+        name = _text(anchor, "name")
+        if name not in targets and not anchor.get("id"):
+            anchor["id"] = name
+            targets.add(name)
+    repairs: list[ReferenceRepair] = []
+    for link in soup.find_all("a", href=True):
+        target = _text(link, "href")
+        if not target.startswith("#") or target[1:] in targets:
+            continue
+        repairs.append(
+            ReferenceRepair("dead_link_removed", pages.of(link), _excerpt(link))
+        )
+        _drop_note_role(link)
+        for attribute in ("href", "name", "rel", "target"):
+            link.attrs.pop(attribute, None)
+        if link.attrs:
+            link.name = "span"
+        else:
+            link.unwrap()
+    return repairs
+
+
+def _release_false_note_references(
+    soup: BeautifulSoup, pages: _Pages
+) -> list[ReferenceRepair]:
+    targets = {_text(tag, "id"): tag for tag in soup.find_all(id=True)}
+    repairs: list[ReferenceRepair] = []
+    for reference in soup.find_all(is_doc_noteref):
+        href = _text(reference, "href")
+        note = targets.get(href[1:]) if href.startswith("#") else None
+        if (
+            note is not None
+            and is_doc_endnote(note)
+            and note.get_text(strip=True)
+            and reference.get_text(strip=True)
+        ):
+            continue
+        _drop_note_role(reference)
+        repairs.append(
+            ReferenceRepair(
+                "note_reference_released", pages.of(reference), _excerpt(reference)
+            )
+        )
+    return repairs
+
+
+def _drop_note_role(tag: Tag) -> None:
+    for attribute, name in (
+        ("role", "doc-noteref"),
+        ("epub:type", "noteref"),
+        ("class", "footnote-ref"),
+    ):
+        _remove_tokens(tag, attribute, {name})
+
+
+_BLOCKS: tuple[
+    tuple[str, frozenset[str], int | None, Callable[[BeautifulSoup], Sequence[str]]],
+    ...,
+] = (
+    (
+        "source_toc_released",
+        frozenset({"source-toc"}),
+        None,
+        diagnose_source_toc_blocks,
+    ),
+    (
+        "image_description_released",
+        frozenset(
+            {IMAGE_ALT_CLASS, IMAGE_DESCRIPTION_CLASS, IMAGE_DESCRIPTION_LINK_CLASS}
+        ),
+        MAX_IMAGE_DESCRIPTIONS,
+        diagnose_image_descriptions,
+    ),
+    (
+        "diagram_released",
+        frozenset({DIAGRAM_CLASS, TEMPLATE_CLASS, LABELS_CLASS}),
+        MAX_DIAGRAMS,
+        diagnose_mermaid_diagrams,
+    ),
+)
+
+
+def _release_invalid_blocks(
+    soup: BeautifulSoup, pages: _Pages
+) -> list[ReferenceRepair]:
+    """Keep a marked block that breaks its own rules as ordinary content."""
+
+    repairs: list[ReferenceRepair] = []
+    for code, markers, limit, diagnose in _BLOCKS:
+        for release_all in (False, True):
+            if not diagnose(soup):
+                break
+            valid = 0
+            for block in _marked_blocks(soup, markers):
+                if (
+                    not release_all
+                    and (limit is None or valid < limit)
+                    and not diagnose(BeautifulSoup(str(block), "html.parser"))
+                ):
+                    valid += 1
+                    continue
+                for tag in (block, *block.find_all(True)):
+                    _remove_tokens(tag, "class", markers)
+                repairs.append(ReferenceRepair(code, pages.of(block), _excerpt(block)))
+    return repairs
+
+
+def _marked_blocks(soup: BeautifulSoup, markers: frozenset[str]) -> list[Tag]:
+    """Return each figure that holds a marker, or the marked element itself."""
+
+    blocks: dict[int, Tag] = {}
+    for tag in soup.find_all(True):
+        if markers & set(_text(tag, "class").split()):
+            block = tag if tag.name == "figure" else tag.find_parent("figure") or tag
+            blocks.setdefault(id(block), block)
+    return list(blocks.values())
+
+
+def _remove_tokens(tag: Tag, attribute: str, names: Iterable[str]) -> None:
+    tokens = _text(tag, attribute).split()
+    kept = [token for token in tokens if token not in names]
+    if not kept:
+        tag.attrs.pop(attribute, None)
+    elif len(kept) < len(tokens):
+        tag[attribute] = (
+            AttributeValueList(kept) if attribute == "class" else " ".join(kept)
+        )
+
+
+def _has_content_before(tag: Tag) -> bool:
+    return any(
+        bool(node.find("img") or node.name == "img" or node.get_text(strip=True))
+        if isinstance(node, Tag)
+        else bool(str(node).strip())
+        for node in tag.previous_siblings
+    )
+
+
+def _is_page_marker(tag: Tag) -> bool:
+    return _has_class(tag, "pagebreak") and _text(tag, "id").startswith("doc-page-")
+
+
+def _has_class(tag: Tag, name: str) -> bool:
+    return name in _text(tag, "class").split()
+
+
+def _text(tag: Tag, attribute: str) -> str:
+    value = tag.get(attribute)
+    return " ".join(value) if isinstance(value, list) else str(value or "")
+
+
+def _excerpt(tag: Tag) -> str:
+    text = " ".join(tag.get_text(" ", strip=True).split())
+    return "".join(
+        character
+        for character in text[:MAX_EXCERPT_CHARS]
+        if unicodedata.category(character) not in {"Cc", "Cs"}
+    )

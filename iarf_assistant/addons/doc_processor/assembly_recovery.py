@@ -1,4 +1,10 @@
-"""Bounded, evidence-fenced assembly of completed passive PDF page batches."""
+"""Bounded, evidence-fenced assembly of completed passive PDF page batches.
+
+A passive run that failed or was suspended can become a document when every
+selected page has a valid accepted answer. The error that stopped it does not
+matter. The run and its answers stay as they are; the result belongs to a new
+completed execution.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +12,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,7 +29,12 @@ from ...core.mcp_jobs import McpWorkError
 from ...extensions import db
 from ...models import McpExecution, McpWorkItem
 from .batching import normalize_document_batch_plan
-from .execution_recovery import _contract, _matches_source, settings_fingerprint
+from .execution_recovery import (
+    _contract,
+    _matches_source,
+    selected_pages,
+    settings_fingerprint,
+)
 from .format_utils import html_to_markdown_on_the_fly
 from .issue_ledger import import_extraction_issues
 from .knowledge_adapter import sync_processed_document_source
@@ -32,18 +43,34 @@ from .mcp_service import DocProcessorMcpService, DocProcessorMcpServiceError
 from .models import ProcessedDocument
 from .note_arrangement import note_arrangement_enabled
 from .page_batch_response import parse_page_batch_response_details
+from .parsers.assembly_report import (
+    ASSEMBLY_REPORT_SETTING,
+    AssemblyReport,
+    finish_assembly_report,
+)
 from .parsers.pdf_utils import concatenate_html_pages, normalize_extracted_page_html
 from .passive_preflight import validate_page_declaration
-from .semantic_document import canonicalize_document_html, semantic_settings
+from .pdf_recovery import is_complete_pdf_image_review_state
+from .reference_repair import (
+    ReferenceRepair,
+    canonicalize_complete_document,
+    with_repair_issues,
+)
+from .semantic_document import SemanticDocumentResult, semantic_settings
 
-_ERRORS = frozenset(
+_LIST_CONFLICTS = frozenset(
     {"list-continuation-style-conflict", "list-continuation-ordinal-conflict"}
 )
 _MAX_PAGE = 256 * 1024
 _MAX_REPAIR = 1024 * 1024
 _MAX_FETCH = 1024 * 1024
 _MAX_SNAPSHOT = 20 * 1024 * 1024
+_MAX_LISTED_REPAIRS = 50
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+
+# Takes the pages of the document, cuts out their pictures and returns the
+# pages with file references and the source box of each file.
+CropPictures = Callable[[list[str]], tuple[list[str], dict[str, Any]]]
 
 
 class AssemblyRecoveryError(DocProcessorMcpServiceError):
@@ -133,6 +160,8 @@ def _protected_lineage(tag: Tag) -> tuple:
 def _topology_signature(html: str) -> tuple:
     """Freeze visible and protected evidence while permitting list relocation.
 
+    A picture has no text of its own, so its place in the text is kept too.
+
     Each item is matched in source order with its effective style and ordinal.
     Wrapper splitting may duplicate an otherwise identical list declaration.
     """
@@ -140,6 +169,13 @@ def _topology_signature(html: str) -> tuple:
     if any(not tag.find("li", recursive=False) for tag in soup.find_all(["ol", "ul"])):
         raise _error("invalid_repair", "Empty list wrappers cannot be recovered.")
     visible = _raw_text_nodes(soup)
+    pictures = []
+    passed = 0
+    for node in soup.descendants:
+        if isinstance(node, NavigableString):
+            passed += sum(map(len, _raw_text_nodes(node)))
+        elif isinstance(node, Tag) and node.name == "img":
+            pictures.append((_attributes(node), passed))
     protected = []
     for tag in soup.find_all(True):
         if tag.name in {"ol", "ul", "li"}:
@@ -166,7 +202,31 @@ def _topology_signature(html: str) -> tuple:
         items.append((tag.name, _attributes(tag, omit_continuation=True),
                       _protected_lineage(tag), parent.name, wrapper_attrs,
                       own_ordinal, direct_label))
-    return visible, tuple(protected), tuple(items)
+    return visible, tuple(protected), tuple(items), tuple(pictures)
+
+
+def _without_pictures(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all(["figure", "img"]):
+        tag.decompose()
+    return "".join(str(soup).split())
+
+
+def _checkpoint_page(checkpoint: object, accepted: str, *, reviewed: bool) -> str:
+    """Choose between a stored page and the same page from its accepted answer.
+
+    The accepted answer is the evidence. A stored page counts when it is that
+    answer, or differs only in the pictures that somebody reviewed. Anything
+    else was written by an earlier version and is replaced.
+    """
+
+    if not isinstance(checkpoint, str) or not checkpoint.strip():
+        return accepted
+    if normalize_extracted_page_html(checkpoint) == accepted or (
+        reviewed and _without_pictures(checkpoint) == _without_pictures(accepted)
+    ):
+        return checkpoint
+    return accepted
 
 
 @dataclass(frozen=True)
@@ -180,10 +240,21 @@ class _Snapshot:
     revision: str
     batch_count: int
     boundary_flags: dict
+    page_count: int
+    pictures: int
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    document: SemanticDocumentResult
+    changed: list[int]
+    reference_repairs: tuple[ReferenceRepair, ...]
+    assembly_report: dict[str, Any] | None
+    image_crops: dict[str, Any]
 
 
 class AssemblyRecoveryService:
-    """Owner-scoped, no-provider recovery of a failed assembly stage."""
+    """Owner-scoped, no-provider recovery of a run whose pages are all accepted."""
 
     def __init__(self, documents: DocProcessorMcpService):
         self.documents = documents
@@ -198,16 +269,10 @@ class AssemblyRecoveryService:
         ) or execution.resource_id != document.id:
             raise _error("execution_conflict", "Execution is not a passive document run.")
         settings = document.settings if isinstance(document.settings, dict) else {}
-        reason = (settings.get("mcp_recovery") or {}).get("reason")
-        suspended_reason = (str(reason.get("error_code") or "").replace("_", "-")
-                            if isinstance(reason, Mapping) else None)
-        if not (
-            (execution.status == "failed" and document.status == "error"
-             and str(document.error_message or "") in _ERRORS)
-            or (execution.status == "suspended" and document.status == "suspended"
-                and suspended_reason in _ERRORS)
-        ):
-            raise _error("recovery_unavailable", "This execution has no eligible assembly conflict.")
+        if (execution.status, document.status) not in {
+            ("failed", "error"), ("suspended", "suspended")
+        }:
+            raise _error("recovery_unavailable", "Only a failed or suspended execution can be recovered.")
         binding = settings.get("mcp_execution_id") or settings.get("mcp_last_execution_id")
         if binding != execution.id or settings.get("active_job_id"):
             raise _error("execution_conflict", "Document execution binding changed.")
@@ -240,10 +305,14 @@ class AssemblyRecoveryService:
         if type(page_count) is not int or page_count < 1:
             raise _error("source_unavailable", "PDF page count is unavailable.")
         batches = normalized["batches"] if normalized else []
-        covered = [number for batch in batches
-                   for number in range(batch["start_page"], batch["end_page"] + 1)]
-        if covered != list(range(1, page_count + 1)):
-            raise _error("recovery_incomplete", "Batch plan does not cover every physical page.")
+        selected_numbers = selected_pages(settings, page_count) or set(range(1, page_count + 1))
+        batch_pages = {
+            batch["batch_id"]: [number for number in range(batch["start_page"], batch["end_page"] + 1)
+                                if number in selected_numbers]
+            for batch in batches
+        }
+        if selected_numbers != {number for numbers in batch_pages.values() for number in numbers}:
+            raise _error("recovery_incomplete", "Batch plan does not cover every selected page.")
         rows = McpWorkItem.query.filter_by(execution_id=execution.id, dispatch_phase="page_extraction").all()
         by_batch: dict[str, list[McpWorkItem]] = {batch["batch_id"]: [] for batch in batches}
         for row in rows:
@@ -257,6 +326,9 @@ class AssemblyRecoveryService:
         size = 0
         response_bytes = 0
         for batch in batches:
+            numbers = batch_pages[batch["batch_id"]]
+            if not numbers:
+                continue
             entries = by_batch[batch["batch_id"]]
             completed_units = [row.unit_index for row in entries if row.state == "completed"]
             if len(completed_units) != len(set(completed_units)):
@@ -284,7 +356,6 @@ class AssemblyRecoveryService:
             content = accepted.get("content") if isinstance(accepted, dict) else None
             if not isinstance(content, str):
                 raise _error("recovery_incomplete", "Accepted page response is invalid.")
-            numbers = list(range(batch["start_page"], batch["end_page"] + 1))
             try:
                 parsed = parse_page_batch_response_details(
                     content, numbers,
@@ -298,8 +369,6 @@ class AssemblyRecoveryService:
                 if not declaration.valid:
                     raise _error("recovery_incomplete", "Accepted page declaration is invalid.")
                 html = declaration.normalized_html or ""
-                if BeautifulSoup(html, "html.parser").find(["img", "figure"]):
-                    raise _error("recovery_incomplete", "Page image evidence requires normal review.")
                 size += len(html.encode("utf-8"))
                 if size + response_bytes > _MAX_SNAPSHOT:
                     raise _error("recovery_too_large", "Recovery snapshot exceeds 20 MiB.")
@@ -308,14 +377,16 @@ class AssemblyRecoveryService:
                 issues.append({"page_number": number, "issues": list(page.issues)})
         state = settings.get("pdf_state")
         parts = state.get("html_parts") if isinstance(state, dict) else None
-        if not isinstance(parts, list) or len(parts) != page_count:
-            raise _error("recovery_incomplete", "Page checkpoint does not match source count.")
-        for number, checkpoint in enumerate(parts, 1):
-            if checkpoint is None:
-                continue
-            if not isinstance(checkpoint, str) or normalize_extracted_page_html(checkpoint) != pages[number]:
-                raise _error("recovery_incomplete", "Checkpoint differs from accepted page evidence.")
-            pages[number] = checkpoint
+        if isinstance(parts, list) and len(parts) == page_count:
+            reviewed = is_complete_pdf_image_review_state(state)
+            for number, accepted_page in pages.items():
+                pages[number] = _checkpoint_page(
+                    parts[number - 1], accepted_page, reviewed=reviewed
+                )
+        pictures = sum(
+            len(BeautifulSoup(html, "html.parser").find_all("img"))
+            for html in pages.values() if "<img" in html.lower()
+        )
         boundary_flags = state.get("boundary_flags") if isinstance(state, dict) else None
         if not isinstance(boundary_flags, dict):
             boundary_flags = {}
@@ -330,9 +401,12 @@ class AssemblyRecoveryService:
             "boundary_flags": _hash(_json(boundary_flags)),
         }
         return _Snapshot(execution, document, pages, blank, issues, tuple(sorted(work)),
-                         _hash(_json(evidence)), len(batches), boundary_flags)
+                         _hash(_json(evidence)), len(batches), boundary_flags,
+                         page_count, pictures)
 
-    def _candidate(self, snap: _Snapshot, repairs: list[dict]) -> tuple[str, list[int]]:
+    def _candidate(
+        self, snap: _Snapshot, repairs: list[dict], crop: CropPictures | None = None
+    ) -> _Candidate:
         changed = []
         pages = dict(snap.pages)
         for repair in repairs:
@@ -344,40 +418,96 @@ class AssemblyRecoveryService:
             if not declaration.valid:
                 raise _error("invalid_repair", "Repair violates the page declaration.")
             proposed = declaration.normalized_html or ""
-            if BeautifulSoup(proposed, "html.parser").find(["img", "figure"]):
-                raise _error("invalid_repair", "Image evidence requires normal review.")
             if _topology_signature(original) != _topology_signature(proposed):
                 raise _error("invalid_repair", "Repair changed text, attributes, labels or ordinals.")
             pages[number] = proposed
             if proposed != original:
                 changed.append(number)
+        parts = [pages.get(number, "") for number in range(1, snap.page_count + 1)]
+        image_crops: dict[str, Any] = {}
+        if crop is not None:
+            parts, image_crops = crop(parts)
+        report = AssemblyReport()
         try:
             merged = concatenate_html_pages(
-                [pages[number] for number in sorted(pages)], snap.boundary_flags,
+                parts, snap.boundary_flags,
                 toc_handling=(snap.document.settings.get("pdf_options") or {}).get("toc_handling", "omit"),
                 preserve_note_labels=note_arrangement_enabled(snap.document.settings),
+                assembly_report=report,
             )
         except ValueError as exc:
             reason = getattr(exc, "reason_code", None) or str(exc)
-            if reason in _ERRORS:
+            if reason in _LIST_CONFLICTS:
                 error = _error(reason, reason)
                 context = {}
                 for field in ("previous_page", "page_number", "section"):
                     value = getattr(exc, field, None)
                     if (field == "section" and value in {"main_content", "footnotes"}) or (
-                        field != "section" and type(value) is int and 1 <= value <= len(snap.pages)
+                        field != "section" and type(value) is int and 1 <= value <= snap.page_count
                     ):
                         context[field] = value
                 error.context = context
                 raise error from None
             raise _error("assembly_conflict", "Page assembly failed.") from exc
-        semantic = canonicalize_document_html(
+        semantic, reference_repairs = canonicalize_complete_document(
             merged, user_id=snap.document.user_id,
             source_file_path=snap.document.file_path,
         )
         if semantic.errors:
             raise _error("semantic_conflict", "Assembled document has unresolved semantic references.")
-        return semantic.html, changed
+        return _Candidate(
+            semantic, changed, reference_repairs,
+            finish_assembly_report(
+                report.to_inputs(), semantic.html,
+                [(repair.code, repair.page) for repair in reference_repairs],
+            ),
+            image_crops,
+        )
+
+    def _queue_pictures(
+        self, snap: _Snapshot, key_hash: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Hand a book with pictures to the worker, which renders their pages.
+
+        The document does not change until the worker has stored all of it.
+        """
+
+        job_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"carlina:assembly-recovery-job:{self.documents.owner_user_id}:{snap.execution.id}:{key_hash}",
+        ))
+        queue = self.documents._queue()
+        job = queue.get_status(job_id)
+        status = str(job.get("status") or "unknown")
+        if status in {"failed", "cancelled", "completed"}:
+            result = job.get("result")
+            refused = result if isinstance(result, Mapping) else {}
+            if refused.get("state") == "completed":
+                return dict(refused)
+            raise _error(
+                str(refused.get("error_code") or "recovery_failed"),
+                str(refused.get("error") or "The pictures could not be prepared.")
+                + " Inspect again and apply with a new idempotency key.",
+            )
+        if status == "unknown":
+            queue.enqueue_once(
+                "recover_document",
+                {
+                    "user_id": self.documents.owner_user_id,
+                    "document_id": snap.document.id,
+                    "execution_id": snap.execution.id,
+                    "arguments": content_codec_from_context().encode_text(
+                        _json(arguments).decode("utf-8")
+                    ),
+                },
+                job_id=job_id,
+            )
+            status = "queued"
+        return {
+            "state": "queued" if status == "queued" else "running",
+            "job_id": job_id,
+            "next_action": "Repeat this call unchanged until state is completed.",
+        }
 
     @staticmethod
     def _repairs(value: Any, pages: Mapping[int, str]) -> list[dict]:
@@ -408,10 +538,11 @@ class AssemblyRecoveryService:
         self, execution_id: str, operation: str = "inspect", *,
         page_numbers: list[int] | None = None, repairs: list[dict[str, Any]] | None = None,
         expected_revision: str | None = None, preview_token: str | None = None,
-        idempotency_key: str | None = None,
+        idempotency_key: str | None = None, crop: CropPictures | None = None,
     ) -> dict[str, Any]:
         if operation not in {"inspect", "fetch", "preview", "apply"}:
             raise _error("invalid_operation", "Unsupported recovery operation.")
+        key_hash = request_hash = ""
         if operation == "apply":
             if not isinstance(idempotency_key, str) or not _KEY.fullmatch(idempotency_key):
                 raise _error("invalid_idempotency_key", "A bounded idempotency key is required.")
@@ -426,18 +557,21 @@ class AssemblyRecoveryService:
                 if isinstance(receipt, dict) and receipt.get("key_hash") == key_hash:
                     if receipt.get("request_hash") != request_hash:
                         raise _error("idempotency_conflict", "Idempotency key was reused for different input.")
-                    return {**receipt, "idempotent": True}
+                    return {**receipt, "state": "completed", "idempotent": True}
         snap = self._snapshot(execution_id)
         base = {"execution_id": snap.execution.id, "document_id": snap.document.id,
                 "snapshot_revision": snap.revision, "validated_pages": len(snap.pages),
-                "validated_batches": snap.batch_count}
+                "validated_batches": snap.batch_count, "pictures": snap.pictures,
+                "excluded_pages": [number for number in range(1, snap.page_count + 1)
+                                   if number not in snap.pages]}
         if operation == "inspect":
             try:
-                self._candidate(snap, [])
+                found = self._candidate(snap, []).reference_repairs
             except DocProcessorMcpServiceError as exc:
                 return {**base, "ready": False, "conflict": exc.code,
                         "conflict_context": getattr(exc, "context", {})}
-            return {**base, "ready": True, "conflict": None}
+            return {**base, "ready": True, "conflict": None,
+                    **_reference_repair_view(found)}
         if operation == "fetch":
             if not isinstance(page_numbers, list) or not 1 <= len(page_numbers) <= 4:
                 raise _error("invalid_page_numbers", "Fetch requires one to four page numbers.")
@@ -452,16 +586,28 @@ class AssemblyRecoveryService:
         if expected_revision != snap.revision:
             raise _error("revision_conflict", "Recovery snapshot changed; inspect again.")
         normalized = self._repairs(repairs, snap.pages)
-        candidate, changed = self._candidate(snap, normalized)
-        candidate_revision = _revision(candidate)
+        candidate = self._candidate(snap, normalized)
+        changed = candidate.changed
         token = _hash(_json({"snapshot": snap.revision, "repairs": normalized,
-                             "candidate": _hash(candidate)}))
-        result = {**base, "preview_token": token, "revision": candidate_revision,
-                  "changed_pages": changed, "changed_page_count": len(changed)}
+                             "candidate": _hash(candidate.document.html)}))
+        # Cutting out the pictures still changes their references.
+        result = {**base, "preview_token": token,
+                  "revision": None if snap.pictures else _revision(candidate.document.html),
+                  "changed_pages": changed, "changed_page_count": len(changed),
+                  **_reference_repair_view(candidate.reference_repairs)}
         if operation == "preview":
             return result
         if preview_token != token:
             raise _error("preview_conflict", "Preview token changed; preview again.")
+        if snap.pictures:
+            if crop is None:
+                return {**base, **self._queue_pictures(snap, key_hash, {
+                    "repairs": repairs, "expected_revision": expected_revision,
+                    "preview_token": preview_token, "idempotency_key": idempotency_key,
+                })}
+            candidate = self._candidate(snap, normalized, crop)
+        candidate_html = candidate.document.html
+        candidate_revision = _revision(candidate_html)
         try:
             with db.session.no_autoflush:
                 binding_key = ("mcp_execution_id" if
@@ -537,13 +683,15 @@ class AssemblyRecoveryService:
                     _json(audit).decode("utf-8")
                 )
                 settings = semantic_settings(dict(document.settings or {}),
-                    canonicalize_document_html(candidate, user_id=document.user_id,
-                                               source_file_path=document.file_path), mode="completed")
-                # The assembly report described the earlier output, not this one.
+                                             candidate.document, mode="completed")
                 for field in ("pdf_state", "active_job_id", "mcp_execution_id", "mcp_execution_mode",
                               "mcp_recovery", "progress", "progress_msg", "extraction_issues_checkpoint",
-                              "assembly_report"):
+                              ASSEMBLY_REPORT_SETTING, "image_crops"):
                     settings.pop(field, None)
+                if candidate.assembly_report is not None:
+                    settings[ASSEMBLY_REPORT_SETTING] = candidate.assembly_report
+                if candidate.image_crops:
+                    settings["image_crops"] = candidate.image_crops
                 settings["mcp_last_execution_id"] = new_execution_id
                 receipt = {"key_hash": key_hash, "request_hash": request_hash,
                            "source_execution_id": execution_id,
@@ -555,14 +703,50 @@ class AssemblyRecoveryService:
                 document.settings = settings
                 flag_modified(document, "settings")
                 document.status = "completed"
-                document.output_html = candidate
-                document.output_markdown = html_to_markdown_on_the_fly(candidate)
+                document.output_html = candidate_html
+                document.output_markdown = html_to_markdown_on_the_fly(candidate_html)
                 document.error_message = None
                 db.session.flush()
-                import_extraction_issues(document, locked.issues, source_revision=candidate_revision)
+                issues = locked.issues
+                if settings.get("mcp_extraction_issues_policy") == "issues-v1":
+                    issues = with_repair_issues(issues, candidate.reference_repairs)
+                import_extraction_issues(document, issues, source_revision=candidate_revision)
                 sync_processed_document_source(document)
             db.session.commit()
-            return {**receipt, "idempotent": False}
+            return {**receipt, "state": "completed", "idempotent": False}
         except Exception:
             db.session.rollback()
             raise
+
+
+def _reference_repair_view(repairs: tuple[ReferenceRepair, ...]) -> dict[str, Any]:
+    """List what storing the document will repair, for somebody to check first."""
+
+    if not repairs:
+        return {}
+    return {
+        "reference_repairs": [
+            {"code": repair.code, "page": repair.page, "text": repair.excerpt}
+            for repair in repairs[:_MAX_LISTED_REPAIRS]
+        ]
+    }
+
+
+def recover_with_pictures(payload: Mapping[str, Any], parser: Any) -> dict[str, Any]:
+    """Finish a queued recovery in the worker, where pages can be rendered."""
+
+    arguments = json.loads(
+        content_codec_from_context(legacy_strategy="system").decode_text(payload["arguments"])
+    )
+
+    def crop(parts: list[str]) -> tuple[list[str], dict[str, Any]]:
+        return parser.crop_recovered_pictures(parts), dict(parser.image_crop_sources)
+
+    service = AssemblyRecoveryService(
+        DocProcessorMcpService(None, payload["user_id"])
+    )
+    try:
+        return service.run(payload["execution_id"], "apply", **arguments, crop=crop)
+    except DocProcessorMcpServiceError as exc:
+        db.session.rollback()
+        return {"state": "failed", "error_code": exc.code, "error": exc.detail}

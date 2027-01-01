@@ -410,7 +410,9 @@ unless `restart_from_scratch=true` explicitly permits discarding it, which
 protects saved work. New passive PDF executions keep an encrypted recovery
 contract with the original source digest and prompt settings. Known transport
 failures of the renderer or process suspend the same execution, and completed
-responses and page checkpoints remain available. `suspended` is nonterminal but
+responses and page checkpoints remain available. The same holds for the job that
+finishes a book after its picture review, and resuming it needs no second review.
+`suspended` is nonterminal but
 cannot claim or submit work. Suspension invalidates outstanding leases without
 redacting their requests.
 

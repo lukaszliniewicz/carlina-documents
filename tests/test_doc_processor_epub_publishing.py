@@ -1318,3 +1318,32 @@ def test_stale_accessibility_evaluation_omits_claims_and_reports_staleness(
     assert any(
         issue["code"] == "accessibility-evaluation-stale" for issue in report["issues"]
     )
+
+
+def test_a_figure_with_several_captions_is_exported_with_one(tmp_path):
+    source = (
+        '<main><h1>Panels</h1><figure id="panels"><figcaption>Panel <i>A</i>'
+        "</figcaption><pre>drawing</pre><figcaption><p>Panel B</p></figcaption>"
+        "</figure></main>"
+    )
+    expected = {
+        "code": "figure-captions-merged",
+        "severity": "review",
+        "target": "panels",
+    }
+    preflight = preflight_epub(source, {"title": "Panels", "language": "en"}, {})
+    assert expected in preflight["quality"]["issues"]
+    packager, output, _document_record = _build(tmp_path, source, options={})
+    assert expected in packager.quality_report()["issues"]
+    with zipfile.ZipFile(output) as archive:
+        captions = [
+            caption
+            for name in archive.namelist()
+            if name.startswith("EPUB/content-")
+            for caption in ET.fromstring(archive.read(name)).iterfind(
+                ".//xhtml:figcaption", XHTML_NS
+            )
+        ]
+    assert [["".join(part.itertext()) for part in caption] for caption in captions] == [
+        ["Panel A", "Panel B"]
+    ]

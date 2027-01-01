@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, cast
 
 from bs4 import BeautifulSoup, Tag
@@ -212,9 +213,13 @@ def _spurious_seam_spaces(soup: BeautifulSoup) -> int:
 
 
 def finish_assembly_report(
-    inputs: object, canonical_html: str
+    inputs: object,
+    canonical_html: str,
+    reference_repairs: Iterable[tuple[str, int | None]] = (),
 ) -> dict[str, Any] | None:
     """Compare the canonical document with the submitted pages.
+
+    ``reference_repairs`` names each repaired id or link and its physical page.
 
     Returns ``None`` when ``inputs`` is not a current snapshot, so retained
     executions and non-PDF documents keep their settings unchanged.
@@ -249,6 +254,12 @@ def finish_assembly_report(
         advisories.append("text_changed_during_assembly")
     if spurious_spaces:
         advisories.append("space_inside_unspaced_text_at_page_join")
+    repairs = [
+        {"code": code, "page": page}
+        for code, page in islice(reference_repairs, MAX_REPORTED_BOUNDARIES)
+    ]
+    if repairs:
+        advisories.append("references_repaired")
     return {
         "version": ASSEMBLY_REPORT_VERSION,
         "status": "advisories" if advisories else "consistent",
@@ -259,6 +270,7 @@ def finish_assembly_report(
         "lost_elements": lost_elements,
         "letters": {"missing": missing_letters, "added": added_letters},
         "spurious_seam_spaces": spurious_spaces,
+        **({"reference_repairs": repairs} if repairs else {}),
     }
 
 
@@ -310,7 +322,7 @@ def assembly_check_projection(report: object) -> dict[str, Any]:
         projection["advisories"] = [
             str(item) for item in cast("list[object]", advisories)[:8]
         ]
-    for key in ("lost_elements", "ambiguous_table_boundaries"):
+    for key in ("lost_elements", "ambiguous_table_boundaries", "reference_repairs"):
         value = snapshot.get(key)
         if value:
             projection[key] = value

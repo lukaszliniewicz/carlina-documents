@@ -73,6 +73,11 @@ from ...core.task_queue import JobRetryLaterError
 from .page_batch_response import PageBatchValidationError
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
 from .performance_metrics import safe_preparation_timings
+from .reference_repair import (
+    ReferenceRepair,
+    canonicalize_complete_document,
+    with_repair_issues,
+)
 
 logger = logging.getLogger("DocProcessorWorker")
 logger.setLevel(logging.INFO)
@@ -255,6 +260,7 @@ def _mark_document_error(
     failure_statuses = {
         "created",
         "processing",
+        "pausing",
         "preparing_crop_review",
         "finalizing",
     }
@@ -397,11 +403,14 @@ def _reserve_document_result_persistence(
     payload: dict,
     job_id: str,
 ) -> bool:
-    """Atomically let either cancellation or this exact worker publish first."""
+    """Atomically let either cancellation or this exact worker publish first.
+
+    A pause that arrives when the work is done does not discard the result.
+    """
 
     clauses = [
         ProcessedDocument.id == doc.id,
-        ProcessedDocument.status == "processing",
+        ProcessedDocument.status.in_(("processing", "pausing")),
         ProcessedDocument.settings["active_job_id"].as_string() == str(job_id),
     ]
     execution_id = str(payload.get("mcp_execution_id") or "").strip()
@@ -782,15 +791,21 @@ def _store_semantic_output(
     completed: bool,
     image_crop_sources: dict | None = None,
     assembly_inputs: object = None,
-) -> None:
+) -> tuple[ReferenceRepair, ...]:
     """Establish canonical output before Markdown/knowledge synchronization."""
 
-    result = canonicalize_document_html(
-        html_content,
-        user_id=doc.user_id,
-        source_file_path=doc.file_path,
-        relaxed=not completed,
-    )
+    repairs: tuple[ReferenceRepair, ...] = ()
+    if completed:
+        result, repairs = canonicalize_complete_document(
+            html_content, user_id=doc.user_id, source_file_path=doc.file_path
+        )
+    else:
+        result = canonicalize_document_html(
+            html_content,
+            user_id=doc.user_id,
+            source_file_path=doc.file_path,
+            relaxed=True,
+        )
     if completed and result.errors:
         raise SemanticDocumentError(
             "Completed output has invalid semantic references; correct the source or resume extraction."
@@ -805,7 +820,11 @@ def _store_semantic_output(
     if completed:
         # A completed run either records its own assembly check or none; a
         # report left by an earlier run must not describe this output.
-        assembly_report = finish_assembly_report(assembly_inputs, result.html)
+        assembly_report = finish_assembly_report(
+            assembly_inputs,
+            result.html,
+            [(repair.code, repair.page) for repair in repairs],
+        )
         if assembly_report is None:
             doc.settings.pop(ASSEMBLY_REPORT_SETTING, None)
         else:
@@ -815,6 +834,7 @@ def _store_semantic_output(
     except Exception:
         logger.exception("Failed to derive Markdown from canonical HTML.")
         doc.output_markdown = ""
+    return repairs
 
 
 def _wait_for_unchanged_passive_checkpoint(doc, task_queue, job_id: str) -> None:
@@ -2366,7 +2386,7 @@ def process_document(payload: dict, task_queue, job_id: str):
             _sync_project_entry(payload, "error", task_queue, doc.error_message)
             return {"message": "Document processing halted with partial errors."}
 
-        _store_semantic_output(
+        repairs = _store_semantic_output(
             doc,
             result.get("html", ""),
             completed=True,
@@ -2374,7 +2394,9 @@ def process_document(payload: dict, task_queue, job_id: str):
             assembly_inputs=result.get("assembly_inputs"),
         )
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
-            _import_extraction_issues(doc, result.get("extraction_issues", []))
+            _import_extraction_issues(
+                doc, with_repair_issues(result.get("extraction_issues", []), repairs)
+            )
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
         doc.status = "completed"
         doc.error_message = None
@@ -2412,13 +2434,46 @@ def process_document(payload: dict, task_queue, job_id: str):
         raise
 
 
+def _claim_review_job(doc: ProcessedDocument, payload: dict, job_id: str) -> dict:
+    """Bind the job that follows a picture review to the document and its run.
+
+    The passive run that read the pages still waits for the review. With its new
+    job id it can be suspended and resumed like any other step.
+    """
+
+    from ...core.mcp_jobs import MCP_NONTERMINAL_EXECUTION_STATUSES, transition_execution
+    from ...models import McpExecution
+
+    doc.status = "processing"
+    doc.settings = dict(doc.settings or {})
+    doc.settings["active_job_id"] = job_id
+    doc.settings["progress_msg"] = "Resuming PDF parsing..."
+    flag_modified(doc, "settings")
+    execution_id = doc.settings.get("mcp_execution_id")
+    if execution_id and doc.settings.get("mcp_execution_mode") == "passive":
+        execution = db.session.get(McpExecution, execution_id)
+        if (
+            execution is not None
+            and execution.status in MCP_NONTERMINAL_EXECUTION_STATUSES
+        ):
+            execution.queue_job_id = job_id
+            transition_execution(execution, "running")
+            payload = {**payload, "mcp_execution_id": execution_id}
+    db.session.commit()
+    return payload
+
+
 @worker.handler("resume_pdf_parsing")
 @_with_passive_execution
 def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
+    from .execution_recovery import validate_delivery
+
     document_id = payload.get("document_id")
     doc = db.session.get(ProcessedDocument, document_id)
     if not doc:
         raise ValueError(f"Document {document_id} not found.")
+    if not validate_delivery(doc, payload, job_id, None):
+        return {"superseded": True, "message": "The extraction attempt is no longer current."}
 
     review_state = (doc.settings or {}).get("pdf_state")
     if not is_complete_pdf_image_review_state(review_state):
@@ -2432,43 +2487,25 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
             _sync_project_entry(payload, "error", task_queue, exc)
         raise exc
 
-    try:
-        source_path = _document_source_path(doc)
-    except FileNotFoundError as exc:
-        logger.warning(
-            "Queued PDF resume source is missing for document %s.", document_id
-        )
-        if _mark_document_error(
-            document_id, exc, payload=payload, job_id=job_id,
-            preflight_snapshot=_document_preflight_snapshot(doc),
-        ):
-            _sync_project_entry(payload, "error", task_queue, exc)
-        raise
-
-    task_queue.set_status(
-        job_id, {"status": "processing", "message": "Resuming PDF parsing..."}
-    )
-    doc.status = "processing"
-    doc.settings = dict(doc.settings or {})
-    doc.settings["active_job_id"] = job_id
-    doc.settings["progress_msg"] = "Resuming PDF parsing..."
-    flag_modified(doc, "settings")
-    db.session.commit()
-
-    llm_service = LLMService(user_id=doc.user_id)
-    _reasoning_run_metadata(doc.settings)
-    parser = get_parser(
-        str(source_path),
-        doc.user_id,
-        llm_service,
-        settings=_parser_settings(doc.settings),
-        state=(doc.settings or {}).get("pdf_state"),
-    )
-    if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
-        parser.extraction_issues_by_page = _load_extraction_issues_checkpoint(doc)
-
+    payload = _claim_review_job(doc, payload, job_id)
     try:
         import time
+
+        source_path = _document_source_path(doc)
+        task_queue.set_status(
+            job_id, {"status": "processing", "message": "Resuming PDF parsing..."}
+        )
+        llm_service = LLMService(user_id=doc.user_id)
+        _reasoning_run_metadata(doc.settings)
+        parser: Any = get_parser(
+            str(source_path),
+            doc.user_id,
+            llm_service,
+            settings=_parser_settings(doc.settings),
+            state=(doc.settings or {}).get("pdf_state"),
+        )
+        if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
+            parser.extraction_issues_by_page = _load_extraction_issues_checkpoint(doc)
 
         start_time = time.time()
         status, html_content = parser.resume_processing()
@@ -2492,7 +2529,7 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
                 "state": current_status or "unknown",
             }
 
-        _store_semantic_output(
+        repairs = _store_semantic_output(
             doc,
             html_content or "",
             completed=True,
@@ -2500,7 +2537,9 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
             assembly_inputs=getattr(parser, "assembly_inputs", None),
         )
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
-            _import_extraction_issues(doc, extraction_issue_pages)
+            _import_extraction_issues(
+                doc, with_repair_issues(extraction_issue_pages, repairs)
+            )
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
         doc.status = "completed"
         doc.error_message = None
@@ -2524,8 +2563,41 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
         logger.exception(
             "Error while resuming PDF parsing for document %s", document_id
         )
+        if is_store_conflict(exc):
+            db.session.rollback()
+            raise store_retry() from exc
+        if _suspend_recoverable_failure(document_id, payload, job_id, exc):
+            _sync_project_entry(payload, "paused", task_queue)
+            return {"suspended": True, "resumable": True}
         if _mark_document_error(document_id, exc, payload=payload, job_id=job_id):
             _sync_project_entry(payload, "error", task_queue, exc)
+        raise
+
+
+@worker.handler("recover_document")
+def recover_document(payload: dict, task_queue, job_id: str):
+    """Cut out the pictures of a recovered book, then store it as a document."""
+
+    from .assembly_recovery import recover_with_pictures
+
+    document = db.session.get(ProcessedDocument, payload.get("document_id"))
+    if document is None or document.user_id != payload.get("user_id"):
+        raise ValueError("The document to recover was not found.")
+    parser = get_parser(
+        str(_document_source_path(document)),
+        document.user_id,
+        LLMService(user_id=document.user_id),
+        settings=_parser_settings(document.settings),
+    )
+    task_queue.set_status(
+        job_id, {"status": "processing", "message": "Preparing the pictures..."}
+    )
+    try:
+        return recover_with_pictures(payload, parser)
+    except Exception as exc:
+        db.session.rollback()
+        if is_store_conflict(exc):
+            raise store_retry() from exc
         raise
 
 

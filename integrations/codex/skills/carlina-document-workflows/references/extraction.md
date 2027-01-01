@@ -301,8 +301,9 @@ Use the bounded [review workflow](review.md) for quality checks. Retrieve the wh
 HTML with `carlina_document_get(include_output=true)` only when the full artifact
 is needed (`output_format="markdown"` for Markdown). After completion, read
 `assembly_check` in `carlina_job_get`: advisories name lost inline markup,
-ambiguous table continuations and page-join spaces to check against the scans. Successful processing does not certify transcription or
-export quality.
+ambiguous table continuations, page-join spaces and repaired ids or links
+(`reference_repairs`, with their pages) to check against the scans. Successful
+processing does not certify transcription or export quality.
 
 ## Recover the existing execution
 
@@ -326,18 +327,28 @@ not evidence that the execution failed. Distinguish these server states:
   and its checkpoint before deciding whether an explicitly intended fresh run is
   appropriate; do not reinterpret a request to resume as permission to discard it.
 
-For `assembly_repair_required` or a terminal list-continuation style/ordinal
-conflict, follow `product.assembly_recovery` or call
-`carlina_document_recover(execution_id=..., operation="inspect")`. Fetch only the
-identified pages and compare list hierarchy with the source scans. Preserve odd
-printed labels and independent lists; do not renumber them to satisfy assembly.
-Preview with `repairs=[{page_number, expected_sha256, html}]` and the returned
-`snapshot_revision` as `expected_revision`. Apply the identical payload with its
-preview token and a stable idempotency key, then poll the returned new execution
-and verify the completed document revision. The original execution stays
-historical and its accepted responses remain immutable. Image-bearing pages,
-missing accepted batches, changed source or later executions require a separate
-recovery decision; never bypass those fences with database edits.
+A run that failed or was suspended after every selected page was accepted does
+not need a new extraction, whatever the error was. Follow
+`product.assembly_recovery`, which appears in exactly that case, or call
+`carlina_document_recover(execution_id=..., operation="inspect")`:
+
+- `ready: true`: preview without repairs, check `excluded_pages` and
+  `reference_repairs` (repeated ids and links without a target are repaired for
+  you, each with its page), then apply.
+- A list-continuation style or ordinal conflict (`assembly_repair_required`):
+  fetch only the identified pages and compare list hierarchy with the source
+  scans. Preserve odd printed labels and independent lists; do not renumber them
+  to satisfy assembly. Preview with
+  `repairs=[{page_number, expected_sha256, html}]`.
+
+Pass the returned `snapshot_revision` as `expected_revision`. Apply the identical
+payload with its preview token and a stable idempotency key. A book with pictures
+answers `state: queued` while the worker cuts them out: repeat the same apply call
+until `state: completed`; after a failure, inspect again and use a new key. Then
+verify the completed document revision. The original execution stays historical
+and its accepted responses remain immutable. Missing accepted pages, a changed
+source or later executions require a separate recovery decision; never bypass
+those fences with database edits.
 
 When suspended and `resumable` is true, call
 `carlina_job_resume(execution_id=..., idempotency_key=...)`. Keep one stable key

@@ -58,6 +58,7 @@ from .epub_notes import note_tokens, place_chapter_notes
 from .epub_quality import (
     diagnose_publication,
     make_quality_report,
+    merge_figure_captions,
     project_publication_notes,
     publication_language,
 )
@@ -1151,13 +1152,12 @@ class EPUBPackager:
                 ):
                     resource["properties"] = "cover-image"
 
+        merged_captions = merge_figure_captions(soup) if self.options else []
         if self.options:
             # XHTML permits a single figure caption only at an edge. Adding
             # extended descriptions can leave a retained caption in the middle.
             for figure in soup.find_all("figure"):
                 captions = figure.find_all("figcaption", recursive=False)
-                if len(captions) > 1:
-                    raise ValueError("EPUB figure has multiple captions.")
                 if captions:
                     caption = captions[0]
                     children = [
@@ -1178,6 +1178,8 @@ class EPUBPackager:
         validate_semantic_export(soup, export_name="EPUB export")
         if self.options:
             self._structure = apply_epub_structure(soup, self.metadata, active_options)
+            for figure_id in merged_captions:
+                self._structure.issue("figure-captions-merged", figure_id)
             if self._publishing_v2:
                 for table in soup.find_all("table"):
                     rows = table.find_all("tr")

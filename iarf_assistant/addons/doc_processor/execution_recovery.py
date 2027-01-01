@@ -25,6 +25,7 @@ from ...extensions import db
 from ...models import McpExecution, McpWorkItem, User
 from .models import ProcessedDocument
 from .parsers.pdf_render_pool import _SAFE_CHILD_EXCEPTION_NAMES
+from .pdf_recovery import is_complete_pdf_image_review_state
 
 _CONFIG_KEYS = frozenset(
     {
@@ -440,9 +441,7 @@ def resume_execution(
         raise _resume_error(
             "recovery_replay_conflict", "The frozen packet replay requires inspection."
         )
-    if isinstance(diagnostic, Mapping) and diagnostic.get("error_code") in {
-        "list_continuation_style_conflict", "list_continuation_ordinal_conflict"
-    }:
+    if _needs_assembly_repair(settings):
         raise _resume_error(
             "assembly_repair_required",
             "Inspect retained pages with carlina_document_recover before repairing this assembly failure.",
@@ -481,6 +480,9 @@ def resume_execution(
         "job_id": job_id,
         "payload": payload,
     }
+    if is_complete_pdf_image_review_state(settings.get("pdf_state")):
+        # The run stopped after the picture review; nobody has to repeat it.
+        receipt["task"] = "resume_pdf_parsing"
     next_contract = {**contract, "attempts": [*receipts, receipt]}
     settings["active_job_id"] = job_id
     settings.pop("mcp_recovery", None)
@@ -561,7 +563,9 @@ def resume_execution(
 def _dispatch(service: Any, receipt: Mapping[str, Any]) -> None:
     try:
         result = service._queue().enqueue_once(
-            "process_document", receipt["payload"], job_id=receipt["job_id"]
+            receipt.get("task", "process_document"),
+            receipt["payload"],
+            job_id=receipt["job_id"],
         )
         if result != receipt["job_id"]:
             raise RuntimeError("Queue returned another job id")
@@ -624,6 +628,58 @@ def reconcile_resume_dispatch(service: Any, execution: McpExecution) -> bool:
         return False
 
 
+def _needs_assembly_repair(settings: object) -> bool:
+    """Say whether the run stopped on lists that two pages continue differently."""
+
+    marker = settings.get("mcp_recovery") if isinstance(settings, Mapping) else None
+    reason = marker.get("reason") if isinstance(marker, Mapping) else None
+    return isinstance(reason, Mapping) and reason.get("error_code") in {
+        "list_continuation_style_conflict",
+        "list_continuation_ordinal_conflict",
+    }
+
+
+def selected_pages(settings: object, page_count: int | None = None) -> set[int] | None:
+    """Return the physical pages the run selected, or None for all pages."""
+
+    value = settings
+    for key in ("mcp_document_context", "content", "page_topology", "included_pages"):
+        value = value.get(key) if isinstance(value, Mapping) else None
+    if not isinstance(value, list) or not value:
+        return None
+    pages = {number for number in value if type(number) is int and number > 0}
+    if len(pages) != len(value) or (page_count is not None and max(pages) > page_count):
+        return None
+    return pages
+
+
+def every_page_accepted(document: ProcessedDocument, execution: McpExecution) -> bool:
+    """Say, without reading any page, whether each batch has an accepted answer."""
+
+    plan = (execution.request_json or {}).get("batch_plan")
+    batches = plan.get("batches") if isinstance(plan, Mapping) else None
+    if not isinstance(batches, list) or _contract(execution) is None:
+        return False
+    selected = selected_pages(document.settings)
+    planned = {
+        batch["batch_id"]
+        for batch in batches
+        if selected is None
+        or any(batch["start_page"] <= page <= batch["end_page"] for page in selected)
+    }
+    states = (
+        db.session.query(McpWorkItem.batch_id, McpWorkItem.state)
+        .filter(
+            McpWorkItem.execution_id == execution.id,
+            McpWorkItem.dispatch_phase == "page_extraction",
+        )
+        .all()
+    )
+    return bool(planned) and {(batch, "completed") for batch in planned} == {
+        (row.batch_id, row.state) for row in states
+    }
+
+
 def recovery_projection(
     document: ProcessedDocument, execution: McpExecution
 ) -> dict[str, Any]:
@@ -658,11 +714,7 @@ def recovery_projection(
         == "recovery_replay_conflict"
     ):
         reason = "recovery_replay_conflict"
-    elif (
-        isinstance((document.settings or {}).get("mcp_recovery"), Mapping)
-        and ((document.settings or {})["mcp_recovery"].get("reason") or {}).get("error_code")
-        in {"list_continuation_style_conflict", "list_continuation_ordinal_conflict"}
-    ):
+    elif _needs_assembly_repair(document.settings):
         reason = "assembly_repair_required"
     elif settings_fingerprint(dict(document.settings or {})) != contract.get(
         "suspended_settings_sha256"
@@ -677,6 +729,10 @@ def recovery_projection(
         except OSError, RuntimeError, TypeError, ValueError:
             reason = "source_unavailable"
     marker = (document.settings or {}).get("mcp_recovery")
+    assembly_repair = reason == "assembly_repair_required" or (
+        reason in {"recovery_replay_conflict", "recovery_settings_changed"}
+        and every_page_accepted(document, execution)
+    )
     return {
         "resumable": reason == "ready",
         "reason": reason,
@@ -688,7 +744,7 @@ def recovery_projection(
         if isinstance(marker, Mapping)
         else None,
         "next_action": "resume" if reason == "ready" else (
-            "inspect_assembly_repair" if reason == "assembly_repair_required" else "resolve_blocker"
+            "inspect_assembly_repair" if assembly_repair else "resolve_blocker"
         ),
         "call": {
             "tool": "carlina_job_resume",
@@ -700,5 +756,5 @@ def recovery_projection(
         if reason == "ready"
         else ({"tool": "carlina_document_recover", "arguments": {
             "execution_id": execution.id, "operation": "inspect"
-        }} if reason == "assembly_repair_required" else None),
+        }} if assembly_repair else None),
     }

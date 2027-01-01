@@ -168,7 +168,9 @@ def test_recovery_assembles_without_altering_original_evidence(recovery):
     assert "four" in document.output_markdown
     assert "beta" in document.output_markdown  # accepted response without final checkpoint
     assert "pdf_state" not in document.settings
-    assert "assembly_report" not in document.settings
+    # The earlier report is gone; this one describes the recovered document.
+    assert document.settings["assembly_report"]["joins"] != {"space": 1}
+    assert document.settings["assembly_report"]["status"] == "consistent"
     assert document.settings["mcp_last_execution_id"] == applied["new_execution_id"]
     encoded_audit = document.settings["mcp_assembly_recovery_audit"]
     policy = service.documents.context.application.extensions[
@@ -278,7 +280,7 @@ def test_failed_knowledge_sync_rolls_back_all_recovery_writes(recovery, monkeypa
     assert McpExecution.query.count() == execution_count
 
 
-def test_unresolved_semantic_reference_blocks_preview(recovery):
+def test_a_link_without_target_is_repaired_and_listed(recovery):
     service, document, execution, work, _source = recovery
     accepted = dict(work.accepted_response_json)
     payload = json.loads(accepted["content"])
@@ -288,11 +290,45 @@ def test_unresolved_semantic_reference_blocks_preview(recovery):
     work.accepted_response_json = {"content": json.dumps(payload)}
     db.session.commit()
     revision, repairs = _repair(service)
+    preview = service.run(execution.id, "preview", repairs=repairs,
+                          expected_revision=revision)
+    assert preview["reference_repairs"] == [
+        {"code": "dead_link_removed", "page": 2, "text": "beta"}
+    ]
+    service.run(execution.id, "apply", repairs=repairs, expected_revision=revision,
+                preview_token=preview["preview_token"], idempotency_key="with-dead-link")
+    assert document.status == "completed"
+    assert "beta" in document.output_html
+    assert "unresolved-target" not in document.output_html
+
+
+def _set_page(document, work, number, html):
+    payload = json.loads(work.accepted_response_json["content"])
+    payload["pages"][number - 1]["html"] = html
+    work.accepted_response_json = {"content": json.dumps(payload)}
+    if number == 1:
+        settings = dict(document.settings)
+        settings["pdf_state"] = {"html_parts": [None, None], "boundary_flags": {}}
+        document.settings = settings
+        flag_modified(document, "settings")
+    db.session.commit()
+
+
+def test_a_list_conflict_in_a_book_with_pictures_can_be_repaired(recovery):
+    service, document, execution, work, _source = recovery
+    figure = '<figure><img src="[1, 2, 300, 400]" alt="Map"/></figure>'
+    _set_page(document, work, 1, PAGE_ONE.replace("alpha-first", f"alpha-first{figure}"))
+    revision, repairs = _repair(service)
+    good = REPAIRED_ONE.replace("alpha-first", f"alpha-first{figure}")
+    moved = REPAIRED_ONE.replace("alpha-second", f"alpha-second{figure}")
     with pytest.raises(DocProcessorMcpServiceError) as error:
-        service.run(execution.id, "preview", repairs=repairs,
-                    expected_revision=revision)
-    assert error.value.code == "semantic_conflict"
-    assert document.status == "error"
+        service.run(execution.id, "preview", expected_revision=revision,
+                    repairs=[{**repairs[0], "html": moved}])
+    assert error.value.code == "invalid_repair"
+    preview = service.run(execution.id, "preview", expected_revision=revision,
+                          repairs=[{**repairs[0], "html": good}])
+    assert preview["pictures"] == 1
+    assert preview["changed_pages"] == [1]
 
 
 def test_list_cannot_move_from_main_content_to_footnotes(recovery):

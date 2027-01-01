@@ -1608,6 +1608,26 @@ class DocProcessorMcpService:
             return review_kind, deep_path, review_details
         return None, None, None
 
+    @staticmethod
+    def _recovery_supported(
+        document: ProcessedDocument, projection: Mapping[str, Any]
+    ) -> bool:
+        """Say whether the accepted pages can become a document without a rerun."""
+
+        from .execution_recovery import every_page_accepted
+
+        if document.status == "suspended":
+            call = (projection.get("recovery") or {}).get("call") or {}
+            return call.get("tool") == "carlina_document_recover"
+        if document.status != "error":
+            return False
+        execution = db.session.get(McpExecution, projection.get("execution_id"))
+        return (
+            execution is not None
+            and execution.status == "failed"
+            and every_page_accepted(document, execution)
+        )
+
     def job_projection(
         self, document_id: str, *, execution_id: str | None = None
     ) -> dict:
@@ -1706,16 +1726,7 @@ class DocProcessorMcpService:
         feedback = metrics.get("batch_validation_error") if isinstance(metrics, Mapping) else None
         if isinstance(feedback, Mapping):
             projection["validation_error"] = deepcopy(dict(feedback))
-        if (
-            document.status in {"error", "suspended"}
-            and (
-                document.error_message in {
-                    "list-continuation-style-conflict", "list-continuation-ordinal-conflict"
-                }
-                or (settings.get("mcp_recovery") or {}).get("reason", {}).get("error_code")
-                in {"list_continuation_style_conflict", "list_continuation_ordinal_conflict"}
-            )
-        ):
+        if self._recovery_supported(document, projection):
             projection["assembly_recovery"] = {
                 "supported": True,
                 "call": {"tool": "carlina_document_recover", "arguments": {

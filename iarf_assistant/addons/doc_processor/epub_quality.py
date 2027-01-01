@@ -6,6 +6,7 @@ import hashlib
 from collections.abc import Mapping
 
 from bs4 import BeautifulSoup
+from bs4.element import Tag
 
 from carlina.core.epub_cover import normalize_epub_cover
 from carlina.core.epub_export import (
@@ -38,6 +39,10 @@ from .epub_structure import (
 )
 from .note_arrangement import normalize_note_arrangement
 from .semantic_document import diagnose_semantic_export
+
+_CAPTION_BLOCKS = frozenset(
+    {"blockquote", "div", "dl", "ol", "p", "pre", "section", "table", "ul"}
+)
 
 
 def direct_epub_review_sha256(
@@ -231,6 +236,34 @@ def diagnose_publication(
         structure.issue("page-label-context")
 
 
+def merge_figure_captions(soup: BeautifulSoup) -> list[str]:
+    """Join several captions of one figure and return the ids of those figures.
+
+    EPUB permits one caption. A figure with several parts is often transcribed
+    with one caption per part; each of them becomes a paragraph of the first.
+    """
+
+    merged: list[str] = []
+    for figure in soup.find_all("figure"):
+        captions = figure.find_all("figcaption", recursive=False)
+        if len(captions) < 2:
+            continue
+        first = captions[0]
+        for caption in captions:
+            nodes = [node.extract() for node in list(caption.contents)]
+            if not any(
+                isinstance(node, Tag) and node.name in _CAPTION_BLOCKS for node in nodes
+            ):
+                paragraph = soup.new_tag("p")
+                paragraph.extend(nodes)
+                nodes = [paragraph]
+            first.extend(nodes)
+            if caption is not first:
+                caption.decompose()
+        merged.append(str(figure.get("id") or ""))
+    return merged
+
+
 def make_quality_report(
     soup: BeautifulSoup,
     structure: EpubStructure,
@@ -306,6 +339,8 @@ def preflight_epub(
     structure = apply_epub_structure(soup, metadata, active_options)
     project_publication_notes(soup, metadata, options, structure, language)
     diagnose_publication(soup, structure, options, language)
+    for figure in merge_figure_captions(soup):
+        structure.issue("figure-captions-merged", figure)
     return {
         "options": options,
         "suggested_chapter_level": structure.chapter_level,

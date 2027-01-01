@@ -5655,6 +5655,56 @@ class PdfParser(PdfImageRenderer):
                                 "Failed to clean up temporary PNG '%s'.", png_path
                             )
 
+    def _crop_pictures(self, html_parts, png_paths, included_pages):
+        """Cut the pictures out of their pages, rendering a page if needed."""
+
+        page_side_map = self._build_page_side_map(included_pages)
+        default_crop_box = self.settings.get("crop_box")
+        source_doc = None
+        try:
+            for idx, html_content in enumerate(html_parts):
+                if "<img" not in (html_content or "").lower():
+                    continue
+
+                png_path = png_paths[idx]
+                if not png_path or not os.path.exists(png_path):
+                    if source_doc is None:
+                        source_doc = fitz.open(self.absolute_path)
+                    page_crop_box = self._get_page_crop_box(
+                        idx, page_side_map, default_crop_box
+                    )
+                    png_path = self._render_page_to_png(source_doc[idx], page_crop_box)
+                    png_paths[idx] = png_path
+
+                html_parts[idx] = process_extracted_images(
+                    html_content,
+                    png_path,
+                    str(self.output_folder),
+                    self.web_path_prefix,
+                    page_index=idx,
+                    crop_sources=self.image_crop_sources,
+                )
+        finally:
+            if source_doc is not None:
+                source_doc.close()
+
+    def crop_recovered_pictures(self, html_parts):
+        """Return recovered pages with their pictures cut out and stored."""
+
+        cropped = list(html_parts)
+        png_paths = [None] * len(cropped)
+        try:
+            self._crop_pictures(
+                cropped,
+                png_paths,
+                [index for index, part in enumerate(cropped) if part],
+            )
+        finally:
+            for png_path in png_paths:
+                if png_path and os.path.exists(png_path):
+                    os.remove(png_path)
+        return cropped
+
     def resume_processing(self):
         pdf_opts = self._normalize_pdf_options()
         html_parts = list(self.state.get("html_parts", []))
@@ -5711,9 +5761,6 @@ class PdfParser(PdfImageRenderer):
             for page_index in range(total_pages)
             if page_index in allowed_pages
         ]
-        page_side_map = self._build_page_side_map(included_pages)
-        default_crop_box = self.settings.get("crop_box")
-
         if len(png_paths) < total_pages:
             png_paths.extend([None] * (total_pages - len(png_paths)))
 
@@ -5722,29 +5769,7 @@ class PdfParser(PdfImageRenderer):
                 html_parts[idx] = None
 
         try:
-            source_doc = None
-            for idx, html_content in enumerate(html_parts):
-                if "<img" not in (html_content or "").lower():
-                    continue
-
-                png_path = png_paths[idx]
-                if not png_path or not os.path.exists(png_path):
-                    if source_doc is None:
-                        source_doc = fitz.open(self.absolute_path)
-                    page_crop_box = self._get_page_crop_box(
-                        idx, page_side_map, default_crop_box
-                    )
-                    png_path = self._render_page_to_png(source_doc[idx], page_crop_box)
-                    png_paths[idx] = png_path
-
-                html_parts[idx] = process_extracted_images(
-                    html_content,
-                    png_path,
-                    str(self.output_folder),
-                    self.web_path_prefix,
-                    page_index=idx,
-                    crop_sources=self.image_crop_sources,
-                )
+            self._crop_pictures(html_parts, png_paths, included_pages)
 
             if not boundary_flags:
                 boundary_flags = self._build_boundary_flags(
@@ -5761,8 +5786,6 @@ class PdfParser(PdfImageRenderer):
             self.assembly_inputs = assembly_report.to_inputs()
             return "COMPLETED", full_html
         finally:
-            if locals().get("source_doc") is not None:
-                source_doc.close()
             if getattr(self, "store_debug_artifacts", False):
                 try:
                     self._write_debug_artifacts(

@@ -71,7 +71,9 @@ When a PDF extraction completes, `carlina_job_get` adds `assembly_check`. Its
 submitted pages and the canonical document: `inline_elements_lost` (with
 `lost_elements` counts), `table_row_continuation_ambiguous` (with the page pairs
 in `ambiguous_table_boundaries`), `text_changed_during_assembly` (letters
-missing or added) and `space_inside_unspaced_text_at_page_join`. Every batch can
+missing or added), `space_inside_unspaced_text_at_page_join` and
+`references_repaired` (with the code and page of each repair in
+`reference_repairs`). Every batch can
 pass validation while assembly still changes the document, so check any listed
 boundaries against the page images before export. The report holds counts, tag
 names and physical page numbers only, never extracted text.
@@ -223,19 +225,32 @@ captions. Page-scoped review and EPUB page-list links use these same markers.
 This assembly repair does not rewrite completed documents or immutable Translator
 source plans.
 
+Some faults show only in the joined document: an id that two pages use, or a
+link to a chapter that nobody marked. Completion repairs them and keeps all text
+(`reference_repair.py`). A repeated id gets a page suffix, and the references on
+its page follow it. A link without a target becomes plain text. A note reference,
+diagram, image description or printed table of contents that breaks its own rules
+loses its marker and stays as ordinary content. Each repair is listed with its
+page in the document diagnostics, in `assembly_check` and, where a reader would
+notice it, in the extraction issues. Imports and `carlina_document_recover` use
+the same function. A document without such a fault keeps every byte.
+
 An assembly list conflict preserves the complete checkpoint and suspends new
-passive runs until it is repaired. `carlina_document_recover` can also recover an
-eligible historical failed run that has frozen source proof and every accepted
-page batch. Inspect and bounded fetch expose the retained evidence. Preview
-validates a topology repair that preserves text, attributes, list styles and
-effective ordinals. Apply requires the snapshot revision, the exact preview token
-and an idempotency key. In one transaction, it publishes a separate completed
-execution, keeps the original execution and accepted responses, imports issue
-sidecars and stores an encrypted repair audit. These cases block this bounded
-recovery path: a changed source, a newer execution, incomplete evidence,
-unresolved semantics, image-bearing pages, duplicate work units from product
-retries and evaluator-finalised batches. It performs no new extraction or
-provider calls.
+passive runs until it is repaired. `carlina_document_recover` handles it, and it
+can also turn any other failed or suspended passive run into a document, whatever
+the error was, if the run has frozen source proof and an accepted answer for
+every selected page. Inspect and bounded fetch expose the retained evidence and
+name the pages that the run left out. Preview validates a topology repair that
+preserves text, attributes, pictures, list styles and effective ordinals. Apply
+requires the snapshot revision, the exact preview token and an idempotency key.
+In one transaction, it publishes a separate completed execution, keeps the
+original execution and accepted responses, imports issue sidecars and stores an
+encrypted repair audit. Pages with pictures have to be rendered first, so apply
+hands such a book to the worker and returns `state: queued`; repeat the same call
+until the state is `completed`. Corrections from the picture review are kept. A
+changed source, a newer execution, an incomplete page, duplicate work units from
+product retries and evaluator-finalised batches block the recovery. It performs
+no new extraction or provider calls.
 
 New passive executions freeze `mcp_semantic_structure_policy=lists-diagrams-v1`.
 Older passive executions omit the additional instructions, so retained request

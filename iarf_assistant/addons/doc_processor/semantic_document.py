@@ -700,6 +700,9 @@ def semantic_result_for_stored_html(
             code = str(item.get("code") or "").strip().casefold()
             if level in {"warning", "error"} and re.fullmatch(r"[a-z0-9_]{1,64}", code):
                 diagnostic = {"level": level, "code": code}
+                page = str(item.get("page") or "")
+                if re.fullmatch(r"[1-9][0-9]{0,6}", page):
+                    diagnostic["page"] = page
                 if diagnostic not in diagnostics:
                     diagnostics.append(diagnostic)
     return SemanticDocumentResult(
