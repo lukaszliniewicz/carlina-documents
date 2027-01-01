@@ -31,6 +31,7 @@ from carlina.core.semantic_html import (
 from carlina.core.semantic_images import diagnose_image_descriptions
 
 from ...core.upload_paths import resolve_upload_reference, uploads_root
+from .note_marks import is_doc_endnote, is_doc_noteref, settle_note_marks
 from .parsers.semantic_validation import diagnose_source_toc_blocks
 from .ruby import normalize_ruby, text_without_readings
 
@@ -284,31 +285,8 @@ def _slugify_heading_id(text: str, seen: set[str]) -> str:
     return candidate
 
 
-def _is_noteref(tag: Tag) -> bool:
-    return (
-        str(tag.get("role") or "").casefold() == "doc-noteref"
-        or "noteref" in str(tag.get("epub:type") or "").casefold().split()
-        or "footnote-ref" in set(tag.get("class") or [])
-    )
-
-
-def _is_endnote(tag: Tag) -> bool:
-    epub_types = set(str(tag.get("epub:type") or "").casefold().split())
-    return (
-        str(tag.get("role") or "").casefold() in {"doc-endnote", "doc-footnote"}
-        or bool(epub_types & {"endnote", "footnote"})
-        or "footnote" in set(tag.get("class") or [])
-    )
-
-
-# Public predicates are intentionally defined below the canonicalizer's own
-# helpers so EPUB and DOCX share the same note vocabulary without importing
-# either exporter.  The ``fn-12`` fallback is only for legacy HTML; arbitrary
-# IDs such as ``fnord-chapter`` are never notes.
-is_doc_noteref = _is_noteref
-is_doc_endnote = _is_endnote
-
-
+# The ``fn-12`` form is only for legacy HTML; arbitrary IDs such as
+# ``fnord-chapter`` are never notes.
 def is_legacy_note_id(value: object) -> bool:
     return bool(_LEGACY_NOTE_ID_RE.fullmatch(str(value or "").strip()))
 
@@ -562,6 +540,7 @@ def canonicalize_document_html(
 
     normalize_ruby(soup, lambda code: _diagnostic(diagnostics, "warning", code))
 
+    settle_note_marks(soup)
     ids: dict[str, Tag] = {}
     for tag in soup.find_all(id=True):
         identifier = str(tag.get("id") or "")
@@ -580,7 +559,7 @@ def canonicalize_document_html(
     referenced_endnotes: set[int] = set()
     for link in soup.find_all("a"):
         href = str(link.get("href") or "")
-        noteref = _is_noteref(link)
+        noteref = is_doc_noteref(link)
         if noteref and not link.get_text(" ", strip=True):
             _diagnostic(
                 diagnostics,
@@ -605,7 +584,7 @@ def canonicalize_document_html(
             )
             continue
         if noteref:
-            if not _is_endnote(target):
+            if not is_doc_endnote(target):
                 _diagnostic(
                     diagnostics,
                     "error" if not relaxed else "warning",
@@ -620,7 +599,7 @@ def canonicalize_document_html(
                         "noteref_target_empty",
                     )
     for target in soup.find_all(True):
-        if _is_endnote(target) and id(target) not in referenced_endnotes:
+        if is_doc_endnote(target) and id(target) not in referenced_endnotes:
             _diagnostic(diagnostics, "warning", "unlinked_note_body")
 
     for code in diagnose_source_toc_blocks(soup):

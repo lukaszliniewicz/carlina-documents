@@ -208,7 +208,9 @@ def _result_shape(
         extra.discard("role")
     if extra or not expected <= set(target):
         raise BlockContractError("compact-result-shape")
-    if target.get("n") != source["n"] or type(target.get("n")) is not int:
+    number = target.get("n")
+    # The worker compares numbers, so an answer that says 1.0 is right as well.
+    if isinstance(number, bool) or number != source["n"]:
         raise BlockContractError("compact-result-number")
     return target
 

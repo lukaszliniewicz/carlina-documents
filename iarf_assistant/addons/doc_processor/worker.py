@@ -85,6 +85,7 @@ from .performance_metrics import safe_preparation_timings
 from .reference_repair import (
     ReferenceRepair,
     canonicalize_complete_document,
+    import_issues,
     with_repair_issues,
 )
 
@@ -747,9 +748,33 @@ def _import_extraction_issues(document, pages: list[dict]) -> None:
     settings = dict(getattr(document, "settings", None) or {})
     if settings.get("mcp_extraction_issues_policy") != _EXTRACTION_ISSUES_POLICY:
         return
-    from .issue_ledger import import_extraction_issues
+    _list_extraction_issues(document, pages)
 
-    import_extraction_issues(document, pages, source_revision=None)
+
+def _report_import_repairs(document, repairs: list[ReferenceRepair]) -> None:
+    """List what an imported file held but the document cannot."""
+
+    issues = import_issues(repairs)
+    if issues:
+        _list_extraction_issues(document, [{"page_number": None, "issues": issues}])
+
+
+def _list_extraction_issues(document, pages: list[dict]) -> None:
+    """Add reports to the document's issue list, as far as there is room."""
+
+    from .issue_ledger import import_extraction_issues
+    from .mcp_service import DocProcessorMcpServiceError
+
+    try:
+        import_extraction_issues(document, pages, source_revision=None)
+    except DocProcessorMcpServiceError as exc:
+        if exc.code != "issue_limit":
+            raise
+        # A full list is no reason to throw a finished extraction away.
+        logger.warning(
+            "The issue list of document %s is full; new reports were left out.",
+            document.id,
+        )
 
 
 def _sync_project_entry(payload: dict, status: str, task_queue=None, error=None):
@@ -1233,6 +1258,7 @@ def _process_with_native_parser(
         "markdown": final_markdown,
         "image_crop_sources": getattr(parser, "image_crop_sources", {}),
         "assembly_inputs": getattr(parser, "assembly_inputs", None),
+        "import_repairs": getattr(parser, "import_repairs", ()),
     }
     if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
         result["extraction_issues"] = extraction_issue_pages
@@ -2541,6 +2567,8 @@ def process_document(payload: dict, task_queue, job_id: str):
                 doc, with_repair_issues(result.get("extraction_issues", []), repairs)
             )
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
+        elif not str(doc.file_path).lower().endswith(".pdf"):
+            _report_import_repairs(doc, [*result.get("import_repairs", ()), *repairs])
         doc.status = "completed"
         doc.error_message = None
         doc.settings = doc.settings or {}

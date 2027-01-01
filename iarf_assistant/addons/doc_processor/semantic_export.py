@@ -34,6 +34,7 @@ from carlina.core.semantic_export import (
 )
 
 from ...core.upload_paths import resolve_upload_reference, uploads_root
+from .note_marks import settle_note_marks
 from .semantic_document import serialize_semantic_html, validate_semantic_export
 
 RESOURCE_INDEX_KEY = "semantic_export_resources_v1"
@@ -202,6 +203,7 @@ def capture_snapshot_resources(document) -> tuple[list[dict[str, object]], str]:
 
 def _validate_target_resources(request: SemanticExportRequest) -> set[str]:
     soup = BeautifulSoup(request.semantic_html, "html.parser")
+    settle_note_marks(soup)
     try:
         validate_semantic_export(soup, export_name="Semantic export")
     except ValueError as exc:
@@ -370,6 +372,7 @@ def _standalone_html(
     supported = {"image/gif", "image/jpeg", "image/png", "image/webp"}
     by_ref = {resource.ref: resource for resource in request.resources}
     soup = BeautifulSoup(request.semantic_html, "html.parser")
+    settle_note_marks(soup)
     normalize_export_note_roles(soup)
     for image in soup.find_all("img"):
         ref = parse_opaque_resource_path(str(image.get("src") or "").strip())

@@ -36,13 +36,12 @@ from .extraction_issues import (
     IssueReportValidationError,
     validate_issue_reports,
 )
+from .note_marks import is_doc_endnote, is_doc_noteref, name_anchors
 from .parsers.semantic_validation import diagnose_source_toc_blocks
 from .semantic_document import (
     SemanticDocumentResult,
     canonicalize_document_html,
     diagnose_semantic_export,
-    is_doc_endnote,
-    is_doc_noteref,
     serialize_semantic_html,
 )
 
@@ -69,7 +68,12 @@ _ISSUE_REASONS = {
         "The image description could not be used in the joined document, "
         "so it is kept as ordinary content."
     ),
+    "image_missing": (
+        "The file names an image that it does not hold, or that cannot be read. "
+        "A note stands in its place."
+    ),
 }
+_MAX_IMPORT_EXCERPTS = 10
 
 
 @dataclass(frozen=True)
@@ -166,6 +170,34 @@ def with_repair_issues(
         for page, reports in sorted(issues.items())
         if reports or page in reported
     ]
+
+
+def import_issues(repairs: Iterable[ReferenceRepair]) -> list[dict[str, Any]]:
+    """Report the repairs of an imported document, which has no pages.
+
+    One issue for each kind of repair: an old web page may hold hundreds of dead
+    links.
+    """
+
+    found: dict[str, list[ReferenceRepair]] = {}
+    for repair in repairs:
+        if repair.code in _ISSUE_REASONS:
+            found.setdefault(repair.code, []).append(repair)
+    reports: list[dict[str, Any]] = []
+    for code, items in found.items():
+        excerpts = [item.excerpt for item in items if item.excerpt]
+        places = f" ({len(items)} places)" if len(items) > 1 else ""
+        reports.append(
+            {
+                "key": f"import-{code.replace('_', '-')}",
+                "kind": "source_damage" if code == "image_missing" else "structure",
+                "excerpt": "\n".join(excerpts[:_MAX_IMPORT_EXCERPTS])[:2000],
+                "reason": _ISSUE_REASONS[code] + places,
+                "suggested_readings": [],
+                "references": [],
+            }
+        )
+    return validate_issue_reports(reports)
 
 
 class _Pages:
@@ -312,13 +344,7 @@ def _meant(reference: Tag, candidates: list[Tag], pages: _Pages) -> Tag:
 
 
 def _remove_dead_links(soup: BeautifulSoup, pages: _Pages) -> list[ReferenceRepair]:
-    targets = {_text(tag, "id") for tag in soup.find_all(id=True)}
-    # Older books mark a place with <a name>.
-    for anchor in soup.find_all("a", attrs={"name": True}):
-        name = _text(anchor, "name")
-        if name not in targets and not anchor.get("id"):
-            anchor["id"] = name
-            targets.add(name)
+    targets = name_anchors(soup)
     repairs: list[ReferenceRepair] = []
     for link in soup.find_all("a", href=True):
         target = _text(link, "href")
@@ -467,7 +493,13 @@ def _text(tag: Tag, attribute: str) -> str:
 
 
 def _excerpt(tag: Tag) -> str:
-    text = " ".join(tag.get_text(" ", strip=True).split())
+    return readable_excerpt(tag.get_text(" ", strip=True))
+
+
+def readable_excerpt(value: str) -> str:
+    """Return a short text that an issue report accepts."""
+
+    text = " ".join(value.split())
     return "".join(
         character
         for character in text[:MAX_EXCERPT_CHARS]

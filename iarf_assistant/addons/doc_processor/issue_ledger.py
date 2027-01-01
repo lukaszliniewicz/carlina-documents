@@ -121,7 +121,7 @@ def _document_source_key(idempotency_key: str) -> str:
 def _extraction_source_key(
     document: ProcessedDocument,
     source_revision: str,
-    page_number: int,
+    page_number: int | None,
     report_key: str,
 ) -> str:
     settings = document.settings if isinstance(document.settings, dict) else {}
@@ -574,12 +574,13 @@ class IssueLedgerService:
         if not isinstance(pages, list):
             raise _error("pages must be a list.", "invalid_issue_reports")
 
-        seen_pages: set[int] = set()
-        normalized_pages: list[tuple[int, list[dict[str, Any]]]] = []
+        # Without a page, a report concerns an imported document as a whole.
+        seen_pages: set[int | None] = set()
+        normalized_pages: list[tuple[int | None, list[dict[str, Any]]]] = []
         for page in pages:
             if not isinstance(page, dict) or set(page) != {"page_number", "issues"}:
                 raise _error("Each page must contain page_number and issues.", "invalid_issue_reports")
-            page_number = _validate_page_number(page["page_number"], nullable=False)
+            page_number = _validate_page_number(page["page_number"], nullable=True)
             if page_number in seen_pages:
                 raise _error("Page numbers must be unique in one import.", "duplicate_page")
             seen_pages.add(page_number)

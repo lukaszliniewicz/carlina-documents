@@ -658,22 +658,6 @@
         }
       },
       {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 27,
-          "endColumn": 38,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 37,
-          "endColumn": 48,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportCallIssue",
         "range": {
           "startColumn": 20,

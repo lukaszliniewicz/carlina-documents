@@ -23,6 +23,7 @@ from ..archive_safety import (
     read_zip_member,
     validate_zip_archive,
 )
+from ..note_marks import MISSING_TARGET, name_anchors, prepare_imported_references
 
 MAX_DOCX_IMAGE_BYTES = 25 * 1024 * 1024
 _MALFORMED_ESCAPE_RE = re.compile(r"%(?![0-9a-fA-F]{2})")
@@ -261,6 +262,7 @@ class HtmlEpubParser:
                 soup = BeautifulSoup(source, "html.parser")
                 _normalize_xhtml_namespaces(soup)
                 body = soup.body or soup
+                name_anchors(body)
                 # Navigation is structural evidence, not duplicate book content.
                 for nav in body.find_all("nav"):
                     if set(str(nav.get("epub:type", "")).split()) & {"toc", "page-list", "landmarks"}:
@@ -290,12 +292,12 @@ class HtmlEpubParser:
                     if node is wrapper:
                         continue
                     old_id = str(node.get("id") or "")
-                    if (member, old_id) in id_map:
-                        raise ValueError("EPUB content contains duplicate identifiers.")
                     new_id = f"epub-{index}-{old_id}"
                     if not SAFE_TOKEN_RE.fullmatch(new_id):
                         new_id = f"epub-{index}-id-{hashlib.sha256(old_id.encode()).hexdigest()}"
-                    id_map[(member, old_id)] = new_id
+                    # A repeated id gets a name of its own when the book is
+                    # complete; links lead to its first place.
+                    id_map.setdefault((member, old_id), new_id)
                     node["id"] = new_id
 
             extracted_by_member = {}
@@ -338,10 +340,12 @@ class HtmlEpubParser:
                     target_id = unquote(parsed.fragment)
                     if target_id and (target_member, target_id) in id_map:
                         anchor["href"] = "#" + id_map[(target_member, target_id)]
-                    elif target_id:
-                        raise ValueError("EPUB local link target is missing or unsupported.")
-                    elif target_member in member_indexes:
+                    elif not target_id and target_member in member_indexes:
                         anchor["href"] = f"#epub-document-{member_indexes[target_member]}"
+                    else:
+                        # It leads nowhere in this book. The finished document
+                        # keeps its text and reports it.
+                        anchor["href"] = MISSING_TARGET
 
             fragments = []
             for member, index, fragment in documents:
@@ -384,6 +388,7 @@ class HtmlEpubParser:
 
     def _normalize_html(self, html: str) -> str:
         soup = BeautifulSoup(html or "", "html.parser")
+        prepare_imported_references(soup)
         body = soup.body
         if body is not None:
             return body.decode_contents().strip()

@@ -135,6 +135,29 @@ def test_editorial_omissions_edits_order_and_legal_text_remain_source_scoped(tmp
     assert validate_epub_structure(str(path)) == (True, None)
 
 
+def test_a_reviewed_omission_holds_when_the_export_marks_a_note(tmp_path):
+    html = FRONT.replace(
+        "Edited by Someone</p>",
+        'Edited by Someone<a href="#n1" class="footnote-ref">1</a></p>',
+        1,
+    ).replace("</main>", '<ol><li id="n1">A note.</li></ol></main>')
+    units = preflight_epub(html, METADATA, {"chapter_level": 2})["outline"][
+        "front_matter"
+    ]
+    _, path, _ = _build(
+        tmp_path,
+        html,
+        title="Book",
+        options={
+            "chapter_level": 2,
+            "omitted_front_matter": {"half": units[0]["sha256"]},
+        },
+    )
+    text = " ".join(" ".join(root.itertext()) for _, root in _contents(path))
+    assert text.count("Edited by Someone") == 1
+    assert "A note." in text
+
+
 @pytest.mark.parametrize("text", ["x" * 4097, "漢" * 1366])
 def test_long_front_matter_previews_cannot_replace_unseen_text(text):
     html = FRONT.replace("Copyright 2026. All rights reserved.", text)

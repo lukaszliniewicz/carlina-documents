@@ -37,6 +37,7 @@ from .epub_structure import (
     review_epub_outline,
 )
 from .note_arrangement import normalize_note_arrangement
+from .note_marks import settle_note_marks
 from .semantic_document import diagnose_semantic_export
 
 _NOT_IN_A_PARAGRAPH = [
@@ -318,6 +319,7 @@ def preflight_epub(
 
     options = normalize_epub_options(options_value)
     soup = BeautifulSoup(html, "html.parser")
+    settle_note_marks(soup)
     if diagnose_semantic_export(soup):
         raise EpubExportContractError("epub-source-invalid")
     language = publication_language(metadata, soup)

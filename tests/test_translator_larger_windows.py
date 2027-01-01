@@ -213,6 +213,27 @@ def _aligned_results(request: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+@pytest.mark.parametrize("version", [PLAIN, SINGLE_COPY, LOCATED])
+def test_a_result_number_may_be_written_as_a_decimal(app, version):
+    state = _block._state(SOURCE)
+    if version == PLAIN:
+        blocks = _source_blocks(state[1])
+        request, results = _request(blocks, version), _results(blocks)
+    else:
+        request = _aligned_packet(state, version, "none")
+        results = _aligned_results(request)
+
+    def errors(number: object) -> list[dict[str, Any]]:
+        answer = {"results": [{**results[0], "n": number}, *results[1:]]}
+        content = json.dumps(answer)
+        checked = _preflight.preflight_completion(request, {"content": content})
+        return checked["validation_errors"]
+
+    assert errors(1.0) == []
+    for wrong in (True, 2, 1.5, "1", None):
+        assert [item["code"] for item in errors(wrong)] == ["compact-result-number"]
+
+
 @pytest.mark.parametrize("version", [SINGLE_COPY, LOCATED])
 @pytest.mark.parametrize("profile", ["none", "study"])
 def test_an_aligned_submission_is_judged_as_by_the_worker(app, version, profile):

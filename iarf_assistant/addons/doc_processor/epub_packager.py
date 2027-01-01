@@ -78,6 +78,7 @@ from .metadata_service import (
     get_document_display_title,
     get_effective_identifier_entries,
 )
+from .note_marks import settle_note_marks
 from .parsers.page_seam import serialize_nodes
 from .ruby import add_ruby_fallback_brackets, text_without_readings
 from .semantic_document import (
@@ -1020,6 +1021,8 @@ class EPUBPackager:
         raw_content = self._raw_content()
         self._input_sha256 = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
         soup = BeautifulSoup(raw_content or "<p></p>", "html.parser")
+        # As in the preflight, whose reviewed choices hold for this markup.
+        settle_note_marks(soup)
         if self.options:
             self._language = publication_language(self.metadata, soup)
             source_root = soup.find("html")

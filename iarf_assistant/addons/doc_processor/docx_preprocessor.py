@@ -12,6 +12,7 @@ from carlina.core.text_formats import flatten_ruby_for_text_formats
 
 from iarf_assistant.core.upload_paths import resolve_upload_reference
 
+from .note_marks import settle_note_marks
 from .semantic_document import (
     canonicalize_document_html,
     is_current_semantic_document,
@@ -276,6 +277,7 @@ def preprocess_html_for_docx(
     # Validate before any target is removed.  The same diagnostic is used by
     # EPUB packaging, so the semantic representation has one reference
     # contract across both export paths.
+    settle_note_marks(soup)
     validate_semantic_export(soup, export_name="DOCX export input")
 
     refs = soup.find_all(is_doc_noteref)

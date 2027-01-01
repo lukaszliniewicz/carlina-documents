@@ -394,7 +394,7 @@ def test_fb2_stops_streaming_at_element_limit_before_reading_invalid_tail(tmp_pa
 def test_fb2_rejects_oversized_raster_before_writing_asset(tmp_path, monkeypatch):
     monkeypatch.setattr(fb2_parser, "MAX_FB2_IMAGE_PIXELS", 3)
     source = _write_fixture(tmp_path / "pixels.fb2", _rich_fixture())
-    with pytest.raises(ValueError, match="valid raster"):
+    with pytest.raises(ValueError, match="pixel limit"):
         Fb2Parser(str(source), 1, None).process()
     assert not list(tmp_path.glob("fb2_*.png"))
 
@@ -406,20 +406,42 @@ def test_fb2_rejects_oversized_raster_before_writing_asset(tmp_path, monkeypatch
         '<binary id="image-id" content-type="image/svg+xml">c3Zn</binary>',
     ],
 )
-def test_fb2_rejects_missing_or_unsupported_images(tmp_path, binary_xml):
+def test_fb2_keeps_a_note_in_place_of_an_image_it_cannot_read(tmp_path, binary_xml):
     source_text = _rich_fixture().replace(
         f'<binary id="image-id" content-type="image/png">{base64.b64encode(_png_bytes()).decode("ascii")}</binary>',
         binary_xml,
     )
-    if "not-base64" in binary_xml:
-        expected = "not valid base64"
-    else:
-        expected = "Unsupported FB2 image MIME"
-    source = _write_fixture(tmp_path / "bad-image.fb2", source_text)
+    for name, text in (
+        ("bad-image.fb2", source_text),
+        ("missing-image.fb2", _rich_fixture().replace("#image-id", "#missing")),
+    ):
+        parser = Fb2Parser(str(_write_fixture(tmp_path / name, text)), 1, None)
+        html = parser.process()[1]
+        assert "[Image missing" in html
+        assert "<img" not in html
+        assert {repair.code for repair in parser.import_repairs} == {"image_missing"}
 
-    with pytest.raises(ValueError, match=expected):
-        Fb2Parser(str(source), 1, None).process()
 
-    missing = _write_fixture(tmp_path / "missing-image.fb2", _rich_fixture().replace("#image-id", "#missing"))
-    with pytest.raises(ValueError, match="missing binary"):
-        Fb2Parser(str(missing), 1, None).process()
+@pytest.mark.parametrize("data", ["not-base64!", "c3Zn"])
+def test_fb2_reads_an_unreadable_image_once(tmp_path, monkeypatch, data):
+    reference = '<image l:href="#image-id"/>'
+    text = _rich_fixture(binary=data).replace(reference, reference * 20)
+    parser = Fb2Parser(str(_write_fixture(tmp_path / "book.fb2", text)), 1, None)
+    reads = []
+    decode = base64.b64decode
+    monkeypatch.setattr(
+        base64, "b64decode", lambda *args, **more: reads.append(1) or decode(*args, **more)
+    )
+    html = parser.process()[1]
+    assert html.count("[Image missing") == 20
+    assert len(parser.import_repairs) == 20
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("named", ["image/jpg", "image/gif", "", "application/octet-stream"])
+def test_fb2_reads_an_image_by_its_data_and_not_its_label(tmp_path, named):
+    text = _rich_fixture().replace('content-type="image/png"', f'content-type="{named}"')
+    parser = Fb2Parser(str(_write_fixture(tmp_path / "label.fb2", text)), 1, None)
+    assert "<img" in parser.process()[1]
+    assert parser.import_repairs == ()
+    assert list(tmp_path.glob("fb2_*.png"))

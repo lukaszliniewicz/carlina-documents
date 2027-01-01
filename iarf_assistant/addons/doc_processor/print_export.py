@@ -21,6 +21,7 @@ from carlina.core.diagram_rendering import project_diagrams_html, validate_svg
 from carlina.core.export_notes import normalize_export_note_roles
 from carlina.core.text_formats import flatten_ruby_for_text_formats
 
+from .note_marks import settle_note_marks
 from .semantic_document import validate_semantic_export
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -261,6 +262,7 @@ def render_pdf_export(
     if not callable(run_managed_process):
         raise RuntimeError("document-export-pdf-unavailable")
     soup = BeautifulSoup(html, "html.parser")
+    settle_note_marks(soup)
     validate_semantic_export(soup, export_name="PDF export input")
     # MuPDF Story lays ruby out inline, running base and reading together.
     flatten_ruby_for_text_formats(soup)

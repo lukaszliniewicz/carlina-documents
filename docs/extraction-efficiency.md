@@ -250,6 +250,21 @@ page in the document diagnostics, in `assembly_check` and, where a reader would
 notice it, in the extraction issues. Imports and `carlina_document_recover` use
 the same function. A document without such a fault keeps every byte.
 
+Imported books (Word, ODT, RTF, EPUB, HTML, FB2) often mark only one end of a
+note, or give nothing but a class. `note_marks.py` then marks the other end: the
+list item, paragraph or other block that the reference leads to. A heading, a
+section or a group of several notes is never marked. A reference known by its
+class alone becomes an ordinary link if nothing behind it can be a note. In a PDF
+document a reference that declares itself must still lead to a marked note. The
+exports apply the same rule, so older imports need no new import.
+
+A dead link in an EPUB or FB2 file, a repeated EPUB id, or an FB2 image that is
+missing or unreadable does not stop an import. The link keeps its text and the
+image leaves a visible note in its place. The type of an FB2 image comes from its
+data, whatever its label says; the limits on size and pixels still apply. An
+import lists these losses in the extraction issues, one entry for each kind,
+without a page number.
+
 An assembly list conflict preserves the complete checkpoint and suspends new
 passive runs until it is repaired. `carlina_document_recover` handles it, and it
 can also turn any other failed or suspended passive run into a document, whatever

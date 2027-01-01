@@ -88,8 +88,8 @@ def test_invalid_epub_spine_never_falls_back_to_alphabetical_content(tmp_path, s
 
 def test_epub_missing_local_target_never_retargets_link_to_chapter(tmp_path):
     path = write_epub(tmp_path / "book.epub", chapter='<html><body><p><a href="a-notes.xhtml#missing">1</a></p></body></html>')
-    with pytest.raises(ValueError, match="link target"):
-        HtmlEpubParser(str(path), 1, None).process()
+    soup = BeautifulSoup(HtmlEpubParser(str(path), 1, None).process()[1], "html.parser")
+    assert soup.find(id=soup.find("a", string="1")["href"][1:]) is None
 
 
 def test_epub_xhtml_and_semantic_namespace_aliases(tmp_path):

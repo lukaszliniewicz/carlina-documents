@@ -28,6 +28,8 @@ from defusedxml.common import DefusedXmlException
 from iarf_assistant.core.upload_paths import uploads_root
 
 from ..archive_safety import ArchiveSafetyError, read_zip_member, validate_zip_archive
+from ..note_marks import MISSING_TARGET
+from ..reference_repair import ReferenceRepair, readable_excerpt
 
 FB2_NAMESPACE = "http://www.gribuser.ru/xml/fictionbook/2.0"
 MAX_FB2_BYTES = 64 * 1024 * 1024
@@ -328,7 +330,9 @@ class _Fb2Renderer:
         self.body_by_id: dict[str, str | None] = {}
         self.binary_by_id: dict[str, Element] = {}
         self.note_target_ids: set[str] = set()
-        self.image_paths: dict[str, str] = {}
+        # None marks a binary that holds no readable image.
+        self.image_paths: dict[str, str | None] = {}
+        self.repairs: list[ReferenceRepair] = []
         self._index_source()
 
     def _index_source(self) -> None:
@@ -440,7 +444,7 @@ class _Fb2Renderer:
                 href = f"#{mapped_target}"
                 note_ref = self.body_by_id.get(target) == "notes"
             else:
-                raise ValueError("FB2 local link target is missing.")
+                href = MISSING_TARGET
         else:
             parsed = urlsplit(raw_href)
             scheme = parsed.scheme.casefold()
@@ -453,41 +457,47 @@ class _Fb2Renderer:
             attributes.extend([("role", "doc-noteref"), ("epub:type", "noteref")])
         return f"<a{_attrs(attributes)}>{self._render_inline_children(element)}</a>"
 
-    def _image_source(self, element: Element) -> str:
+    def _image_source(self, element: Element) -> str | None:
+        """Return the address of an embedded image, or ``None`` if none is there."""
+
         raw_href = (_attribute(element, "href") or "").strip()
         if not raw_href.startswith("#"):
-            raise ValueError("FB2 image reference must point to an embedded binary.")
+            return None
         binary_id = unquote(raw_href[1:]).strip()
         binary = self.binary_by_id.get(binary_id)
         if binary is None:
-            raise ValueError("FB2 image references missing binary.")
-        if binary_id in self.image_paths:
-            return self.image_paths[binary_id]
+            return None
+        if binary_id not in self.image_paths:
+            self.image_paths[binary_id] = self._store_image(binary)
+        return self.image_paths[binary_id]
 
-        content_type = (_attribute(binary, "content-type") or "").split(";", 1)[0].strip().casefold()
-        suffix = _ALLOWED_IMAGE_TYPES.get(content_type)
-        if suffix is None:
-            raise ValueError("Unsupported FB2 image MIME type.")
+    def _store_image(self, binary: Element) -> str | None:
+        """Save one embedded image, or return ``None`` if it cannot be read."""
+
         encoded = re.sub(r"\s+", "", "".join(binary.itertext()))
-        if not encoded:
-            raise ValueError("FB2 image binary is empty.")
         try:
             decoded = base64.b64decode(encoded, validate=True)
-        except (ValueError, binascii.Error) as exc:
-            raise ValueError("FB2 image binary is not valid base64.") from exc
+        except (ValueError, binascii.Error):
+            return None
         if len(decoded) > MAX_FB2_IMAGE_BYTES:
             raise ValueError("FB2 image binary exceeds the image size limit.")
-        try:
-            from PIL import Image
+        from PIL import Image
 
+        try:
             with Image.open(BytesIO(decoded)) as image:
-                if image.width * image.height > MAX_FB2_IMAGE_PIXELS:
-                    raise ValueError("FB2 image exceeds the pixel limit.")
-                if Image.MIME.get(image.format or "") != content_type:
-                    raise ValueError("FB2 image MIME type does not match its data.")
-                image.verify()
-        except Exception as exc:
-            raise ValueError("FB2 image binary is not a valid raster image.") from exc
+                pixels = image.width * image.height
+                # Files often name a wrong type, so the data decides.
+                suffix = _ALLOWED_IMAGE_TYPES.get(Image.MIME.get(image.format or "", ""))
+                if pixels <= MAX_FB2_IMAGE_PIXELS:
+                    image.verify()
+        except Image.DecompressionBombError as exc:
+            raise ValueError("FB2 image exceeds the pixel limit.") from exc
+        except Exception:  # noqa: BLE001 - Pillow reports damaged data in many ways.
+            return None
+        if pixels > MAX_FB2_IMAGE_PIXELS:
+            raise ValueError("FB2 image exceeds the pixel limit.")
+        if suffix is None:
+            return None
 
         digest = hashlib.sha256(decoded).hexdigest()
         output = self.source_path.parent / f"fb2_{digest}{suffix}"
@@ -496,16 +506,20 @@ class _Fb2Renderer:
             root = uploads_root(uploads_dir=self.settings.get("uploads_dir"))
             relative = output.resolve().relative_to(root.resolve())
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-            rendered_source = output.name
-        else:
-            rendered_source = f"/uploads/{relative.as_posix()}"
-        self.image_paths[binary_id] = rendered_source
-        return rendered_source
+            return output.name
+        return f"/uploads/{relative.as_posix()}"
 
     def _render_image(self, element: Element) -> str:
         source = self._image_source(element)
-        attributes = [*self._base_attributes(element), ("src", source)]
         alt = (_attribute(element, "alt") or "").strip()
+        if source is None:
+            # The reader sees that something belongs here.
+            self.repairs.append(
+                ReferenceRepair("image_missing", None, readable_excerpt(alt))
+            )
+            text = _escape_text(f"[Image missing: {alt}]" if alt else "[Image missing]")
+            return f"<span{_attrs(self._base_attributes(element))}>{text}</span>"
+        attributes = [*self._base_attributes(element), ("src", source)]
         if alt:
             attributes.append(("alt", alt))
         return f"<img{_attrs(attributes)}/>"
@@ -711,8 +725,12 @@ class Fb2Parser:
         self.llm_service = llm_service
         self.settings = settings or {}
         self.metrics = {}
+        self.import_repairs: tuple[ReferenceRepair, ...] = ()
 
     def process(self):
         path = Path(self.file_path)
         root = _read_fb2_root(path, require_body=True)
-        return "COMPLETED", _Fb2Renderer(root, path, self.settings).render()
+        renderer = _Fb2Renderer(root, path, self.settings)
+        html = renderer.render()
+        self.import_repairs = tuple(renderer.repairs)
+        return "COMPLETED", html
