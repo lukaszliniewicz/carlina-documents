@@ -4112,11 +4112,11 @@ def create_retranslation_request(
     project: Any,
     *,
     scope: Mapping[str, Any],
-    custom_prompt: str,
+    custom_prompt: str | None,
     annotation_profile: Any,
     research_choice: str,
     dossier_revision_id: str | None,
-    rationale: str,
+    rationale: str | None,
     idempotency_key: str,
     actor: ReviewActor,
 ) -> dict[str, Any]:
@@ -4126,8 +4126,13 @@ def create_retranslation_request(
     resolved_scope, block_ids = _normalize_scope(
         requested_scope, blocks, allow_range=True
     )
-    prompt = _safe_text(custom_prompt, "retranslation-prompt", 20_000) or ""
-    rationale = _safe_text(rationale, "retranslation-rationale", 4_000) or ""
+    # Both are optional, and the dialog sends null for an empty field.
+    prompt = (
+        _safe_text(custom_prompt, "retranslation-prompt", 20_000, nullable=True) or ""
+    )
+    rationale = (
+        _safe_text(rationale, "retranslation-rationale", 4_000, nullable=True) or ""
+    )
     profile = normalize_annotation_profile(annotation_profile)
     if research_choice not in {
         "reuse_dossier",

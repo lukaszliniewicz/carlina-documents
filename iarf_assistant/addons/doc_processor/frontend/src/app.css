@@ -752,7 +752,7 @@
   gap: 0.45rem;
 }
 
-.dp-prompt-field-header span {
+.dp-prompt-field-header label {
   color: var(--color-ink-soft, #3f443e);
   display: block;
   font-size: 0.82rem;
@@ -1719,20 +1719,34 @@
   width: 100%;
 }
 
-.dp-profile-field small,
-.dp-semantic-save-confirmation p {
+.dp-profile-field small {
   color: var(--color-ink-muted, #6b7068);
   font-size: 0.78rem;
   line-height: 1.45;
   margin: 0;
 }
 
-.dp-semantic-save-confirmation {
-  background: var(--secondary-bg, #fffefa);
-  border-top: 1px solid var(--border-color, #d7d1c7);
-  display: grid;
-  gap: 0.45rem;
-  padding: 0.9rem 1rem 0;
+.dp-save-status {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+}
+
+.dp-save-status:not(.shown) {
+  /* Stays in the page, so that a screen reader notices the message. */
+  margin-bottom: -0.75rem;
+}
+
+@media (max-width: 48rem) {
+  .dp-preview-pane.html.editing-blocks {
+    padding: 0.5rem;
+  }
+
+  .dp-block-item {
+    gap: 0.35rem;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0.6rem;
+  }
 }
 
 .dp-block-tag-badge select {

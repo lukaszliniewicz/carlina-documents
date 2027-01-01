@@ -31,6 +31,17 @@
   font-synthesis: none;
   font-optical-sizing: auto;
   text-rendering: optimizeLegibility;
+  /* Names by meaning. Add-on styles rely on them, so each needs a value here. */
+  --color-active: var(--color-clay);
+  --color-active-muted: var(--color-clay-muted);
+  --color-paper-muted: var(--color-surface-muted);
+  --color-success: var(--color-lichen);
+  --color-moss: var(--color-lichen);
+  --color-moss-muted: var(--color-lichen-muted);
+  --color-olive: var(--color-lichen);
+  --color-warning: var(--color-tobacco);
+  --color-warning-muted: var(--color-tobacco-muted);
+  --color-focus-muted: color-mix(in srgb, var(--color-focus) 28%, transparent);
   --shell-sidebar-width: 15rem;
   --shell-sidebar-rail-width: 4rem;
   --shell-header-height: 4rem;

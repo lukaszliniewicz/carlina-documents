@@ -1,31 +1,25 @@
 <script lang="ts">
   import { createEventDispatcher } from "svelte";
+  import { replaceTextRuns, textRuns, type TextRun } from "../lib/semanticHtml";
 
+  export let original = "";
   export let html = "";
   export let label = "Edit text";
+  export let removed = false;
   const dispatch = createEventDispatcher<{ change: string }>();
   let lastHtml: string | null = null;
-  let root: HTMLElement;
-  let runs: { node: Text; text: string; context: string }[] = [];
+  let lastOriginal: string | null = null;
+  let runs: TextRun[] = [];
 
-  $: if (html !== lastHtml) {
+  $: if (html !== lastHtml || original !== lastOriginal) {
     lastHtml = html;
-    root = new DOMParser().parseFromString(html, "text/html").body;
-    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const next: typeof runs = [];
-    let node: Node | null;
-    while ((node = walker.nextNode())) {
-      if (!node.textContent?.trim()) continue;
-      const tag = node.parentElement?.tagName.toLowerCase();
-      next.push({ node: node as Text, text: node.textContent, context: tag === "a" ? "Link text" : ["em", "i"].includes(tag || "") ? "Italic text" : ["strong", "b"].includes(tag || "") ? "Bold text" : "" });
-    }
-    runs = next;
+    lastOriginal = original;
+    runs = textRuns(original, html);
   }
 
   function change(index: number, value: string) {
-    runs[index].node.data = value;
     runs[index].text = value;
-    lastHtml = root.innerHTML;
+    lastHtml = replaceTextRuns(original, runs.map((run) => run.text));
     dispatch("change", lastHtml);
   }
 </script>
@@ -37,6 +31,7 @@
       <textarea aria-label={runs.length === 1 ? label : `${label}, part ${index + 1}${run.context ? ` (${run.context})` : ""}`} rows={run.text.length > 160 ? 3 : 1} value={run.text} on:input={(event) => change(index, event.currentTarget.value)}></textarea>
     </label>
   {/each}
+  {#if removed}<small role="status">This paragraph is empty now. Saving removes it.</small>{/if}
   {#if !runs.length}<small>No text to correct in this block.</small>{/if}
 </div>
 

@@ -45,4 +45,20 @@ describe("RetranslationDialog", () => {
       execute_now: true
     });
   });
+
+  it("starts afresh each time it opens", async () => {
+    const onSubmit = vi.fn();
+    const view = render(RetranslationDialog, {
+      props: { open: false, selectionCount: 1, selectedBlockIds: ["block-1"], accessRole: "owner", defaultAnnotationProfile: "study", dossiers: [], onSubmit }
+    });
+    await view.rerender({ open: true });
+    await fireEvent.input(view.container.querySelector("textarea"), { target: { value: "For the last selection only" } });
+    await view.rerender({ open: false });
+    await view.rerender({ open: true });
+    await fireEvent.submit(view.container.querySelector("form"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      custom_prompt: null, rationale: null, annotation_profile: "study", research_choice: "await_external", execute_now: false
+    });
+  });
 });

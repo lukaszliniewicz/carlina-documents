@@ -20,18 +20,20 @@ export type SettingsSection =
 export type ModelTypeFilter = "all" | "chat" | "embedding";
 export type ModelStateFilter = "all" | "active" | "inactive";
 
-export function optionalNumber(
-  value: string | number | null | undefined,
-): number | null {
+export type NumberField = string | number | null | undefined;
+
+export function hasValue(value: NumberField): boolean {
+  return String(value ?? "").trim() !== "";
+}
+
+export function optionalNumber(value: NumberField): number | null {
   const normalized = String(value ?? "").trim();
   if (!normalized) return null;
   const parsed = Number(normalized);
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function optionalInteger(
-  value: string | number | null | undefined,
-): number | null {
+export function optionalInteger(value: NumberField): number | null {
   const parsed = optionalNumber(value);
   return parsed !== null && Number.isInteger(parsed) && parsed > 0
     ? parsed

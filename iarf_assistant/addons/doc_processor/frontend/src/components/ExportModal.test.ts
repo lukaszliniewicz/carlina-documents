@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mount, tick, unmount } from "svelte";
+import { mount, tick, unmount, type Component } from "svelte";
+import { createClassComponent } from "svelte/legacy";
 import ExportModal from "./ExportModal.svelte";
 import ProjectExportModal from "./ProjectExportModal.svelte";
-import { requestJson } from "../lib/api";
+import { requestJson, waitForJob } from "../lib/api";
 
 vi.mock("../lib/api", () => ({
   requestJson: vi.fn(async (url: string, init?: RequestInit) => String(url).endsWith("/epub/edition") ? {
@@ -207,4 +208,39 @@ it.each([["document", "epub"], ["project", "epub"], ["document", "pdf"], ["proje
   }
   await unmount(component);
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:prepared-book");
+});
+
+it.each(["document", "project"])("never offers the %s export of another book", async (kind) => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function () { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: function () { this.open = false; } });
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:prepared", revokeObjectURL }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("prepared")));
+  const target = document.createElement("div"); document.body.append(target);
+  const book = (id: string, title: string) => kind === "document"
+    ? { open: true, documentId: id, document: { id, filename: `${id}.pdf`, status: "completed", created_at: "2026-10-10", metadata: { title } } }
+    : { open: true, projectId: id, projectName: title };
+  const component = createClassComponent({ component: (kind === "document" ? ExportModal : ProjectExportModal) as Component, target, props: book("a", "Book: A") });
+  await tick();
+  (target.querySelector('input[value="pdf"]') as HTMLInputElement).click(); await tick();
+  const download = () => Array.from(target.querySelectorAll("button")).find((item) => item.textContent?.trim() === "Download")!;
+  const link = () => target.querySelector<HTMLAnchorElement>("a[download]");
+  download().click();
+  await vi.waitFor(() => expect(link()?.download).toBe("Book_ A.pdf"));
+  component.$set(book("b", "Book B")); await tick();
+  expect(link()).toBeNull();
+  expect(target.textContent).not.toContain("Export ready");
+  expect(revokeObjectURL).toHaveBeenCalledWith("blob:prepared");
+
+  let finish: () => void = () => undefined;
+  vi.mocked(waitForJob).mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ result: { download_url: "/prepared/b" } } as never); }));
+  download().click(); await tick();
+  component.$set({ open: false }); await tick();
+  component.$set({ open: true }); await tick();
+  expect(download().disabled).toBe(false);
+  finish();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(link()).toBeNull();
+  expect(target.textContent).not.toContain("Export ready");
+  component.$destroy();
 });

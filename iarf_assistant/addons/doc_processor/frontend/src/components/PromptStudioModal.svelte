@@ -65,8 +65,8 @@
     draft = createDraftFromSections(true);
   }
 
-  function fieldState(field: PromptField): string {
-    const currentValue = (draft[field.id] ?? field.resolved_text ?? "").trim();
+  function fieldState(field: PromptField, current: PromptSettings): string {
+    const currentValue = (current[field.id] ?? field.resolved_text ?? "").trim();
     const defaultValue = (field.default_text || "").trim();
     const savedOverride = (field.override_text || "").trim();
     if (currentValue === defaultValue) {
@@ -223,25 +223,27 @@
             </div>
             <div class="dp-prompt-fields">
               {#each section.fields as field}
-                <label class="dp-prompt-field">
+                <div class="dp-prompt-field">
                   <div class="dp-prompt-field-header">
                     <div>
-                      <span>{field.name}</span>
-                      <small>{field.description}</small>
+                      <label for={`docproc-prompt-${field.id}`}>{field.name}</label>
+                      <small id={`docproc-prompt-help-${field.id}`}>{field.description}</small>
                     </div>
                     <div class="dp-prompt-field-actions">
-                      <em>{fieldState(field)}</em>
+                      <em>{fieldState(field, draft)}</em>
                       <button class="button ghost" type="button" on:click={() => resetField(field)}>Reset</button>
                     </div>
                   </div>
                   <textarea
+                    id={`docproc-prompt-${field.id}`}
+                    aria-describedby={`docproc-prompt-help-${field.id}`}
                     rows="8"
                     spellcheck="false"
                     value={draft[field.id] ?? field.resolved_text}
                     use:autoResize={draft[field.id] ?? field.resolved_text}
                     on:input={(event) => updateField(field.id, event.currentTarget.value)}
                   ></textarea>
-                </label>
+                </div>
               {/each}
             </div>
           </div>

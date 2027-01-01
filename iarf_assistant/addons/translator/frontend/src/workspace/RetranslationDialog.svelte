@@ -32,14 +32,17 @@
 
   $: eligibleDossiers = dossiers.filter(dossierCovers);
 
-  $: if (open && !previousOpen) {
-    annotationProfile = normalizeAnnotationProfile(defaultAnnotationProfile);
-    dossierRevisionId = eligibleDossiers[0]?.revision_id || "";
-    researchChoice = dossierRevisionId ? "reuse_dossier" : "await_external";
-    customPrompt = "";
-    rationale = "";
+  // One statement: Svelte would run a separate assignment to previousOpen first.
+  $: if (open !== previousOpen) {
+    previousOpen = open;
+    if (open) {
+      annotationProfile = normalizeAnnotationProfile(defaultAnnotationProfile);
+      dossierRevisionId = eligibleDossiers[0]?.revision_id || "";
+      researchChoice = dossierRevisionId ? "reuse_dossier" : "await_external";
+      customPrompt = "";
+      rationale = "";
+    }
   }
-  $: previousOpen = open;
   $: owner = accessRole === "owner";
   $: waitsForExternal = researchChoice === "await_external";
   $: dossierRequired = researchChoice === "reuse_dossier";

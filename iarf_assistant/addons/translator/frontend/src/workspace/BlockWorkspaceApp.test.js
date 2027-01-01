@@ -1311,7 +1311,7 @@ describe("BlockWorkspaceApp semantic actions", () => {
         annotation_proposals: []
       }
     });
-    expect(dossierBody.client_submission_id).toEqual(expect.any(String));
+    expect(dossierBody.client_submission_id).toMatch(/\S{8,}/);
   });
 
   it("selects a retranslation range and records its exact blocks without per-request model overrides", async () => {

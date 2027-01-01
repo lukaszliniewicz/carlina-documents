@@ -44,7 +44,7 @@
     return `external-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
-  $: if (open && !previousOpen) {
+  function startSubmission() {
     scopeKind = selectedBlockIds.length ? "blocks" : "document";
     method = "external research submission";
     models = "";
@@ -56,7 +56,12 @@
     expandedRevisionId = "";
     inspectError = "";
   }
-  $: previousOpen = open;
+
+  // One statement: Svelte would run a separate assignment to previousOpen first.
+  $: if (open !== previousOpen) {
+    previousOpen = open;
+    if (open) startSubmission();
+  }
 
   function splitNames(value) {
     return value.split(",").map((item) => item.trim()).filter(Boolean).slice(0, 64);

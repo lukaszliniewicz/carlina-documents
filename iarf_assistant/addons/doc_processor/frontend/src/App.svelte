@@ -554,7 +554,7 @@
 />
 
 <ExportModal open={Boolean(exportDocumentId)} documentId={exportDocumentId} document={documents.find((item) => item.id === exportDocumentId) || null} on:close={() => (exportDocumentId = null)} on:inspect={(event) => { exportDocumentId = null; previewAnchor = event.detail.anchor; previewDocumentId = event.detail.documentId; }} />
-<ProjectExportModal open={Boolean(exportProjectId)} projectId={exportProjectId} on:close={() => (exportProjectId = null)} />
+<ProjectExportModal open={Boolean(exportProjectId)} projectId={exportProjectId} projectName={projects.find((item) => item.id === exportProjectId)?.name || ""} on:close={() => (exportProjectId = null)} />
 <PdfPreviewModal
   open={Boolean(pdfPreviewDocument)}
   documentId={pdfPreviewDocument?.id ?? null}

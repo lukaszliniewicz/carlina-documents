@@ -12,8 +12,9 @@ from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, Tag
 
-# Where an importer sends a link whose target is not in the book.
-MISSING_TARGET = "#missing-target"
+# Where an importer sends a link whose target is not in the book. No heading is
+# ever given an id with a colon.
+MISSING_TARGET = "#carlina:missing"
 _REFERENCE_CLASS = "footnote-ref"
 _NOTE_ROLES = frozenset({"doc-endnote", "doc-footnote"})
 _NOTE_TYPES = frozenset({"endnote", "footnote"})
@@ -67,6 +68,7 @@ def settle_note_marks(soup: BeautifulSoup, *, imported: bool = False) -> None:
     for reference in references:
         _spell_target_like_its_id(reference, targets)
     named = {_target_id(reference) for reference in references}
+    unresolved: list[Tag] = []
     for reference in references:
         declared = _declares_reference(reference)
         target = targets.get(_target_id(reference))
@@ -82,6 +84,12 @@ def settle_note_marks(soup: BeautifulSoup, *, imported: bool = False) -> None:
             if not declared:
                 reference["role"] = "doc-noteref"
         elif not declared:
+            unresolved.append(reference)
+    for reference in unresolved:
+        # Another reference may have shown since that its target is a note.
+        if _note_of(reference, targets, named) is not None:
+            reference["role"] = "doc-noteref"
+        else:
             _drop_reference_class(reference)
 
 

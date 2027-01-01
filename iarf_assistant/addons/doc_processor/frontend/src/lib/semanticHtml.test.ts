@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyContentPatches, changedContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findHeadingInPreview, headingNavigationTargets, previewHtmlWithListMarkers, scrollHeadingInPreview, validateContentPatches } from "./semanticHtml";
+import { applyContentPatches, changedContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findHeadingInPreview, headingNavigationTargets, pathWithout, previewHtmlWithListMarkers, removedBlocks, replaceTextRuns, scrollHeadingInPreview, textRuns, validateContentPatches } from "./semanticHtml";
 
 function patchFirstBlock(source: string, html: string) {
   const blocks = editableSemanticBlocks(source);
@@ -99,5 +99,85 @@ describe("semantic HTML text patches", () => {
     const changedTemplate = patchFirstBlock(source, 'Before <a href="#fn-1" epub:type="noteref" role="doc-noteref">1</a><template data-slot="other">{{name}}</template>');
     expect(validateContentPatches(changedTemplate)).toMatch(/template structure/i);
     expect(() => applyContentPatches(source, changedTemplate)).toThrow(/Only text-node corrections/);
+  });
+});
+
+describe("removing a stray piece of text", () => {
+  it.each([
+    ["<p><em>Title</em> 12</p>", "<em>Title</em>", "<p><em>Title</em></p>"],
+    ['<p>A<a href="#n">1</a> tail</p>', 'A<a href="#n">1</a>', '<p>A<a href="#n">1</a></p>'],
+    ["<p>Kept.</p><p>12</p>", "", "<p>Kept.</p>"],
+    ["<p>12</p><p>Kept.</p>", "", "<p>Kept.</p>"],
+  ])("accepts %s", (source, html, expected) => {
+    const blocks = editableSemanticBlocks(source);
+    const index = blocks.findIndex((block) => !block.html.startsWith("Kept"));
+    blocks[index] = { ...blocks[index], html };
+    const patches = changedContentPatches(source, blocks);
+    expect(validateContentPatches(patches)).toBeNull();
+    expect(applyContentPatches(source, patches)).toBe(expected);
+  });
+
+  it.each([
+    ['<p id="target">12</p><p>Kept.</p>', '<p id="target"></p><p>Kept.</p>'],
+    ["<ul><li><p>12</p></li><li><p>Kept.</p></li></ul>", "<ul><li><p></p></li><li><p>Kept.</p></li></ul>"],
+    ["<figure><p>12</p><p>Kept.</p></figure>", "<figure><p></p><p>Kept.</p></figure>"],
+    ["<table><tbody><tr><td>12</td><td>Kept.</td></tr></tbody></table>", "<table><tbody><tr><td></td><td>Kept.</td></tr></tbody></table>"],
+  ])("empties but keeps a block whose place matters: %s", (source, expected) => {
+    const blocks = editableSemanticBlocks(source);
+    expect(blocks[0].removable).toBe(false);
+    blocks[0] = { ...blocks[0], html: "" };
+    expect(applyContentPatches(source, changedContentPatches(source, blocks))).toBe(expected);
+  });
+
+  it("says which emptied paragraphs go, and where the others stand then", () => {
+    const source = "<section><p>1</p><p>2</p></section><p>3</p><p>Four</p>";
+    const blocks = editableSemanticBlocks(source);
+    const originals = new Map(blocks.map((block) => [block.id, block]));
+    const emptied = blocks.map((block) => ({ ...block, html: block.html === "Four" ? "4" : "" }));
+    const patches = changedContentPatches(source, emptied);
+    const removed = removedBlocks(new Map(patches.map((patch, index) => [blocks[index].id, patch])), originals);
+    expect(removed.map((block) => block.html)).toEqual(["1", "3"]);
+    expect(applyContentPatches(source, patches)).toBe("<section><p></p></section><p>4</p>");
+    expect(pathWithout(blocks[3].path, removed)).toEqual([1]);
+    expect(pathWithout(blocks[1].path, removed)).toEqual([0, 0]);
+  });
+
+  it("finds every block before it removes one", () => {
+    const source = "<p>1</p><p>Two</p><p>3</p><p>Four</p>";
+    const blocks = editableSemanticBlocks(source).map((block) => ({ ...block, html: { "1": "", "3": "", Two: "2", Four: "4" }[block.html] ?? "" }));
+    expect(applyContentPatches(source, changedContentPatches(source, blocks))).toBe("<p>2</p><p>4</p>");
+  });
+
+  it("keeps a comment and a space at the beginning of a block", () => {
+    const source = "<p><!-- keep --> A</p><p> B</p>";
+    const blocks = editableSemanticBlocks(source);
+    blocks[0] = { ...blocks[0], html: replaceTextRuns(blocks[0].html, [" a"]) };
+    blocks[1] = { ...blocks[1], html: replaceTextRuns(blocks[1].html, [" b"]) };
+    expect(blocks.map((block) => block.html)).toEqual(["<!-- keep --> a", " b"]);
+    expect(textRuns(" B", " B")).toEqual([{ text: " B", context: "" }]);
+    expect(applyContentPatches(source, changedContentPatches(source, blocks))).toBe("<p><!-- keep --> a</p><p> b</p>");
+    expect(validateContentPatches(patchFirstBlock(source, "A"))).toContain("changes inline elements");
+  });
+
+  it("keeps an emptied paragraph that holds a comment", () => {
+    const source = "<p>&nbsp;<!-- keep -->12</p><p>Kept.</p>";
+    const blocks = editableSemanticBlocks(source);
+    blocks[0] = { ...blocks[0], html: replaceTextRuns(blocks[0].html, [""]) };
+    expect(applyContentPatches(source, changedContentPatches(source, blocks))).toBe("<p>&nbsp;<!-- keep --></p><p>Kept.</p>");
+  });
+
+  it("still refuses a change of elements", () => {
+    expect(validateContentPatches(patchFirstBlock("<p>A <em>b</em></p>", "A b"))).toContain("changes inline elements");
+  });
+
+  it("offers an emptied piece of text again", () => {
+    const original = "A <em>b</em> c<!-- x --> d";
+    expect(textRuns(original, original).map((run) => run.text)).toEqual(["A ", "b", " c", " d"]);
+    const edited = replaceTextRuns(original, ["A ", "", "", " <d>"]);
+    expect(edited).toBe("A <em></em><!-- x --> &lt;d&gt;");
+    expect(textRuns(original, edited)).toEqual([
+      { text: "A ", context: "" }, { text: "", context: "Italic text" }, { text: "", context: "" }, { text: " <d>", context: "" },
+    ]);
+    expect(replaceTextRuns(original, ["A ", "b", " c", " d"])).toBe(original);
   });
 });

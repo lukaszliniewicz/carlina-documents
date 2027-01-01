@@ -2,6 +2,7 @@
   import { EpubCoverCrop, EpubEditionControls, EpubImageFormat, EpubReviewPanel, Icon, prepareDownload, requireEpubEdition, requireEpubPreflight, resetEpubCoverReview, type EpubEdition, type EpubImageMode, type EpubOptions, type EpubPreflight, type EpubQuality } from "@carlina/ui";
   import { createEventDispatcher, onDestroy } from "svelte";
   import { waitForJob, requestJson } from "../lib/api";
+  import { exportFilename } from "../lib/utils";
   import BaseModal from "./BaseModal.svelte";
   import { canonicalDocumentMetadata } from "../lib/documentMetadata";
   import type { ProcessedDocument } from "../lib/types";
@@ -64,7 +65,24 @@
   let error = "";
   let prepared: Awaited<ReturnType<typeof prepareDownload>> | null = null;
   const controller = new AbortController();
-  onDestroy(() => { controller.abort(); prepared?.dispose(); });
+  onDestroy(() => { controller.abort(); forgetExport(); });
+
+  /** A prepared file belongs to one book; each run has its number. */
+  let run = 0;
+  let shownFor = "";
+
+  function forgetExport() {
+    run += 1;
+    prepared?.dispose();
+    prepared = null;
+    status = "";
+    error = "";
+    busy = false;
+  }
+  $: if (shownFor !== (open ? documentId || "" : "")) {
+    shownFor = open ? documentId || "" : "";
+    forgetExport();
+  }
 
   function selectedCoverSignature(): string {
     return JSON.stringify([coverMode, coverMode === "pdf_page" ? [coverPage, coverCrop] : null, coverMode === "generated" ? metadata : null]);
@@ -173,33 +191,40 @@
       dispatch("close");
       return;
     }
+    forgetExport();
     busy = true;
-    prepared?.dispose();
-    prepared = null;
+    const current = run;
+    const requestedTitle = metadata.title || document?.filename.replace(/\.[^.]+$/, "") || `Document-${documentId}`;
     const requestedFormat = format;
-    const requestedDocumentId = documentId;
-    error = "";
     status = `Queued ${format.toUpperCase()} export...`;
     try {
       const review = requestedFormat === "epub" ? await reviewEpub(epubOptions) : null;
+      if (current !== run) return;
       const payload = await requestJson<{ job_id: string; download_url?: string }>(url, {
         headers: { Accept: "application/json", ...(review ? { "Content-Type": "application/json" } : {}) },
         ...(review ? { method: "POST", body: JSON.stringify({ epub_options: epubOptions, epub_cover: selectedCover(), expected_revision: review.revision, epub_review_hash: review.review_hash }) } : {})
       });
       const completed = await waitForJob(payload.job_id, (jobStatus) => {
-        status = jobStatus.message || `Exporting ${format.toUpperCase()}...`;
+        if (current !== run) throw new Error("This export is no longer awaited.");
+        status = jobStatus.message || `Exporting ${requestedFormat.toUpperCase()}...`;
       });
+      if (current !== run) return;
       const downloadUrl = completed.result?.download_url || payload.download_url;
       epubQuality = (completed.result?.quality as EpubQuality | undefined) || null;
       if (!downloadUrl) {
-        throw new Error(`${format.toUpperCase()} export completed without a download URL.`);
+        throw new Error(`${requestedFormat.toUpperCase()} export completed without a download URL.`);
       }
-      prepared = await prepareDownload(downloadUrl, `Document-${requestedDocumentId}.${requestedFormat}`, { signal: controller.signal });
+      const file = await prepareDownload(downloadUrl, exportFilename(requestedTitle, requestedFormat), { signal: controller.signal });
+      if (current !== run) { file.dispose(); return; }
+      prepared = file;
       status = "Export ready. Select Download prepared document to save it.";
     } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to export document.";
+      if (current === run) {
+        status = "";
+        error = err instanceof Error ? err.message : "Failed to export document.";
+      }
     } finally {
-      busy = false;
+      if (current === run) busy = false;
     }
   }
 </script>
@@ -246,7 +271,7 @@
   </form>
 
   <div slot="footer" class="dp-modal-footer">
-    <button class="button ghost" type="button" disabled={busy} on:click={() => dispatch("close")}>Cancel</button>
+    <button class="button ghost" type="button" on:click={() => dispatch("close")}>Cancel</button>
     <button class="button" type="button" disabled={busy || editionLoading} on:click={submit}>
       {#if busy}<Icon name="refresh" size={15} class="dp-spin" />{:else}<Icon name="download" size={15} />{/if}
       Download

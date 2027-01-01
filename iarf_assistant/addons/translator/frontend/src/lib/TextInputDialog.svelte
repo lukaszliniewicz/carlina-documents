@@ -13,8 +13,11 @@
   let value = "";
   let wasOpen = false;
 
-  $: if (open && !wasOpen) value = initialValue || "";
-  $: wasOpen = open;
+  // One statement: Svelte would run a separate assignment to wasOpen first.
+  $: if (open !== wasOpen) {
+    wasOpen = open;
+    if (open) value = initialValue || "";
+  }
 
   async function submit(event) {
     event.preventDefault();

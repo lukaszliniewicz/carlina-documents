@@ -50,9 +50,10 @@
             placeholder="New collection..."
             bind:value={projectName}
             on:keydown={(event) => {
-              if (event.key === "Enter") {
-                create();
-              }
+              if (event.key !== "Enter") return;
+              // The field stands in the upload form, which Enter would submit.
+              event.preventDefault();
+              if (!event.isComposing && !creating) create();
             }}
           />
           <button class="button" type="button" title="Create collection" aria-label="Create collection" disabled={creating || !projectName.trim()} on:click={create}>

@@ -29,11 +29,13 @@
     imageDetailOptions,
     modelInputCapacityLabel,
     modelLimit,
+    hasValue,
     optionalNumber,
     optionalInteger,
     providerTone,
     type ModelStateFilter,
     type ModelTypeFilter,
+    type NumberField,
   } from "../../lib/model-settings.ts";
 
   interface Props {
@@ -95,17 +97,18 @@
   let modelString = $state("");
   let modelName = $state("");
   let modelKind = $state<"chat" | "embedding">("chat");
-  let modelInputCost = $state("");
-  let modelCachedInputCost = $state("");
-  let modelOutputCost = $state("");
-  let modelInputLimitOverride = $state("");
-  let modelOutputLimitOverride = $state("");
+  // A number field gives a number, or null once it is cleared.
+  let modelInputCost = $state<NumberField>("");
+  let modelCachedInputCost = $state<NumberField>("");
+  let modelOutputCost = $state<NumberField>("");
+  let modelInputLimitOverride = $state<NumberField>("");
+  let modelOutputLimitOverride = $state<NumberField>("");
   let modelReasoning = $state(false);
   let modelVision = $state(false);
   let modelPdf = $state(false);
   let modelAudio = $state(false);
   let reasoningLevels = $state<string[]>([]);
-  let embeddingDimensions = $state("");
+  let embeddingDimensions = $state<NumberField>("");
   let embeddingMrl = $state(false);
   let embeddingPrefixStyle = $state("none");
   let customQueryPrefix = $state("");
@@ -121,6 +124,9 @@
   let actionPending = $state(false);
 
   const isAdmin = $derived(bootstrap.user.is_admin);
+  const dialogOpen = $derived(
+    endpointOpen || connectionOpen || modelOpen || pendingAction !== null,
+  );
   const providers = $derived(dashboard?.providers ?? []);
   const filteredProviders = $derived(
     filterModelProviders(providers, providerQuery),
@@ -223,21 +229,27 @@
     }
   }
 
+  let detailRequest = 0;
+
   async function loadProviderDetail(providerId: number): Promise<void> {
+    // Of two answers, the one that was asked for last counts.
+    const request = ++detailRequest;
     detailLoading = true;
     error = "";
     try {
-      detail = await api.request<FrontendProviderSettingsDetail>(
+      const loaded = await api.request<FrontendProviderSettingsDetail>(
         `/api/frontend/settings/intelligence/providers/${providerId}`,
       );
+      if (request === detailRequest) detail = loaded;
     } catch (reason) {
+      if (request !== detailRequest) return;
       detail = null;
       error =
         reason instanceof Error
           ? reason.message
           : "Provider details could not be loaded.";
     } finally {
-      detailLoading = false;
+      if (request === detailRequest) detailLoading = false;
     }
   }
 
@@ -260,6 +272,7 @@
   }
 
   function openEndpointDialog(): void {
+    error = "";
     endpointName = "";
     endpointBase = "";
     endpointKey = "";
@@ -302,6 +315,7 @@
   function openConnectionDialog(
     connection: FrontendProviderConnection | null = null,
   ): void {
+    error = "";
     editingConnection = connection;
     connectionName = connection?.name ?? "";
     connectionSecret = "";
@@ -318,8 +332,14 @@
       error = "A connection name is required.";
       return;
     }
-    if (!editingConnection && !connectionSecret.trim()) {
-      connectionSecret = "not-required";
+    const secret = connectionSecret.trim();
+    // Only a self-hosted endpoint may work without a key.
+    const keyOptional = selectedProvider.kind === "openai_compatible";
+    if (!editingConnection && !secret && !keyOptional) {
+      error = isVertexProvider
+        ? "Paste the service-account JSON."
+        : "Enter the API key.";
+      return;
     }
     if (
       selectedProvider.requires_endpoint &&
@@ -344,12 +364,12 @@
       is_global: connectionGlobal,
     };
     if (editingConnection) {
-      if (connectionSecret.trim()) body.api_key = connectionSecret.trim();
+      if (secret) body.api_key = secret;
       if (connectionBase.trim()) body.api_base = connectionBase.trim();
       body.api_version = connectionVersion.trim();
     } else {
       body.provider_id = selectedProvider.id;
-      body.api_key = connectionSecret.trim();
+      body.api_key = secret || "not-required";
       body.api_base = isVertexProvider
         ? `${vertexProject.trim()},${vertexLocation.trim()}`
         : connectionBase.trim();
@@ -391,6 +411,7 @@
   }
 
   function openModelDialog(model: FrontendModelRecord | null = null): void {
+    error = "";
     editingModel = model;
     modelString = model ? plainModelId(model) : "";
     modelName = model?.name ?? "";
@@ -423,11 +444,11 @@
     }
     const inputLimitOverride = optionalInteger(modelInputLimitOverride);
     const outputLimitOverride = optionalInteger(modelOutputLimitOverride);
-    if (modelInputLimitOverride.trim() && inputLimitOverride === null) {
+    if (hasValue(modelInputLimitOverride) && inputLimitOverride === null) {
       error = "The input token limit must be a positive whole number.";
       return;
     }
-    if (modelOutputLimitOverride.trim() && outputLimitOverride === null) {
+    if (hasValue(modelOutputLimitOverride) && outputLimitOverride === null) {
       error = "The output token limit must be a positive whole number.";
       return;
     }
@@ -503,6 +524,7 @@
   }
 
   function requestAction(action: PendingAction): void {
+    error = "";
     pendingAction = action;
     confirmationText = "";
   }
@@ -735,8 +757,8 @@
     {/snippet}
   </PageHeader>
 
-  {#if error}
-    <p class="desk-message desk-message--error" role="alert">{error}</p>
+  {#if error && !dialogOpen}
+    {@render problem()}
   {:else if notice}
     <p class="desk-message" role="status">
       <Icon name="check" size={14} />
@@ -1168,6 +1190,12 @@
   {/if}
 </div>
 
+{#snippet problem()}
+  {#if error}
+    <p class="desk-message desk-message--error" role="alert">{error}</p>
+  {/if}
+{/snippet}
+
 <Dialog
   open={endpointOpen}
   title="Add OpenAI-compatible endpoint"
@@ -1184,6 +1212,7 @@
       void createEndpoint();
     }}
   >
+    {@render problem()}
     <label>
       Display name
       <input bind:value={endpointName} required placeholder="Editorial inference server" />
@@ -1242,6 +1271,7 @@
       void saveConnection();
     }}
   >
+    {@render problem()}
     <label>
       Connection name
       <input bind:value={connectionName} required placeholder="Primary" />
@@ -1268,7 +1298,11 @@
           bind:value={connectionSecret}
           type="password"
           autocomplete="new-password"
-          placeholder={editingConnection ? "Leave blank to keep the current key" : "Enter key or use not-required"}
+          placeholder={editingConnection
+            ? "Leave blank to keep the current key"
+            : selectedProvider?.kind === "openai_compatible"
+              ? "Leave blank if the endpoint needs no key"
+              : "Enter the API key"}
         />
       </label>
       {#if selectedProvider?.requires_endpoint}
@@ -1328,6 +1362,7 @@
       void saveModel();
     }}
   >
+    {@render problem()}
     <div class="field-pair">
       <label>
         Model identifier
@@ -1483,6 +1518,7 @@
     }
   }}
 >
+  {@render problem()}
   {#if pendingAction?.confirmationTarget}
     <label class="typed-confirmation">
       Type <code>{pendingAction.confirmationTarget}</code> to confirm

@@ -7,6 +7,10 @@ export type SemanticContentPatch = {
 };
 
 export type EditableSemanticBlock = {
+  /** An emptied paragraph goes, unless its place matters. */
+  removable: boolean;
+  /** How many elements its parent has; the last one stays, even when it is empty. */
+  siblings: number;
   id: string;
   path: number[];
   tag: string;
@@ -133,6 +137,13 @@ function parseSource(html: string): ParsedSource {
   return { document: new DOMParser().parseFromString(html, "text/html"), fullDocument };
 }
 
+/** Parse what stands inside a block. A whole document would lose a leading space or comment. */
+function parseContents(html: string): Element {
+  const container = document.implementation.createHTMLDocument("").createElement("div");
+  container.innerHTML = html;
+  return container;
+}
+
 function headingNavigationText(heading: Element): string {
   const clone = heading.cloneNode(true) as Element;
   for (const subtitle of Array.from(clone.querySelectorAll("span.subtitle"))) {
@@ -149,7 +160,8 @@ function templateAwareChildNodes(node: Node): Node[] {
 }
 
 function inlineTopology(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return "#text";
+  // Words may come and go, also all words between two elements.
+  if (node.nodeType === Node.TEXT_NODE) return "";
   if (node.nodeType === Node.COMMENT_NODE) return `#comment:${node.nodeValue || ""}`;
   if (node.nodeType !== Node.ELEMENT_NODE) return `#node:${node.nodeType}`;
   const element = node as Element;
@@ -160,12 +172,108 @@ function inlineTopology(node: Node): string {
   return `<${element.namespaceURI || ""}:${element.tagName.toLowerCase()} ${attributes}>${templateAwareChildNodes(element).map(inlineTopology).join("")}</${element.tagName.toLowerCase()}>`;
 }
 
+const NOTE_REFERENCES = 'a[role~="doc-noteref"], a.footnote-ref, a[epub\\:type~="noteref"]';
+
 function validateTextOnlyPatch(patch: SemanticContentPatch): string | null {
-  const original = parseSource(patch.originalHtml).document.body;
-  const next = parseSource(patch.html).document.body;
-  return inlineTopology(original) === inlineTopology(next)
+  const original = parseContents(patch.originalHtml);
+  const next = parseContents(patch.html);
+  if (inlineTopology(original) !== inlineTopology(next)) {
+    return `The ${patch.tag} edit changes inline elements, attributes, links, IDs, roles, EPUB/XML/data attributes, or template structure. Only text-node corrections are allowed.`;
+  }
+  const references = Array.from(original.querySelectorAll(NOTE_REFERENCES));
+  const lost = Array.from(next.querySelectorAll(NOTE_REFERENCES))
+    .findIndex((reference, index) => !reference.textContent?.trim() && references[index].textContent?.trim());
+  return lost < 0
     ? null
-    : `The ${patch.tag} edit changes inline elements, attributes, links, IDs, roles, EPUB/XML/data attributes, or template structure. Only text-node corrections are allowed.`;
+    : `A note reference needs its number or sign, so that readers can find the note. It was "${references[lost].textContent?.trim()}".`;
+}
+
+/** Whether nothing is left in a block, not even an element or a comment. */
+export function isEmptied(html: string): boolean {
+  const next = parseContents(html);
+  return !next.textContent?.trim()
+    && Array.from(next.childNodes).every((node) => node.nodeType === Node.TEXT_NODE);
+}
+
+/** A link may lead to a paragraph, a figure gives it a meaning, or it is all its parent has. */
+function mayBeRemoved(element: Element): boolean {
+  return element.tagName.toLowerCase() === "p"
+    && !element.id
+    && !element.closest("figure")
+    && (element.parentElement?.children.length ?? 0) > 1;
+}
+
+/** Say which of the emptied blocks will go when these changes are saved. */
+export function removedBlocks(
+  patches: Map<string, SemanticContentPatch>,
+  originals: Map<string, EditableSemanticBlock>
+): EditableSemanticBlock[] {
+  const left = new Map<string, number>();
+  return Array.from(patches).flatMap(([id, patch]) => {
+    const block = originals.get(id);
+    if (!block?.removable || !isEmptied(patch.html)) return [];
+    const parent = block.path.slice(0, -1).join(" ");
+    const siblings = left.get(parent) ?? block.siblings;
+    left.set(parent, siblings - 1);
+    return siblings > 1 ? [block] : [];
+  });
+}
+
+/** Follow a place in the document when other elements before it have gone. */
+export function pathWithout(path: number[], removed: EditableSemanticBlock[]): number[] {
+  return path.map((index, depth) => index - removed.filter(({ path: gone }) => (
+    gone.length === depth + 1
+    && gone[depth] < index
+    && gone.slice(0, depth).every((step, at) => step === path[at])
+  )).length);
+}
+
+export function findBlockInPreview(previewRoot: Element, path: number[]): HTMLElement | null {
+  const element = elementAtPath(previewRoot, path);
+  return element instanceof HTMLElement && element !== previewRoot ? element : null;
+}
+
+export type TextRun = { text: string; context: string };
+
+/**
+ * List the separate pieces of text of a block, and the text each has now.
+ * The original decides which pieces there are, so an emptied one stays.
+ */
+export function textRuns(originalHtml: string, html: string): TextRun[] {
+  const current = textSlots(parseContents(html));
+  return Array.from(textSlots(parseContents(originalHtml)))
+    .filter(([, node]) => node.data.trim())
+    .map(([slot, node]) => {
+      const tag = node.parentElement?.tagName.toLowerCase() || "";
+      const context = tag === "a" ? "Link text" : ["em", "i"].includes(tag) ? "Italic text" : ["strong", "b"].includes(tag) ? "Bold text" : "";
+      return { text: current.get(slot)?.data ?? "", context };
+    });
+}
+
+export function replaceTextRuns(originalHtml: string, texts: string[]): string {
+  const root = parseContents(originalHtml);
+  Array.from(textSlots(root).values())
+    .filter((node) => node.data.trim())
+    .forEach((node, index) => { node.data = texts[index] ?? node.data; });
+  return root.innerHTML;
+}
+
+/** Key each text by its place among the elements, which no correction changes. */
+function textSlots(root: Element): Map<string, Text> {
+  const slots = new Map<string, Text>();
+  const walk = (parent: Node, prefix: string) => {
+    let position = 0;
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        slots.set(`${prefix}${position}`, child as Text);
+      } else {
+        walk(child, `${prefix}${position}.`);
+        position += 1;
+      }
+    }
+  };
+  walk(root, "");
+  return slots;
 }
 
 function serializeDocument(document: Document, fullDocument: boolean): string {
@@ -194,7 +302,9 @@ export function editableSemanticBlocks(originalHtml: string): EditableSemanticBl
       id: `semantic-block-${index}`,
       path: pathFor(node, root),
       tag: node.tagName.toLowerCase(),
-      html: node.innerHTML
+      html: node.innerHTML,
+      removable: mayBeRemoved(node),
+      siblings: node.parentElement?.children.length ?? 1
     }));
 }
 
@@ -239,18 +349,19 @@ export function applyContentPatches(
   if (!patches.length) return originalHtml;
   const { document, fullDocument } = parseSource(originalHtml);
   const root = document.body;
-  for (const patch of patches) {
+  // Find every block first: removing one would move the places of the others.
+  const edits = patches.map((patch) => {
     const topologyError = validateTextOnlyPatch(patch);
     if (topologyError) throw new Error(topologyError);
     const target = elementAtPath(root, patch.path);
     if (!target || target.tagName.toLowerCase() !== patch.tag || target.innerHTML !== patch.originalHtml) {
       throw new Error("The document structure changed while this edit was open. Reload the preview before saving.");
     }
-    target.innerHTML = patch.html;
+    return { patch, target };
+  });
+  for (const { patch, target } of edits) {
+    if (mayBeRemoved(target) && isEmptied(patch.html)) target.remove();
+    else target.innerHTML = patch.html;
   }
   return serializeDocument(document, fullDocument);
-}
-
-export function structuralChangeSummary(): string {
-  return "No structural changes. Reordering, deleting, retagging, and footnote relocation are disabled to protect semantic output.";
 }

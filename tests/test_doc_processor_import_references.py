@@ -135,6 +135,19 @@ def test_a_reference_makes_no_note_of_anything_else(target):
     assert soup.find("a", href="#n1")["class"] == "big"
 
 
+@pytest.mark.parametrize("order", [("outer", "inner"), ("inner", "outer")])
+def test_two_references_to_one_note_may_come_in_any_order(order):
+    links = " ".join(
+        f'<a class="footnote-ref" href="#{name}">{name}</a>' for name in order
+    )
+    soup = BeautifulSoup(
+        f'<p>{links}</p><p id="outer"><span id="inner"></span>Note.</p>', "html.parser"
+    )
+    _marks.settle_note_marks(soup)
+    assert all(map(_marks.is_doc_noteref, soup.find_all("a")))
+    assert {link["href"] for link in soup.find_all("a")} == {"#outer"}
+
+
 def test_an_edit_leaves_notes_alone_that_are_known_by_class():
     html = (
         '<p>A<a class="footnote-ref" href="#n">1</a></p>'
@@ -216,7 +229,10 @@ def test_a_stored_book_with_class_marks_can_be_exported_and_edited(tmp_path):
     "link", ["a-notes.xhtml#gone", "#gone", "other.xhtml", "other.xhtml#note"]
 )
 def test_a_dead_link_of_an_epub_becomes_text(tmp_path, link):
-    chapter = f'<html><body><p>See <a href="{link}">there</a>.</p></body></html>'
+    chapter = (
+        "<html><body><h1>Missing target</h1>"
+        f'<p>See <a href="{link}">there</a>.</p></body></html>'
+    )
     soup, repairs = _import(write_epub(tmp_path / "book.epub", chapter=chapter))
     assert "See there." in soup.get_text()
     assert soup.find("a", string="there") is None
@@ -240,6 +256,7 @@ def test_a_dead_link_of_an_fb2_book_becomes_text(tmp_path):
     path = tmp_path / "book.fb2"
     path.write_text(
         '<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>'
+        "<title><p>Missing target</p></title>"
         '<p>See <a l:href="#gone">there</a>.</p></section></body></FictionBook>',
         encoding="utf-8",
     )

@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOption, ProcessedDocument, ProjectRunDocument } from "./types";
-import { documentInRun, formatModelsUsed, readByAgent, runStartedMessage, selectDefaultModels, skippedNote } from "./utils";
+import { documentInRun, exportFilename, formatModelsUsed, readByAgent, runStartedMessage, selectDefaultModels, skippedNote } from "./utils";
 
 const model = (id: string, overrides: Partial<ModelOption> = {}): ModelOption => ({ id, name: id, ...overrides });
+
+describe("exportFilename", () => {
+  it.each([
+    ["A  book\n title ", "A book title.pdf"],
+    ["", "Export.pdf"],
+    ["a".repeat(300), `${"a".repeat(180)}.pdf`],
+    ["本".repeat(300), `${"本".repeat(60)}.pdf`],
+    ["\u{20000}".repeat(100), `${"\u{20000}".repeat(45)}.pdf`]
+  ])("keeps the extension of %j", (title, expected) => {
+    expect(exportFilename(title, "pdf")).toBe(expected);
+  });
+});
 
 describe("selectDefaultModels", () => {
   it("prefers a vision-capable preset over a text-only preset for PDF Book Quality", () => {

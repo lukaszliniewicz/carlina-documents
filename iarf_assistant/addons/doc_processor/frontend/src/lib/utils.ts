@@ -207,3 +207,16 @@ export function debounce<T extends (...args: never[]) => void>(callback: T, dela
 export function stopEvent(event: Event): void {
   event.stopPropagation();
 }
+
+/** Name a download after the book. File systems allow 255 bytes, and a long title must not cost the extension. */
+export function exportFilename(title: string, extension: string): string {
+  const encoder = new TextEncoder();
+  let name = "";
+  let bytes = 0;
+  for (const character of title.replace(/\s+/g, " ").trim()) {
+    bytes += encoder.encode(character).length;
+    if (bytes > 180) break;
+    name += character;
+  }
+  return `${name.trim() || "Export"}.${extension}`;
+}

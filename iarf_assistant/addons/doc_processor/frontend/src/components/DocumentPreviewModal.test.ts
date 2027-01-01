@@ -25,6 +25,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype,"showModal",{ configurable:true,value:function(){ this.open = true; } });
   Object.defineProperty(HTMLDialogElement.prototype,"close",{ configurable:true,value:function(){ this.open = false; } });
   vi.mocked(loadCropPages).mockResolvedValue({ total_pages:12,pages:[] } as never);
+  Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(() => {
   document.body.replaceChildren();
@@ -128,7 +129,7 @@ it('bounds book editors, keeps drafts across pages, and saves protected markup w
   button(target,'Previous blocks').click(); await tick();
   expect(target.querySelector<HTMLTextAreaElement>('textarea[aria-label^="Edit p content"]')!.value).toBe('A revised ');
   vi.mocked(updateDocumentContent).mockImplementation(async (_id,content) => ({...doc,output_html:content,preview_html:content,updated_at:'revision-2'} as never));
-  button(target,'Save edits').click(); await tick(); button(target,'Confirm and save').click();
+  button(target,'Save corrections').click();
   await vi.waitFor(() => expect(updateDocumentContent).toHaveBeenCalledOnce());
   const call = vi.mocked(updateDocumentContent).mock.calls[0];
   expect(call[2]).toBe('revision-1');
@@ -159,10 +160,10 @@ it('keeps a conflicted draft and requires an explicit discard before reload',asy
   const {target,component} = await editor();
   vi.mocked(updateDocumentContent).mockRejectedValueOnce(Object.assign(new Error('Changed elsewhere'),{status:409}));
   await change(target.querySelector('textarea[aria-label="Edit p content"]')!,'Local draft.');
-  button(target,'Save edits').click(); await tick(); button(target,'Confirm and save').click();
+  button(target,'Save corrections').click();
   await vi.waitFor(() => expect(target.textContent).toContain('Changed elsewhere'));
   expect(target.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit p content"]')!.value).toBe('Local draft.');
-  expect(button(target,'Save edits').disabled).toBe(true);
+  expect(button(target,'Save corrections').disabled).toBe(true);
   button(target,'Reload document').click(); await tick();
   expect(getDocument).toHaveBeenCalledTimes(1);
   await chooseDiscard();
@@ -174,11 +175,87 @@ it('prevents dismissing an extraction editor while a save is unresolved',async (
   let resolve!: (value: never) => void;
   vi.mocked(updateDocumentContent).mockReturnValueOnce(new Promise(done => {resolve = done;}));
   await change(target.querySelector('textarea[aria-label="Edit p content"]')!,'Saving correction.');
-  button(target,'Save edits').click(); await tick(); button(target,'Confirm and save').click(); await tick();
+  button(target,'Save corrections').click(); await tick();
   expect(button(target,'Close').disabled).toBe(true);
   expect(window.dispatchEvent(new Event('carlina:before-navigate',{cancelable:true}))).toBe(false);
   expect(closed).not.toHaveBeenCalled();
   resolve({...doc,updated_at:'revision-2'} as never);
   await vi.waitFor(() => expect(button(target,'Close').disabled).toBe(false));
+  await unmount(component);
+});
+
+it('saves at once, returns to the corrected place and can undo',async () => {
+  const html = '<main><h1>Heading</h1><p>First.</p><p><em>Title</em> 12</p><p>12</p><p></p></main>';
+  const {target,component,doc} = await editor(html);
+  let revision = 1;
+  vi.mocked(updateDocumentContent).mockImplementation(async (_id,content) => ({...doc,output_html:content,preview_html:content,updated_at:`revision-${++revision}`} as never));
+  const fields = () => [...target.querySelectorAll<HTMLTextAreaElement>('textarea')];
+  await change(fields()[3],'');
+  await change(fields()[4],'');
+  // Only the paragraph that was emptied here goes, not one that had been empty.
+  expect(target.textContent?.match(/This paragraph is empty now. Saving removes it./g)).toHaveLength(1);
+  expect(fields()).toHaveLength(5);
+  button(target,'Save corrections').click();
+  await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toBe('2 corrections saved.'));
+  expect(vi.mocked(updateDocumentContent).mock.calls[0][1]).toBe('<main><h1>Heading</h1><p>First.</p><p><em>Title</em></p><p></p></main>');
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Title'));
+  // A draft of the metadata would be lost, so Undo waits with the text.
+  button(target,'Metadata').click();
+  await vi.waitFor(() => expect(button(target,'Undo')).toBeUndefined());
+  button(target,'Rendered Preview').click();
+  await vi.waitFor(() => expect(button(target,'Undo')).toBeTruthy());
+  button(target,'Undo').focus();
+  button(target,'Undo').click();
+  await tick();
+  expect(button(target,'Metadata').disabled).toBe(true);
+  await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toBe('2 corrections undone.'));
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Title 12'));
+  expect(vi.mocked(updateDocumentContent).mock.calls[1]).toEqual(['doc-1',html,'revision-2']);
+  expect(button(target,'Undo')).toBeUndefined();
+  expect(target.querySelector('.dp-preview-pane.html')?.textContent).toContain('Title 12');
+  await unmount(component);
+});
+
+it('returns to the corrected paragraph when one before it has gone, or to the message',async () => {
+  const {target,component,doc} = await editor('<main><h1>Heading</h1><p>A</p><p>B</p><p>C</p><p>D</p></main>');
+  let revision = 1;
+  vi.mocked(updateDocumentContent).mockImplementation(async (_id,content) => ({...doc,output_html:content,preview_html:content,updated_at:`revision-${++revision}`} as never));
+  const fields = () => [...target.querySelectorAll<HTMLTextAreaElement>('textarea')];
+  await change(fields()[3],'Corrected.');
+  await change(fields()[1],'');
+  button(target,'Save corrections').click();
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Corrected.'));
+  button(target,'Raw Markdown').click();
+  await tick();
+  button(target,'Undo').click();
+  await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toBe('2 corrections undone.'));
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('2 corrections undone.'));
+  await unmount(component);
+});
+
+it('says so when a save can no longer be undone',async () => {
+  const {target,component,doc} = await editor();
+  vi.mocked(updateDocumentContent).mockResolvedValueOnce({...doc,updated_at:'revision-2'} as never);
+  await change(target.querySelector('textarea[aria-label="Edit p content"]')!,'Corrected.');
+  button(target,'Save corrections').click();
+  await vi.waitFor(() => expect(button(target,'Undo')).toBeTruthy());
+  vi.mocked(updateDocumentContent).mockRejectedValueOnce(Object.assign(new Error('Changed elsewhere'),{status:409}));
+  button(target,'Undo').click();
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('can no longer be undone'));
+  expect(button(target,'Undo')).toBeUndefined();
+  expect(button(target,'Reload document')).toBeUndefined();
+  await unmount(component);
+});
+
+it('names the block that cannot be saved and goes to it',async () => {
+  const html = '<main><h1>Heading</h1>' + '<p>Text.</p>'.repeat(40) + '<p>A note <a href="#n" role="doc-noteref">7</a>.</p><aside id="n"><p>Note.</p></aside></main>';
+  const {target,component} = await editor(html);
+  button(target,'Next blocks').click(); await tick();
+  await change(target.querySelector<HTMLTextAreaElement>('textarea[aria-label*="Link text"]')!,'');
+  button(target,'Previous blocks').click(); await tick();
+  button(target,'Save corrections').click();
+  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain('Text block 42: A note reference needs its number'));
+  expect(updateDocumentContent).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(document.activeElement?.closest('[data-block]')?.textContent).toContain('Link text'));
   await unmount(component);
 });

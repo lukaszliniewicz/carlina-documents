@@ -2,10 +2,12 @@
   import { EpubImageFormat, Icon, prepareDownload, type EpubImageMode } from "@carlina/ui";
   import { createEventDispatcher, onDestroy } from "svelte";
   import { requestJson, waitForJob } from "../lib/api";
+  import { exportFilename } from "../lib/utils";
   import BaseModal from "./BaseModal.svelte";
 
   export let open = false;
   export let projectId: string | null = null;
+  export let projectName = "";
 
   const dispatch = createEventDispatcher<{ close: void }>();
   let mode: "concatenated" | "separate" = "concatenated";
@@ -17,7 +19,24 @@
   let error = "";
   let prepared: Awaited<ReturnType<typeof prepareDownload>> | null = null;
   const controller = new AbortController();
-  onDestroy(() => { controller.abort(); prepared?.dispose(); });
+  onDestroy(() => { controller.abort(); forgetExport(); });
+
+  /** A prepared file belongs to one collection; each run has its number. */
+  let run = 0;
+  let shownFor = "";
+
+  function forgetExport() {
+    run += 1;
+    prepared?.dispose();
+    prepared = null;
+    status = "";
+    error = "";
+    busy = false;
+  }
+  $: if (shownFor !== (open ? projectId || "" : "")) {
+    shownFor = open ? projectId || "" : "";
+    forgetExport();
+  }
 
   $: if (format === "epub" && mode === "concatenated") {
     mode = "separate";
@@ -37,29 +56,36 @@
       dispatch("close");
       return;
     }
+    forgetExport();
     busy = true;
-    prepared?.dispose();
-    prepared = null;
+    const current = run;
+    const requestedTitle = projectName || `Project-${projectId}`;
     const requestedFormat = format;
     const requestedMode = mode;
     status = `Queued ${format.toUpperCase()} export...`;
-    error = "";
     try {
       const payload = await requestJson<{ job_id: string; download_url?: string }>(url, { headers: { Accept: "application/json" } });
       const completed = await waitForJob(payload.job_id, (jobStatus) => {
-        status = jobStatus.message || `Exporting ${format.toUpperCase()}...`;
+        if (current !== run) throw new Error("This export is no longer awaited.");
+        status = jobStatus.message || `Exporting ${requestedFormat.toUpperCase()}...`;
       });
+      if (current !== run) return;
       const downloadUrl = completed.result?.download_url || payload.download_url;
       if (!downloadUrl) {
-        throw new Error(`${format.toUpperCase()} export completed without a download URL.`);
+        throw new Error(`${requestedFormat.toUpperCase()} export completed without a download URL.`);
       }
       const extension = requestedMode === "separate" ? "zip" : requestedFormat;
-      prepared = await prepareDownload(downloadUrl, `Project-${projectId}.${extension}`, { signal: controller.signal });
+      const file = await prepareDownload(downloadUrl, exportFilename(requestedTitle, extension), { signal: controller.signal });
+      if (current !== run) { file.dispose(); return; }
+      prepared = file;
       status = "Export ready. Select Download prepared document to save it.";
     } catch (err) {
-      error = err instanceof Error ? err.message : "Failed to export project.";
+      if (current === run) {
+        status = "";
+        error = err instanceof Error ? err.message : "Failed to export project.";
+      }
     } finally {
-      busy = false;
+      if (current === run) busy = false;
     }
   }
 </script>
@@ -95,7 +121,7 @@
   </form>
 
   <div slot="footer" class="dp-modal-footer">
-    <button class="button ghost" type="button" disabled={busy} on:click={() => dispatch("close")}>Cancel</button>
+    <button class="button ghost" type="button" on:click={() => dispatch("close")}>Cancel</button>
     <button class="button" type="button" disabled={busy} on:click={submit}>
       {#if busy}<Icon name="refresh" size={15} class="dp-spin" />{:else}<Icon name="download" size={15} />{/if}
       Download

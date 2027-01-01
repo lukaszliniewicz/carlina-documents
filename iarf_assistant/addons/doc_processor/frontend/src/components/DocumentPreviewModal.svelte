@@ -2,7 +2,7 @@
   import { Icon, confirmDiscardChanges, withEpubReviewAnchors } from "@carlina/ui";
   import { createEventDispatcher, onDestroy, tick } from "svelte";
   import { getDocument, getSourceFileUrl, reextractDocumentMetadata, updateDocumentContent, updateDocumentMetadata } from "../lib/api";
-  import { applyContentPatches, editableSemanticBlocks, editorHtmlFromDocument, headingNavigationTargets, previewHtmlWithListMarkers, scrollHeadingInPreview, structuralChangeSummary, validateContentPatches, type EditableSemanticBlock, type HeadingNavigationTarget, type SemanticContentPatch } from "../lib/semanticHtml";
+  import { applyContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findBlockInPreview, headingNavigationTargets, pathWithout, previewHtmlWithListMarkers, removedBlocks, scrollHeadingInPreview, validateContentPatches, type EditableSemanticBlock, type HeadingNavigationTarget, type SemanticContentPatch } from "../lib/semanticHtml";
   import type { CanonicalDocumentMetadata, ProcessedDocument } from "../lib/types";
   import PageFurnitureCleanup from "./PageFurnitureCleanup.svelte";
   import PageBoundaryRepair from "./PageBoundaryRepair.svelte";
@@ -40,8 +40,12 @@
   let loadGeneration = 0;
   let metadataRequestGeneration = 0;
   let loadAbortController: AbortController | null = null;
-  let saveConfirmationOpen = false;
+  /** What the last save changed, so that it can be undone. */
+  let lastSave: { count: number; html: string; path: number[] } | null = null;
+  let saveMessage = "";
+  let saveStatus: HTMLElement | null = null;
   let previewPane: HTMLDivElement | null = null;
+  let editorPane: HTMLDivElement | null = null;
 
   $: if (open && documentId && documentId !== lastDocumentId) {
     lastDocumentId = documentId;
@@ -58,7 +62,7 @@
     saving = false;
     compareWithPdf = false;
     controlsOpen = false;
-    saveConfirmationOpen = false;
+    forgetSave();
     metadataSaving = false;
     metadataReextracting = false;
   }
@@ -79,6 +83,8 @@
   $: tocItems = headingNavigationTargets(originalHtml)
     .filter((heading) => ["h1", "h2", "h3", "h4"].includes(heading.tag));
   $: contentPatches = editing ? Array.from(patches.values()) : [];
+  $: removed = removedBlocks(patches, originalBlocks);
+  $: removedIds = new Set(removed.map((block) => block.id));
   $: visibleBlocks = blocks.slice(editorPage * editorPageSize, (editorPage + 1) * editorPageSize);
   $: busy = saving || metadataSaving || metadataReextracting;
   $: dirty = contentPatches.length > 0 || metadataDirty;
@@ -93,7 +99,7 @@
     loadAbortController = controller;
     loading = true;
     saving = false;
-    saveConfirmationOpen = false;
+    forgetSave();
     error = "";
     editing = false;
     compareWithPdf = false;
@@ -128,6 +134,7 @@
       if (!open || documentId !== id || generation !== loadGeneration) return false;
       documentPayload = next;
       originalHtml = editorHtmlFromDocument(next);
+      forgetSave();
       dispatch("saved");
       return true;
     } catch (err) {
@@ -143,6 +150,7 @@
   async function startEditing() {
     if (!await confirmDiscardChanges({ dirty: metadataDirty, busy })) return;
     editing = true;
+    forgetSave();
     controlsOpen = true;
     activeTab = "html";
     metadataDirty = false;
@@ -167,7 +175,34 @@
     editing = false;
     blocks = [];
     patches = new Map();
-    saveConfirmationOpen = false;
+  }
+  function forgetSave() {
+    lastSave = null;
+    saveMessage = "";
+  }
+  /** Bring the reader back to a place in the text, or to the message if the text is not shown. */
+  async function focusBlock(path: number[]) {
+    await tick();
+    const shown = activeTab === "html" ? previewPane : null;
+    const element = (shown && findBlockInPreview(shown, path)) || saveStatus;
+    if (!element) return;
+    element.tabIndex = -1;
+    element.scrollIntoView({ block: "center" });
+    element.focus({ preventScroll: true });
+  }
+  function findInvalidBlock(): { id: string; problem: string } | null {
+    for (const [id, patch] of patches) {
+      const problem = validateContentPatches([patch]);
+      if (problem) return { id, problem };
+    }
+    return null;
+  }
+  async function showInvalidBlock({ id, problem }: { id: string; problem: string }) {
+    const index = blocks.findIndex((block) => block.id === id);
+    error = `Text block ${index + 1}: ${problem}`;
+    editorPage = Math.floor(index / editorPageSize);
+    await tick();
+    editorPane?.querySelector<HTMLTextAreaElement>(`[data-block="${id}"] textarea`)?.focus();
   }
   function updateBlock(index: number, html: string) {
     const block = blocks[index];
@@ -194,15 +229,14 @@
     const generation = loadGeneration;
     const expectedRevision = documentPayload?.updated_at;
     if (!expectedRevision) { error = "Reload the document before saving corrections."; saveConflict = true; return; }
-    saving = true;
     error = "";
+    const invalid = findInvalidBlock();
+    if (invalid) { void showInvalidBlock(invalid); return; }
+    saving = true;
+    const before = originalHtml;
+    const { length: count, 0: first } = contentPatches;
+    const pathAfter = pathWithout(first.path, removed);
     try {
-      const validationError = validateContentPatches(contentPatches);
-      if (validationError) {
-        error = validationError;
-        saveConfirmationOpen = false;
-        return;
-      }
       // The no-change path is originalHtml byte-for-byte.
       const editedHtml = applyContentPatches(originalHtml, contentPatches);
       const nextDocument = await updateDocumentContent(targetId, editedHtml, expectedRevision);
@@ -212,13 +246,43 @@
       editing = false;
       blocks = [];
       patches = new Map();
-      saveConfirmationOpen = false;
+      lastSave = { count, html: before, path: first.path };
+      saveMessage = count === 1 ? "Correction saved." : `${count} corrections saved.`;
       dispatch("saved");
+      void focusBlock(pathAfter);
     } catch (err) {
       if (open && targetId === documentId && generation === loadGeneration) {
-        saveConfirmationOpen = false;
         error = err instanceof Error ? err.message : "Failed to save edits.";
         saveConflict = err instanceof Error && "status" in err && [409, 428].includes(Number(err.status));
+      }
+    } finally {
+      if (targetId === documentId && generation === loadGeneration) saving = false;
+    }
+  }
+  async function undoSave() {
+    const revision = documentPayload?.updated_at;
+    if (!documentId || !lastSave || !revision || busy) return;
+    const targetId = documentId;
+    const generation = loadGeneration;
+    const { count, html, path } = lastSave;
+    saving = true;
+    error = "";
+    try {
+      const nextDocument = await updateDocumentContent(targetId, html, revision);
+      if (!open || targetId !== documentId || generation !== loadGeneration) return;
+      documentPayload = nextDocument;
+      originalHtml = nextDocument.output_html || html;
+      forgetSave();
+      saveMessage = count === 1 ? "Correction undone." : `${count} corrections undone.`;
+      dispatch("saved");
+      void focusBlock(path);
+    } catch (err) {
+      if (open && targetId === documentId && generation === loadGeneration) {
+        const conflict = err instanceof Error && "status" in err && Number(err.status) === 409;
+        if (conflict) forgetSave();
+        error = conflict
+          ? "The document has changed since then, so this save can no longer be undone here."
+          : err instanceof Error ? err.message : "The corrections could not be undone.";
       }
     } finally {
       if (targetId === documentId && generation === loadGeneration) saving = false;
@@ -294,11 +358,15 @@
   </svelte:fragment>
   <div class="dp-preview-modal">
     {#if error}<div class="dp-notice error" role="alert">{error} {#if saveConflict}<button class="button" type="button" disabled={busy} on:click={reloadDocument}>Reload document</button><span>Your corrections are still in the editor. Copy anything you want to keep before reloading.</span>{/if}</div>{/if}
+    <div class="dp-save-status" class:shown={Boolean(saveMessage)}>
+      <span role="status" bind:this={saveStatus}>{saveMessage}</span>
+      {#if lastSave && activeTab !== "metadata"}<button class="button" type="button" disabled={busy || editing} on:click={undoSave}>Undo</button>{/if}
+    </div>
     {#if controlsOpen}
       <section id="dp-preview-controls" class="dp-preview-controls" aria-label="Preview controls">
         <div class="dp-editor-toolbar dp-preview-action-row">
           {#if editing}
-            <button class="button success" type="button" disabled={saving || saveConflict || !contentPatches.length} aria-label="Save edits" title="Save edits" on:click={() => (saveConfirmationOpen = true)}>
+            <button class="button success" type="button" disabled={saving || saveConflict || !contentPatches.length} on:click={save}>
               <Icon name={saving ? "refresh" : "check"} size={16} class={saving ? "dp-spin" : ""} /> Save corrections
             </button>
             <button class="button" type="button" disabled={saving} aria-label="Cancel editing" title="Cancel editing" on:click={cancelEditing}><Icon name="close" size={16} /> Cancel editing</button>
@@ -317,7 +385,7 @@
           {/if}
         </div>
         {#if editing}<p class="dp-muted" id="dp-semantic-edit-help">Correct the text below. Formatting, links, notes, tables, images and their order stay intact. Formatted passages have separate text fields so you can edit their words without changing the markup.</p>{/if}
-        <div class="dp-tabs" role="tablist" aria-label="Document preview views"><button class:active={activeTab === "html"} type="button" role="tab" aria-selected={activeTab === "html"} on:click={() => selectTab("html")}>Rendered Preview</button><button class:active={activeTab === "md"} type="button" role="tab" aria-selected={activeTab === "md"} disabled={editing} on:click={() => selectTab("md")}>Raw Markdown</button><button class:active={activeTab === "metadata"} type="button" role="tab" aria-selected={activeTab === "metadata"} disabled={editing} on:click={() => selectTab("metadata")}>Metadata</button></div>
+        <div class="dp-tabs" role="tablist" aria-label="Document preview views"><button class:active={activeTab === "html"} type="button" role="tab" aria-selected={activeTab === "html"} on:click={() => selectTab("html")}>Rendered Preview</button><button class:active={activeTab === "md"} type="button" role="tab" aria-selected={activeTab === "md"} disabled={editing} on:click={() => selectTab("md")}>Raw Markdown</button><button class:active={activeTab === "metadata"} type="button" role="tab" aria-selected={activeTab === "metadata"} disabled={editing || saving} on:click={() => selectTab("metadata")}>Metadata</button></div>
       </section>
     {/if}
     {#if loading}
@@ -351,9 +419,9 @@
               <span role="status">{blocks.length ? editorPage * editorPageSize + 1 : 0}–{Math.min((editorPage + 1) * editorPageSize, blocks.length)} of {blocks.length}</span>
               <button class="button" type="button" disabled={(editorPage + 1) * editorPageSize >= blocks.length || saving} on:click={() => editorPage += 1}>Next blocks</button>
             </nav>
-            <div class:active={activeTab === "html"} class="dp-preview-pane html editing-blocks" aria-describedby="dp-semantic-edit-help"><div class="dp-blocks-list" inert={saving}>
+            <div class:active={activeTab === "html"} class="dp-preview-pane html editing-blocks" aria-describedby="dp-semantic-edit-help"><div class="dp-blocks-list" bind:this={editorPane} inert={saving}>
               {#if !blocks.length}<p class="dp-muted">No independently editable text blocks were found. The semantic preview remains read-only.</p>{/if}
-              {#each visibleBlocks as block, index (block.id)}<div class="dp-block-item" data-tag={block.tag}><span class="dp-block-tag-badge">{block.tag}</span><SemanticTextEditor html={block.html} label={`Edit ${block.tag} content`} on:change={(event) => updateBlock(editorPage * editorPageSize + index, event.detail)} /></div>{/each}
+              {#each visibleBlocks as block, index (block.id)}<div class="dp-block-item" data-tag={block.tag} data-block={block.id}><span class="dp-block-tag-badge">{block.tag}</span><SemanticTextEditor original={originalBlocks.get(block.id)?.html ?? block.html} html={block.html} removed={removedIds.has(block.id)} label={`Edit ${block.tag} content`} on:change={(event) => updateBlock(editorPage * editorPageSize + index, event.detail)} /></div>{/each}
             </div></div>
           {/if}
           <div class:active={activeTab === "md"} class="dp-preview-pane md"><pre>{markdown}</pre></div>
@@ -362,7 +430,4 @@
       {/if}
     {/if}
   </div>
-  {#if saveConfirmationOpen}
-    <section class="dp-semantic-save-confirmation" aria-live="polite"><strong>Review changes before saving</strong><p>{contentPatches.length} text/inline content {contentPatches.length === 1 ? "change" : "changes"} will be applied to the original document tree.</p><p>{structuralChangeSummary()}</p><div class="dp-modal-footer"><button class="button ghost" type="button" disabled={saving} on:click={() => (saveConfirmationOpen = false)}>Back to editing</button><button class="button success" type="button" disabled={saving} on:click={save}>Confirm and save</button></div></section>
-  {/if}
 </BaseModal>

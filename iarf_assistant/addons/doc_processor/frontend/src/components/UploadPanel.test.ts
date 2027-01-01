@@ -163,3 +163,31 @@ describe("UploadPanel PDF options", () => {
     }
   });
 });
+
+it("creates a collection on Enter without starting the upload", async () => {
+  const created = vi.fn();
+  const uploaded = vi.fn();
+  const target = document.createElement("div");
+  document.body.append(target);
+  const component = mount(UploadPanel, {
+    target,
+    props: { settings: defaultProcessingSettings(), engines: [], models: [] },
+    events: { createProject: created, upload: uploaded }
+  });
+  const name = target.querySelector<HTMLInputElement>('input[placeholder="New collection..."]')!;
+  name.value = "Letters";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  await tick();
+  const press = (isComposing: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing });
+    name.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(press(true)).toBe(true);
+  expect(created).not.toHaveBeenCalled();
+  expect(press(false)).toBe(true);
+  expect(created).toHaveBeenCalledOnce();
+  expect(created.mock.calls[0][0].detail).toBe("Letters");
+  expect(uploaded).not.toHaveBeenCalled();
+  await unmount(component);
+});

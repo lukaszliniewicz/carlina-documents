@@ -1207,6 +1207,28 @@ def test_historical_approval_does_not_follow_a_new_active_target(app):
     assert current_review["author_user_id"] == owner.id
 
 
+def test_a_retranslation_needs_neither_a_prompt_nor_a_rationale(app):
+    project, _record, blocks, owner = _project_and_plan()
+
+    def request(empty):
+        return create_retranslation_request(
+            project,
+            scope={"kind": "blocks", "block_ids": [blocks[0].id]},
+            custom_prompt=empty,
+            annotation_profile="none",
+            research_choice="await_external",
+            dossier_revision_id=None,
+            rationale=empty,
+            idempotency_key="empty-fields",
+            actor=ReviewActor("owner", owner.id),
+        )
+
+    first = request(None)
+    assert (first["custom_prompt"], first["rationale"]) == ("", "")
+    # An agent sends empty strings; both mean the same request.
+    assert request("")["id"] == first["id"]
+
+
 def test_retranslation_rejects_fresh_scope_and_owner_attaches_covering_dossier(app):
     project, _record, blocks, owner = _project_and_plan()
     actor = ReviewActor("owner", owner.id)
