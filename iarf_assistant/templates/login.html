@@ -1,12 +1,11 @@
 {% extends "public_layout.html" %}
 
 {% block title %}Sign in · {{ product.name }}{% if is_documents %} Documents{% endif %}{% endblock %}
-{% block eyebrow %}Private workspace{% endblock %}
-{% block heading %}Welcome back.{% endblock %}
+{% block heading %}Sign in{% endblock %}
 {% block introduction %}
     <p class="public-lede">
         {% if is_documents %}
-            Sign in to extract, review and translate documents, then export the result.
+            Extract, review and translate documents, then export the result.
         {% else %}
             Return to your conversations, working memory, and editorial tools.
             Your password also unlocks personally protected data for this session.

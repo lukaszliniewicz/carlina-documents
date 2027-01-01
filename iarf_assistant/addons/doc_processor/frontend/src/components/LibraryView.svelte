@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { EmptyState, Icon, SearchField } from "@carlina/ui";
+  import { CountFilter, EmptyState, Icon, SearchField } from "@carlina/ui";
   import { createEventDispatcher } from "svelte";
   import type { ProcessedDocument } from "../lib/types";
   import { isActiveDocumentStatus, needsDocumentAttention } from "../lib/utils";
@@ -30,6 +30,15 @@
     return true;
   }
 
+  $: statusOptions = [
+    { value: "all", label: "All" },
+    { value: "active", label: "Processing" },
+    { value: "ready", label: "Ready" },
+    { value: "review", label: "Needs attention" }
+  ].map((option) => ({
+    ...option,
+    count: documents.filter((document) => matchesStatus(document, option.value)).length
+  }));
   $: normalizedQuery = query.trim().toLocaleLowerCase();
   $: filteredDocuments = documents.filter((document) => {
     const metadata = document.metadata;
@@ -44,16 +53,13 @@
 </script>
 
 <section class="dp-content-panel">
-  <header class="dp-content-header">
-    <div>
-      <p class="dp-eyebrow">Library</p>
-      <h2>Processed documents</h2>
-      <p>Review source state, extraction progress, and publication-ready output.</p>
-    </div>
-    <span class="dp-library-count">{filteredDocuments.length} of {documents.length}</span>
-  </header>
-
   <div class="dp-library-tools">
+    <CountFilter
+      label="Show documents by status"
+      options={statusOptions}
+      value={statusFilter}
+      onchange={(value) => (statusFilter = value)}
+    />
     <SearchField
       id="doc-processor-library-search"
       value={query}
@@ -61,15 +67,6 @@
       placeholder="Search filename, title, author, or status"
       oninput={(value) => (query = value)}
     />
-    <label>
-      <span>Status</span>
-      <select bind:value={statusFilter}>
-        <option value="all">All documents</option>
-        <option value="active">Processing</option>
-        <option value="ready">Ready</option>
-        <option value="review">Needs review</option>
-      </select>
-    </label>
   </div>
 
   {#if loading}

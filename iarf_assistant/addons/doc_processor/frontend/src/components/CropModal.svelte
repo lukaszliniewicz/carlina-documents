@@ -526,7 +526,7 @@
   }
 </script>
 
-<BaseModal {open} {dirty} busy={saving} title="Set Document Margins" size="full" on:close={close}>
+<BaseModal {open} {dirty} busy={saving} title="Choose the text area" size="full" on:close={close}>
   <div class="dp-crop-modal">
     <div class="dp-crop-toolbar">
       <label>

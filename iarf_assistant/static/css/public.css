@@ -55,6 +55,10 @@ a {
 }
 
 .public-masthead,
+.public-footer:not(:has(*)) {
+    display: none !important;
+}
+
 .public-footer {
     display: flex;
     align-items: center;
@@ -109,23 +113,12 @@ a {
     top: 2rem;
 }
 
-.public-eyebrow {
-    margin: 0 0 1.2rem;
-    color: var(--public-clay);
-    font-size: 0.65rem;
-    font-weight: 750;
-    letter-spacing: 0.17em;
-    text-transform: uppercase;
-}
-
 .public-introduction h1 {
-    max-width: 11ch;
     margin: 0;
     font-family: var(--public-serif);
-    font-size: clamp(2.45rem, 6vw, 4.9rem);
-    font-weight: 460;
-    letter-spacing: -0.035em;
-    line-height: 0.96;
+    font-size: 1.9rem;
+    font-weight: 500;
+    line-height: 1.2;
 }
 
 .public-lede {
@@ -155,10 +148,8 @@ a {
 
 .public-field label {
     color: var(--public-ink-soft);
-    font-size: 0.68rem;
-    font-weight: 720;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
 }
 
 .public-field input {

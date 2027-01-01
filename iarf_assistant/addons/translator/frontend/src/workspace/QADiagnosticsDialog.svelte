@@ -219,7 +219,8 @@
   .qa-finding header { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:.7rem; }
   .qa-finding header > div { display:flex; flex-wrap:wrap; min-width:0; align-items:flex-start; gap:.5rem; }
   .qa-finding header strong { overflow-wrap:anywhere; }
-  .qa-severity { text-transform:uppercase; font-size:.65rem; letter-spacing:.07em; color:var(--color-ink-muted); padding-top:.12rem; }
+  .qa-severity::first-letter { text-transform:uppercase; }
+  .qa-severity { display:inline-block; font-size:.75rem; color:var(--color-ink-muted); padding-top:.12rem; }
   .qa-block-link { border:0; background:transparent; color:var(--color-active); cursor:pointer; font-weight:600; white-space:nowrap; }
   .qa-code { margin:.32rem 0 .5rem; color:var(--color-ink-muted); font: .72rem/1.35 ui-monospace,SFMono-Regular,Consolas,monospace; }
   .qa-excerpt { display:grid; grid-template-columns:4.3rem 1fr; gap:.5rem; margin:.28rem 0; font-size:.84rem; }

@@ -201,7 +201,7 @@
   .notes-toolbar strong { font-size:.72rem; font-weight:650; }
   .notes-toolbar strong span { margin-left:.4rem; color:var(--color-ink-muted,#675f56); font-weight:400; }
   .notes-toolbar .add-button { margin-left:auto; }
-  .note-meta { color:var(--color-ink-muted,#675f56); font-size:.59rem; font-weight:760; letter-spacing:.1em; text-transform:uppercase; }
+  .note-meta { color:var(--color-ink-muted,#675f56); font-size: 0.75rem; font-weight: 600;}
   .add-button, .note-actions button, .form-heading button, .retired-notes button { border:0; border-bottom:1px solid currentColor; padding:.16rem; background:transparent; color:var(--color-clay,#7c6053); cursor:pointer; font:inherit; font-size:.69rem; font-weight:700; }
   button:disabled { opacity:.52; cursor:not-allowed; }
   .note-error { margin:0; padding:.45rem .55rem; border:1px solid color-mix(in srgb,var(--color-danger,#b33) 35%,transparent); color:var(--color-danger,#b33); font-size:.75rem; }

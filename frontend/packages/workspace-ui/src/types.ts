@@ -57,6 +57,7 @@ export interface WorkspaceDefinition {
   description: string;
   encoding?: "json" | "multipart";
   endpoint: string;
+  /** Accepted for workspaces that were written for it; no longer shown. */
   eyebrow?: string;
   fields: WorkspaceField[];
   method?: "GET" | "POST";

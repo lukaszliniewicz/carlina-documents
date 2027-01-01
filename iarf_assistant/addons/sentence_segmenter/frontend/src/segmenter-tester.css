@@ -60,23 +60,19 @@ dialog[data-iarf-ui-component-host][data-addon-id="sentence_segmenter"]::backdro
   border-bottom: 1px solid var(--color-rule-strong, #958a7d);
 }
 
-[data-addon-id="sentence_segmenter"] .ss-tester__eyebrow,
 [data-addon-id="sentence_segmenter"] .ss-tester__section-heading p {
   margin: 0 0 0.35rem;
   color: var(--color-accent-rust, #7d5745);
-  font-size: 0.65rem;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 [data-addon-id="sentence_segmenter"] .ss-tester h1 {
   margin: 0;
   font-family: var(--font-editorial, Georgia, serif);
-  font-size: clamp(1.75rem, 3vw, 2.5rem);
-  font-weight: 450;
-  letter-spacing: -0.03em;
-  line-height: 1.05;
+  font-size: 1.6rem;
+  font-weight: 500;
+  line-height: 1.2;
 }
 
 [data-addon-id="sentence_segmenter"] .ss-tester__header p:last-child {

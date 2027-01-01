@@ -27,12 +27,7 @@
 
 <aside class="dp-sidebar">
   <details class="dp-source-setup" bind:open={expanded}>
-  <summary class="dp-sidebar-header"><strong>Source setup</strong><small>Add a document or change extraction settings</small></summary>
-  <header class="dp-sidebar-header">
-    <p class="dp-eyebrow">Extraction desk</p>
-    <p>Choose the source, engine, models, and review policy.</p>
-  </header>
-
+  <summary class="dp-sidebar-header"><strong>Import a document</strong></summary>
   <UploadPanel
     bind:settings
     {engines}

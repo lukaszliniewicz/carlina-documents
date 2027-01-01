@@ -80,7 +80,7 @@
   .metric-chip.strong { font-weight:600; border-color:color-mix(in srgb,var(--color-active) 28%,var(--color-rule)); color:var(--color-active); }
   .header-controls { display:flex; flex-direction:column; flex-wrap:wrap; align-items:flex-end; gap:.5rem; justify-content:center; }
   .status-group { display:flex; align-items:center; gap:.45rem; }
-  .status-label { font-size:.74rem; letter-spacing:.08em; text-transform:uppercase; color:var(--color-ink-muted); }
+  .status-label { font-size: 0.75rem;color:var(--color-ink-muted); }
   .header-actions { display:flex; flex-wrap:wrap; gap:.42rem; justify-content:flex-end; }
   .sync-badge { font-size:.76rem; padding:.26rem .6rem; border:1px solid var(--color-rule); border-radius:999px; background:var(--color-paper-muted); color:var(--color-ink-soft); }
   .sync-badge.ok { border-color:color-mix(in srgb,var(--color-active) 30%,var(--color-rule)); color:var(--color-active); background:var(--color-active-muted); }

@@ -147,8 +147,7 @@
     <section class="saved" aria-labelledby="saved-dossiers-title">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">Durable evidence</p>
-          <h3 id="saved-dossiers-title">Saved revisions</h3>
+          <h3 id="saved-dossiers-title">Saved research</h3>
         </div>
         <span>{dossiers.length}</span>
       </div>
@@ -233,8 +232,7 @@
     <form on:submit={submit}>
       <div class="section-heading">
         <div>
-          <p class="eyebrow">New immutable revision</p>
-          <h3>Submit conclusions</h3>
+          <h3>Add research</h3>
         </div>
       </div>
 
@@ -296,7 +294,6 @@
   .saved, form { display:grid; gap:.75rem; padding:.9rem; border:1px solid var(--color-rule); background:var(--color-surface); }
   .section-heading { display:flex; align-items:start; justify-content:space-between; gap:1rem; }
   .section-heading > span { color:var(--color-active); font-size:.75rem; font-weight:800; }
-  .eyebrow { margin:0; color:var(--color-ink-muted); font-size:.61rem; font-weight:800; letter-spacing:.13em; text-transform:uppercase; }
   h3 { margin:.16rem 0 0; color:var(--color-ink); font-family:var(--font-editorial,Georgia,serif); font-size:1.04rem; font-weight:550; }
   ol { display:grid; gap:.45rem; margin:0; padding:0; list-style:none; }
   li { padding:.62rem; border:1px solid var(--color-rule); background:var(--color-surface-muted); }
@@ -308,7 +305,7 @@
   .inspect-button:disabled { opacity:.55; cursor:wait; }
   .dossier-detail { display:grid; gap:.65rem; margin-top:.62rem; padding:.7rem; border-top:1px solid var(--color-rule); background:var(--color-surface); }
   .dossier-detail section { display:grid; gap:.25rem; }
-  .dossier-detail h4 { margin:0; color:var(--color-ink-soft); font-size:.72rem; letter-spacing:.06em; text-transform:uppercase; }
+  .dossier-detail h4 { margin:0; color:var(--color-ink-soft); font-size: 0.75rem;}
   .dossier-detail p, .dossier-detail ul, .dossier-detail dl { margin:0; color:var(--color-ink-soft); font-size:.72rem; line-height:1.48; }
   .dossier-detail ul { display:grid; gap:.22rem; padding-left:1.1rem; }
   .dossier-detail dl { display:grid; gap:.42rem; }

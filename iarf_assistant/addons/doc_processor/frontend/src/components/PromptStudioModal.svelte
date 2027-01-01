@@ -133,7 +133,7 @@
         <div class="dp-prompt-card">
           <div class="dp-prompt-card-header">
             <div>
-              <h3>Resolved Preview</h3>
+              <h3>Final prompt</h3>
               <p>Preview uses the current processing settings from the sidebar and the draft prompt edits in this modal.</p>
             </div>
             <div class="dp-prompt-preview-actions">
@@ -174,7 +174,7 @@
             </div>
 
             <div class="dp-prompt-preview-block">
-              <h4>Active Extraction Fragments</h4>
+              <h4>Parts in use</h4>
               <ul class="dp-prompt-fragments">
                 {#each preview.extraction.active_fragments as fragment}
                   <li>

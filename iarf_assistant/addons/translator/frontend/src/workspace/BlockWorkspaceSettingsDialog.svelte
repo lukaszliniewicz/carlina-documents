@@ -170,7 +170,7 @@
 
 <Dialog
   {open}
-  title="Semantic block settings"
+  title="Translation settings"
   description="These settings apply to the next block operation only. An operation already in progress keeps its frozen configuration."
   onclose={() => !interactionDisabled && onClose()}
   size="lg"
@@ -524,7 +524,7 @@
   .section-title { display:grid; gap:.12rem; min-width:0; }
   .section-title strong { color:var(--color-ink); font-family:var(--font-editorial,Georgia,serif); font-size:.98rem; font-weight:500; }
   .section-title small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .phase-state { color:var(--color-ink-muted); font-size:.68rem; letter-spacing:.08em; text-transform:uppercase; }
+  .phase-state { color:var(--color-ink-muted); font-size: 0.75rem;}
   .phase-state.enabled { color:var(--color-lichen,#56604f); }
   .brief-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; }
   .pattern-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) auto auto; align-items:end; gap:.6rem; margin:0; padding:0 0 .7rem; border:0; border-bottom:1px solid var(--color-rule); }

@@ -88,9 +88,6 @@
   let exportProjectId: string | null = null;
 
   $: activeProject = activeProjectId ? projects.find((project) => project.id === activeProjectId) || null : null;
-  $: activeDocumentCount = documents.filter((document) => isActiveDocumentStatus(document.status)).length;
-  $: completedDocumentCount = documents.filter((document) => ["completed", "completed_with_errors"].includes(document.status)).length;
-  $: attentionDocumentCount = documents.filter((document) => needsDocumentAttention(document.status)).length;
 
   onMount(() => {
     const handleVisibility = () => {
@@ -443,9 +440,7 @@
   <section class="dp-main">
     <div class="dp-workspace">
       <PageHeader
-        eyebrow="Document operations"
-        title="Document Processor"
-        description="Extract documents, check the results, and prepare them for reading or translation."
+        title="Library"
       >
         {#snippet actions()}
           <Button variant="outline" size="sm" disabled={refreshBusy} onclick={refreshNow}>
@@ -454,13 +449,6 @@
           </Button>
         {/snippet}
       </PageHeader>
-
-      <div class="dp-summary-strip" role="list" aria-label="Document library summary">
-        <div role="listitem"><span>Library</span><strong>{documents.length}</strong><small>total documents</small></div>
-        <div role="listitem"><span>Processing</span><strong>{activeDocumentCount}</strong><small>active now</small></div>
-        <div role="listitem"><span>Ready</span><strong>{completedDocumentCount}</strong><small>completed</small></div>
-        <div role="listitem"><span>Review</span><strong>{attentionDocumentCount}</strong><small>need attention</small></div>
-      </div>
 
       <NoticeBar {notice} />
       {#if connectionError}<div class="dp-notice warning" role="status">{connectionError} <button type="button" class="button compact" disabled={refreshBusy} on:click={refreshNow}>Retry now</button></div>{/if}

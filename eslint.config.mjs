@@ -77,6 +77,14 @@ export default defineConfig(
     },
   },
   {
+    // These components are plain JavaScript, so svelte-check does not report a
+    // name that was never imported.
+    files: ["**/addons/translator/frontend/src/**/*.svelte"],
+    rules: {
+      "no-undef": "error",
+    },
+  },
+  {
     files: ["**/static/**/*.{js,mjs,cjs}"],
     rules: {
       // These compatibility scripts intentionally consume globals installed by

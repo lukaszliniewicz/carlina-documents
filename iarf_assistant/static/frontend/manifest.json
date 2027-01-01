@@ -1,44 +1,44 @@
 {
   "../../packages/runtime-ui/src/RunGraph.svelte": {
-    "file": "assets/RunGraph-v8OvVVqu.js",
+    "file": "assets/RunGraph-CfZAf90b.js",
     "name": "RunGraph",
     "src": "../../packages/runtime-ui/src/RunGraph.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
-      "_StatusMark-muyi_vw6.js"
+      "_src-BBKDmthR.js",
+      "_StatusMark-BpkIIeYP.js"
     ],
     "css": [
       "assets/core-cAcJDlAX.css"
     ]
   },
-  "_ArtifactViewer-GWUQMQ9i.js": {
-    "file": "assets/ArtifactViewer-GWUQMQ9i.js",
+  "_ArtifactViewer-DFJxjWPa.js": {
+    "file": "assets/ArtifactViewer-DFJxjWPa.js",
     "name": "ArtifactViewer",
     "imports": [
       "_rolldown-runtime-DK3Fl9T5.js",
-      "_src-CNfP6Fh2.js",
-      "_StructuredData-DwAVYpU0.js"
+      "_src-BBKDmthR.js",
+      "_StructuredData-BHMTdQlx.js"
     ],
     "css": [
       "assets/core-BrJH6gV4.css"
     ]
   },
-  "_StatusMark-muyi_vw6.js": {
-    "file": "assets/StatusMark-muyi_vw6.js",
+  "_StatusMark-BpkIIeYP.js": {
+    "file": "assets/StatusMark-BpkIIeYP.js",
     "name": "StatusMark",
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
-      "assets/core-C6PeQHHa.css"
+      "assets/core-FYOz3Hnl.css"
     ]
   },
-  "_StructuredData-DwAVYpU0.js": {
-    "file": "assets/StructuredData-DwAVYpU0.js",
+  "_StructuredData-BHMTdQlx.js": {
+    "file": "assets/StructuredData-BHMTdQlx.js",
     "name": "StructuredData",
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-DDELLC88.css"
@@ -63,21 +63,21 @@
       "_addon-applications-BSNrP_bf.js"
     ]
   },
+  "_core-BaKwGTaE.css": {
+    "file": "assets/core-BaKwGTaE.css",
+    "src": "_core-BaKwGTaE.css"
+  },
   "_core-BrJH6gV4.css": {
     "file": "assets/core-BrJH6gV4.css",
     "src": "_core-BrJH6gV4.css"
-  },
-  "_core-C6PeQHHa.css": {
-    "file": "assets/core-C6PeQHHa.css",
-    "src": "_core-C6PeQHHa.css"
   },
   "_core-DDELLC88.css": {
     "file": "assets/core-DDELLC88.css",
     "src": "_core-DDELLC88.css"
   },
-  "_core-a5cQuAnN.css": {
-    "file": "assets/core-a5cQuAnN.css",
-    "src": "_core-a5cQuAnN.css"
+  "_core-FYOz3Hnl.css": {
+    "file": "assets/core-FYOz3Hnl.css",
+    "src": "_core-FYOz3Hnl.css"
   },
   "_preload-helper-HclGiUj8.js": {
     "file": "assets/preload-helper-HclGiUj8.js",
@@ -99,11 +99,11 @@
     "file": "assets/router-BL6LIkbM.js",
     "name": "router"
   },
-  "_src-CNfP6Fh2.js": {
-    "file": "assets/src-CNfP6Fh2.js",
+  "_src-BBKDmthR.js": {
+    "file": "assets/src-BBKDmthR.js",
     "name": "src",
     "css": [
-      "assets/core-a5cQuAnN.css"
+      "assets/core-BaKwGTaE.css"
     ]
   },
   "_ui-components-zxh8VatL.js": {
@@ -114,30 +114,30 @@
     ]
   },
   "src/components/context/ContextInspector.svelte": {
-    "file": "assets/ContextInspector-DkqMo-9c.js",
+    "file": "assets/ContextInspector-CIY6IvcY.js",
     "name": "ContextInspector",
     "src": "src/components/context/ContextInspector.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_router-BL6LIkbM.js",
-      "_StructuredData-DwAVYpU0.js",
+      "_StructuredData-BHMTdQlx.js",
       "_preload-helper-HclGiUj8.js"
     ],
     "dynamicImports": [
-      "_ArtifactViewer-GWUQMQ9i.js"
+      "_ArtifactViewer-DFJxjWPa.js"
     ],
     "css": [
       "assets/core-C9jVz0Ps.css"
     ]
   },
   "src/main.ts": {
-    "file": "assets/core-BJ_EaEkb.js",
+    "file": "assets/core-BK0zdNSr.js",
     "name": "main",
     "src": "src/main.ts",
     "isEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_ui-components-zxh8VatL.js",
       "_api-DGZDY33K.js",
       "_router-BL6LIkbM.js",
@@ -164,12 +164,12 @@
     ]
   },
   "src/routes/AddonApplicationPage.svelte": {
-    "file": "assets/AddonApplicationPage-B_-mW7nr.js",
+    "file": "assets/AddonApplicationPage-BcgAXGrH.js",
     "name": "AddonApplicationPage",
     "src": "src/routes/AddonApplicationPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_addon-applications-BSNrP_bf.js"
     ],
     "css": [
@@ -177,14 +177,14 @@
     ]
   },
   "src/routes/AutomationsPage.svelte": {
-    "file": "assets/AutomationsPage-ommQe62S.js",
+    "file": "assets/AutomationsPage-gvR_7o6K.js",
     "name": "AutomationsPage",
     "src": "src/routes/AutomationsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_router-BL6LIkbM.js",
-      "_StatusMark-muyi_vw6.js",
+      "_StatusMark-BpkIIeYP.js",
       "_preload-helper-HclGiUj8.js"
     ],
     "dynamicImports": [
@@ -195,12 +195,12 @@
     ]
   },
   "src/routes/ChatPage.svelte": {
-    "file": "assets/ChatPage-D_iKW2Zf.js",
+    "file": "assets/ChatPage-N4VFoRGc.js",
     "name": "ChatPage",
     "src": "src/routes/ChatPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_api-DGZDY33K.js",
       "_preload-helper-HclGiUj8.js"
     ],
@@ -212,12 +212,12 @@
     ]
   },
   "src/routes/DocumentsHomePage.svelte": {
-    "file": "assets/DocumentsHomePage-BTXBf1Wz.js",
+    "file": "assets/DocumentsHomePage-CofUfBoW.js",
     "name": "DocumentsHomePage",
     "src": "src/routes/DocumentsHomePage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_addon-applications-BSNrP_bf.js",
       "_router-BL6LIkbM.js"
     ],
@@ -226,12 +226,12 @@
     ]
   },
   "src/routes/KnowledgePage.svelte": {
-    "file": "assets/KnowledgePage-Chw09M7K.js",
+    "file": "assets/KnowledgePage-C54lZgAh.js",
     "name": "KnowledgePage",
     "src": "src/routes/KnowledgePage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_ui-components-zxh8VatL.js"
     ],
     "css": [
@@ -239,39 +239,39 @@
     ]
   },
   "src/routes/LogsPage.svelte": {
-    "file": "assets/LogsPage-YCPn_2yp.js",
+    "file": "assets/LogsPage-BJJAIb2F.js",
     "name": "LogsPage",
     "src": "src/routes/LogsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-CIVam_Ho.css"
     ]
   },
   "src/routes/ProfilePage.svelte": {
-    "file": "assets/ProfilePage-B9M0MJGe.js",
+    "file": "assets/ProfilePage-B0ULGYJs.js",
     "name": "ProfilePage",
     "src": "src/routes/ProfilePage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-BnGvYGoZ.css"
     ]
   },
   "src/routes/RunStudioPage.svelte": {
-    "file": "assets/RunStudioPage-BhNH07aD.js",
+    "file": "assets/RunStudioPage-Dq8qbQ6S.js",
     "name": "RunStudioPage",
     "src": "src/routes/RunStudioPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
-      "_StatusMark-muyi_vw6.js",
-      "_ArtifactViewer-GWUQMQ9i.js",
-      "_StructuredData-DwAVYpU0.js",
+      "_src-BBKDmthR.js",
+      "_StatusMark-BpkIIeYP.js",
+      "_ArtifactViewer-DFJxjWPa.js",
+      "_StructuredData-BHMTdQlx.js",
       "_preload-helper-HclGiUj8.js"
     ],
     "dynamicImports": [
@@ -282,27 +282,27 @@
     ]
   },
   "src/routes/RuntimeOperationsPage.svelte": {
-    "file": "assets/RuntimeOperationsPage-CXo1uPfS.js",
+    "file": "assets/RuntimeOperationsPage-BnX-aJCZ.js",
     "name": "RuntimeOperationsPage",
     "src": "src/routes/RuntimeOperationsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
-      "_StatusMark-muyi_vw6.js",
-      "_StructuredData-DwAVYpU0.js"
+      "_src-BBKDmthR.js",
+      "_StatusMark-BpkIIeYP.js",
+      "_StructuredData-BHMTdQlx.js"
     ],
     "css": [
       "assets/core-DK5x24mg.css"
     ]
   },
   "src/routes/SettingsPage.svelte": {
-    "file": "assets/SettingsPage-CNputNZ3.js",
+    "file": "assets/SettingsPage-Cxu9K3-x.js",
     "name": "SettingsPage",
     "src": "src/routes/SettingsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
       "_rolldown-runtime-DK3Fl9T5.js",
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_router-BL6LIkbM.js",
       "_application-profile-DKJ3wloX.js",
       "_preload-helper-HclGiUj8.js"
@@ -322,12 +322,12 @@
     ]
   },
   "src/routes/WorkspacesPage.svelte": {
-    "file": "assets/WorkspacesPage-Dy71QRI2.js",
+    "file": "assets/WorkspacesPage-CsmmVNNl.js",
     "name": "WorkspacesPage",
     "src": "src/routes/WorkspacesPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_addon-applications-BSNrP_bf.js",
       "_router-BL6LIkbM.js"
     ],
@@ -336,12 +336,12 @@
     ]
   },
   "src/routes/settings/AddonManagerPage.svelte": {
-    "file": "assets/AddonManagerPage-HNKzf1SB.js",
+    "file": "assets/AddonManagerPage-HEZzswPm.js",
     "name": "AddonManagerPage",
     "src": "src/routes/settings/AddonManagerPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_router-BL6LIkbM.js",
       "_restart-required-GaGMT5SM.js"
     ],
@@ -350,12 +350,12 @@
     ]
   },
   "src/routes/settings/AdministrationPage.svelte": {
-    "file": "assets/AdministrationPage-i3iEgGH6.js",
+    "file": "assets/AdministrationPage-BbNLkXc7.js",
     "name": "AdministrationPage",
     "src": "src/routes/settings/AdministrationPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "_router-BL6LIkbM.js",
       "_restart-reconnect-DvfNWKWm.js"
     ],
@@ -364,24 +364,24 @@
     ]
   },
   "src/routes/settings/AssistantPolicyPage.svelte": {
-    "file": "assets/AssistantPolicyPage-BKO-Etwu.js",
+    "file": "assets/AssistantPolicyPage-oWFYQbyr.js",
     "name": "AssistantPolicyPage",
     "src": "src/routes/settings/AssistantPolicyPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-4-XwYnWQ.css"
     ]
   },
   "src/routes/settings/CredentialSharingPage.svelte": {
-    "file": "assets/CredentialSharingPage-BhhLX23i.js",
+    "file": "assets/CredentialSharingPage-D039NhU5.js",
     "name": "CredentialSharingPage",
     "src": "src/routes/settings/CredentialSharingPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "src/routes/SettingsPage.svelte"
     ],
     "css": [
@@ -389,24 +389,24 @@
     ]
   },
   "src/routes/settings/GuidanceSettingsPage.svelte": {
-    "file": "assets/GuidanceSettingsPage-C9ZJ-R0L.js",
+    "file": "assets/GuidanceSettingsPage-DpqXogOh.js",
     "name": "GuidanceSettingsPage",
     "src": "src/routes/settings/GuidanceSettingsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-CknKNNpb.css"
     ]
   },
   "src/routes/settings/ModelSettingsPage.svelte": {
-    "file": "assets/ModelSettingsPage-BrDaeQvw.js",
+    "file": "assets/ModelSettingsPage-CRR7j-n1.js",
     "name": "ModelSettingsPage",
     "src": "src/routes/settings/ModelSettingsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js",
+      "_src-BBKDmthR.js",
       "src/routes/SettingsPage.svelte"
     ],
     "css": [
@@ -414,12 +414,12 @@
     ]
   },
   "src/routes/settings/RoutingSettingsPage.svelte": {
-    "file": "assets/RoutingSettingsPage-EtCrZnZJ.js",
+    "file": "assets/RoutingSettingsPage-CAyyPM_h.js",
     "name": "RoutingSettingsPage",
     "src": "src/routes/settings/RoutingSettingsPage.svelte",
     "isDynamicEntry": true,
     "imports": [
-      "_src-CNfP6Fh2.js"
+      "_src-BBKDmthR.js"
     ],
     "css": [
       "assets/core-CN7sgRlM.css"

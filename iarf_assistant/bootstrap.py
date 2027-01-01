@@ -1918,7 +1918,11 @@ def start_main(argv: list[str] | None = None) -> int:
             print("Setup is incomplete:")
             for reason in reasons:
                 print(f"- {reason}")
-            print("Run: python scripts/setup_dev.py")
+            print(
+                "Run: pixi run setup"
+                if os.environ.get("CARLINA_PROFILE") == "documents"
+                else "Run: python scripts/setup_dev.py"
+            )
             return 2
 
         degraded_addons = [

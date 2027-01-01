@@ -22,7 +22,6 @@
 
         <main class="public-main">
             <section class="public-introduction">
-                <p class="public-eyebrow">{% block eyebrow %}{{ product.name }}{% endblock %}</p>
                 <h1>{% block heading %}{% endblock %}</h1>
                 {% block introduction %}{% endblock %}
             </section>
@@ -33,7 +32,6 @@
         </main>
 
         <footer class="public-footer">
-            <span>Thoughtful tools for deliberate work.</span>
             {% block footer %}{% endblock %}
         </footer>
     </div>

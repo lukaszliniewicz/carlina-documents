@@ -99,12 +99,7 @@
 <section class="ss-tester" aria-labelledby={titleId}>
   <header class="ss-tester__header">
     <div>
-      <p class="ss-tester__eyebrow">Multilingual sentence segmentation</p>
       <h1 id={titleId}>{title}</h1>
-      <p>
-        Inspect how prose is divided before using the result in another
-        workflow.
-      </p>
     </div>
     <button type="button" class="ss-tester__quiet" onclick={() => context.close()}>
       Close

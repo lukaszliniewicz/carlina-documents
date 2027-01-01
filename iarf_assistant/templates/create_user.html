@@ -1,15 +1,7 @@
 {% extends "public_layout.html" %}
 
 {% block title %}Create member · {{ product.name }}{% endblock %}
-{% block eyebrow %}Administration{% endblock %}
-{% block heading %}Create a member.{% endblock %}
-{% block introduction %}
-    <p class="public-lede">
-        New installations create their first administrator through the launcher.
-        Existing administrators manage later accounts from the Svelte member desk.
-    </p>
-{% endblock %}
-
+{% block heading %}Create an account{% endblock %}
 {% block content %}
     <div class="public-panel">
         <form method="post" class="public-form">
@@ -30,11 +22,7 @@
                 <label for="password">Initial password</label>
                 <input type="password" id="password" name="password" autocomplete="new-password" required>
             </div>
-            <button type="submit" class="public-action">Create member</button>
-            <p class="public-note">
-                This compatibility document is not linked from the application.
-                Prefer Settings → Administration → Members.
-            </p>
+            <button type="submit" class="public-action">Create account</button>
         </form>
     </div>
 {% endblock %}

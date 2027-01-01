@@ -75,7 +75,7 @@
 
 <style>
   .segment-block { border:1px solid var(--color-rule); background:var(--color-surface); border-radius:.6rem; overflow:hidden; flex-shrink:0; margin-bottom:.8rem; }
-  .segment-block-header { padding:.5rem .78rem; border-bottom:1px solid var(--color-rule); background:var(--color-paper-muted); text-transform:uppercase; font-size:.72rem; font-weight:700; letter-spacing:.08em; color:var(--color-ink-muted); }
+  .segment-block-header { padding:.5rem .78rem; border-bottom:1px solid var(--color-rule); background:var(--color-paper-muted);font-size: 0.75rem; font-weight: 600;color:var(--color-ink-muted); }
   .segment-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); border-bottom:1px solid var(--color-rule); align-items:stretch; min-height:146px; }
   .segment-row:last-child { border-bottom:none; }
   .segment-row.status-human_approved,.segment-row.status-approved { background:color-mix(in srgb,var(--color-active-muted) 75%,var(--color-surface)); }

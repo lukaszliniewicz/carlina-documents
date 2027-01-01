@@ -164,7 +164,7 @@
   .group-marker small { font-size:.6rem; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .group-side { min-width:0; padding:.7rem 1rem .9rem; }
   .source-side { border-right:1px solid color-mix(in srgb,var(--color-rule,#d0c8bc) 55%,transparent); }
-  .side-label { display:block; margin-bottom:.34rem; color:var(--color-ink-muted,#675f56); font-size:.57rem; font-weight:750; letter-spacing:.1em; text-transform:uppercase; }
+  .side-label { display:block; margin-bottom:.34rem; color:var(--color-ink-muted,#675f56); font-size: 0.75rem; font-weight: 600;}
   .group-side p { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--color-ink,#302d29); font-family:var(--font-editorial,Georgia,serif); font-size:.96rem; line-height:1.58; unicode-bidi:plaintext; }
   .group-side p + p { margin-top:.48rem; padding-top:.48rem; border-top:1px dotted color-mix(in srgb,var(--color-rule,#d0c8bc) 72%,transparent); }
   .sentence-editor { display:grid; gap:.5rem; margin:.2rem 0 .7rem; }

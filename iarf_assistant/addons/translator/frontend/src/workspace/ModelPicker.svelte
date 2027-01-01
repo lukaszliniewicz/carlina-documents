@@ -185,7 +185,7 @@
   .model-search input { width:100%; min-width:0; border:0; outline:0; background:transparent; color:var(--color-ink,#292621); font:inherit; font-size:.7rem; }
   .model-options { max-height:min(19rem,calc(100vh - 10rem)); overflow-y:auto; overscroll-behavior:contain; }
   .model-options section + section { margin-top:.35rem; }
-  .model-options section > p { margin:0; padding:.42rem .4rem .2rem; color:var(--color-clay,#7c6053); font-size:.52rem; font-weight:750; letter-spacing:.11em; text-transform:uppercase; }
+  .model-options section > p { margin:0; padding:.42rem .4rem .2rem; color:var(--color-clay,#7c6053); font-size: 0.75rem; font-weight: 600;}
   .model-options button { min-height:2.4rem; border-color:transparent; padding:.34rem .45rem; }
   .model-options button:hover, .model-options button.active { background:var(--color-surface-muted,#e9e4db); }
   .model-options button.chosen { color:var(--color-clay,#7c6053); }

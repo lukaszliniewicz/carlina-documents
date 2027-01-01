@@ -65,7 +65,6 @@
 >
   <header>
     <div>
-      <p class="eyebrow">Carlina</p>
       <h2 id={titleId}>{title}</h2>
       {#if description}
         <p id={descriptionId} class="description">{description}</p>
@@ -131,19 +130,11 @@
     height: 2.75rem;
   }
 
-  .eyebrow {
-    margin: 0 0 0.3rem;
-    color: var(--color-clay);
-    font-size: 0.61rem;
-    font-weight: 800;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-  }
 
   h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.55rem;
+    font-size: 1.3rem;
     font-weight: 500;
   }
 

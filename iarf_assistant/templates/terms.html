@@ -1,15 +1,7 @@
 {% extends "public_layout.html" %}
 
 {% block title %}Site policy & privacy · {{ product.name }}{% endblock %}
-{% block eyebrow %}Public record{% endblock %}
-{% block heading %}Site policy & privacy.{% endblock %}
-{% block introduction %}
-    <p class="public-lede">
-        The current terms for this installation, kept readable and available
-        without loading the private application.
-    </p>
-{% endblock %}
-
+{% block heading %}Terms and privacy{% endblock %}
 {% block content %}
     <article id="terms-container" class="public-panel public-policy">
         {{ terms_content|safe }}

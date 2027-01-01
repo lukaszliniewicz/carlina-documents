@@ -446,7 +446,7 @@
   .edit-button, .review-button { border:0; padding:.2rem; background:transparent; color:var(--color-clay,#7c6053); cursor:pointer; font:inherit; font-size:.72rem; font-weight:700; }
   .review-button { border-bottom:1px solid currentColor; }
   .suggestion-actions { display:flex; align-items:center; gap:.45rem; }
-  .term-copy .term-class { display:block; margin-top:.24rem; color:var(--color-ink-soft,#4d4842); font-size:.66rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; }
+  .term-copy .term-class { display:block; margin-top:.24rem; color:var(--color-ink-soft,#4d4842); font-size: 0.75rem; font-weight: 600;}
   .term-copy .term-class.attention { color:var(--color-warning,#9a6a00); }
   .filter-toggle { display:flex; align-items:center; gap:.45rem; font-weight:600; }
   .filter-toggle input { width:auto; }

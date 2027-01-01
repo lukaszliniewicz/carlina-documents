@@ -53,11 +53,9 @@
     padding: 0.2rem 0.48rem;
     background: var(--color-surface-muted);
     color: var(--color-ink-soft);
-    font-size: 0.63rem;
-    font-weight: 720;
-    letter-spacing: 0.055em;
+    font-size: 0.75rem;
+    font-weight: 600;
     line-height: 1;
-    text-transform: uppercase;
   }
 
   i {

@@ -60,9 +60,9 @@
   <div class="project-summary">
     <div class="project-mark" aria-hidden="true">{String(project?.name || "T").trim().charAt(0).toUpperCase() || "T"}</div>
     <div class="project-title-group">
-      <span class={`status ${tone}`}>{formatStatus(project?.status) || "Unknown"}</span>
       <h2>{project?.name}</h2>
       <p class="direction"><span>{project?.source_lang}</span><span aria-hidden="true">→</span><span>{project?.target_lang}</span></p>
+      <span class={`status ${tone}`}>{formatStatus(project?.status) || "Unknown"}</span>
     </div>
   </div>
 
@@ -107,9 +107,10 @@
   .project-summary { display:flex; align-items:center; gap:.8rem; min-width:0; }
   .project-mark { width:2.65rem; height:2.65rem; flex:0 0 2.65rem; display:grid; place-items:center; border:1px solid var(--color-rule-strong,#968b7d); color:var(--color-clay,#7c6053); background:var(--color-surface-muted,#e9e4db); font-family:var(--font-editorial,Georgia,serif); font-size:1.15rem; font-weight:600; }
   .project-title-group { min-width:0; }
-  h2 { margin:.35rem 0 0; font-family:var(--font-editorial,Georgia,serif); font-size:1.15rem; font-weight:500; line-height:1.25; overflow-wrap:anywhere; }
+  h2 { margin:0; font-family:var(--font-editorial,Georgia,serif); font-size:1.15rem; font-weight:500; line-height:1.25; overflow-wrap:anywhere; }
   .direction { margin:.3rem 0 0; color:var(--color-ink-muted,#667); font-size:.84rem; display:flex; gap:.35rem; }
-  .status { display:inline-flex; width:fit-content; min-height:1.45rem; align-items:center; font-size:.62rem; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--color-ink-soft,#4d4842); background:var(--color-surface-muted,#e9e4db); border:1px solid var(--color-rule,#d0c8bc); padding:.18rem .4rem; white-space:nowrap; }
+  .status { margin-top:.45rem; display:inline-block; width:fit-content; min-height:1.45rem; line-height:1.05rem; font-size: 0.75rem; font-weight: 600;color:var(--color-ink-soft,#4d4842); background:var(--color-surface-muted,#e9e4db); border:1px solid var(--color-rule,#d0c8bc); padding:.18rem .4rem; white-space:nowrap; }
+  .status::first-letter { text-transform:uppercase; }
   .status.is-active { color:var(--color-tobacco,#69583f); background:var(--color-tobacco-muted,#e4ded2); }
   .status.is-warning { color:var(--color-danger,#704745); background:var(--color-danger-muted,#e8d9d7); }
   .status.is-success { color:var(--color-lichen,#56604f); background:var(--color-lichen-muted,#dce0d8); }
@@ -119,7 +120,7 @@
   .document-status { flex-shrink:0; color:var(--color-ink-muted,#667); font-size:.72rem; }
   .metadata-grid { display:grid; gap:.65rem .95rem; grid-template-columns:repeat(3,minmax(0,1fr)); }
   .meta-item { margin:0; display:flex; flex-direction:column; gap:.15rem; min-width:0; }
-  .meta-label { text-transform:uppercase; letter-spacing:.04em; color:var(--color-ink-muted,#667); font-size:.65rem; }
+  .meta-label {color:var(--color-ink-muted,#667); font-size: 0.75rem; }
   .meta-value { color:var(--color-ink-soft,#555); font-size:.86rem; line-height:1.35; }
   .ellipsis { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chip-row { display:flex; gap:.4rem; flex-wrap:wrap; }

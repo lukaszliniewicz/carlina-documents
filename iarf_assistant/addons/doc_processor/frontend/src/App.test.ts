@@ -23,12 +23,15 @@ it('recovers polling after a failed request and includes suspended work in atten
   await vi.advanceTimersByTimeAsync(6000);await tick();
   expect(loadDocuments).toHaveBeenCalledTimes(3);
   expect(target.textContent).not.toContain('retrying automatically');
-  const filter=target.querySelector<HTMLSelectElement>('.dp-library-tools select')!;
-  filter.value='review';filter.dispatchEvent(new Event('change',{bubbles:true}));await tick();
+  const filters=[...target.querySelectorAll<HTMLButtonElement>('[aria-label="Show documents by status"] button')];
+  const named=(name:string)=>filters.find(button=>button.textContent?.includes(name))!;
+  expect(named('Needs attention').querySelector('span')?.textContent).toBe('1');
+  named('Ready').click();await tick();
+  expect(target.textContent).not.toContain('Interrupted.pdf');
+  named('Needs attention').click();await tick();
+  expect(named('Needs attention').getAttribute('aria-pressed')).toBe('true');
   expect(target.textContent).toContain('Interrupted.pdf');
   expect(target.textContent).toContain('Suspended');
-  const summary=target.querySelector('[aria-label="Document library summary"]')!;
-  expect([...summary.querySelectorAll('div')].find(e=>e.textContent?.includes('Review'))?.querySelector('strong')?.textContent).toBe('1');
   await unmount(component);
 });
 

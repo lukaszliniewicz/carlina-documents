@@ -60,7 +60,7 @@
 <style>
   .glossary-bubble { position:fixed; z-index:2050; width:min(360px,calc(100vw - 1.3rem)); max-height:min(70vh,420px); overflow:auto; border:1px solid var(--color-rule); border-radius:.66rem; background:var(--color-surface); box-shadow:0 14px 32px rgba(5,6,8,.16); }
   .glossary-bubble-header { display:flex; justify-content:space-between; align-items:center; gap:.75rem; border-bottom:1px solid var(--color-rule); padding:.56rem .62rem; background:var(--color-paper-muted); }
-  .glossary-bubble-header p { margin:0; font-size:.75rem; text-transform:uppercase; letter-spacing:.08em; color:var(--color-ink-muted); font-weight:700; }
+  .glossary-bubble-header p { margin:0; font-size: .75rem;color:var(--color-ink-muted); font-weight: 600; }
   .bubble-close { padding:.24rem .54rem; font-size:.75rem; }
   .glossary-bubble-body { display:flex; flex-direction:column; gap:.55rem; padding:.65rem; }
   .bubble-source { margin:0; font-size:1rem; font-weight:700; line-height:1.3; color:var(--color-ink); }

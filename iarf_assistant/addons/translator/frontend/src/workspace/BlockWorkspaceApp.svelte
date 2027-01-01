@@ -2117,11 +2117,9 @@
 <main class="block-workspace" data-testid="block-workspace" use:installNotePopovers use:guardUnsavedChanges={{ dirty: Object.keys(drafts).length > 0 || sentenceEditingBlocks.size > 0, busy: savingBlocks.size > 0 }}>
   <div class="workspace-toolbar" role="group" aria-label="Document tools">
     <div class="toolbar-context">
-      <span class="engine-badge">{reviewMode === "aligned_sentences" ? "Aligned sentence groups" : "Semantic blocks"}</span>
       {#if !ownerAccess}
         <div class="access-badge" title={accessLabel || "Accountless capability access"}>
-          <span>{reviewerAccess ? "Reviewer" : "Viewer"}</span>
-          <small>{reviewerAccess ? "Can edit & request" : "Read only"}</small>
+          {reviewerAccess ? "You can read, edit and request retranslation" : "You can read"}
         </div>
       {/if}
     </div>
@@ -2212,18 +2210,10 @@
       {#if ownerAccess}
         <a class="back-link" href="/addons/translator/" on:click={returnToProjects}><span aria-hidden="true">←</span> Translation projects</a>
       {/if}
-      <p class="eyebrow">Translation workspace</p>
       <h1>{workspaceProject.name || "Translation Project"}</h1>
-      <p class="workspace-description">Read the source and translation side by side, correct passages, and keep notes and terminology consistent.</p>
-      <p class="direction"><strong>{workspaceProject.source_lang || "Source"}</strong> <span aria-hidden="true">→</span> <strong>{workspaceProject.target_lang || "Target"}</strong></p>
+      <p class="direction"><strong>{workspaceProject.source_lang || "Source"}</strong> <span aria-hidden="true">→</span> <strong>{workspaceProject.target_lang || "Target"}</strong> <span aria-hidden="true">·</span> {targetSummary.active_targets} of {targetSummary.total_blocks} blocks translated</p>
     </div>
   </header>
-
-  <section class="workspace-summary" aria-label="Translation workspace summary">
-    <div><span>Source blocks</span><strong>{targetSummary.total_blocks}</strong><small>ordered in this document</small></div>
-    <div><span>Translated</span><strong>{targetSummary.active_targets}</strong><small>{operationActive ? "saved; editing resumes when work finishes" : "ready to read or edit"}</small></div>
-    <div><span>Remaining</span><strong>{Math.max(0, targetSummary.total_blocks - targetSummary.active_targets)}</strong><small>{operationActive ? "translation in progress" : "awaiting translation"}</small></div>
-  </section>
 
   <div class="workspace-layout">
     <div class="workspace-main">
@@ -2278,7 +2268,7 @@
         <NumberingSyncDialog client={workspaceClient} onClose={() => (numberingOpen = false)} onApplied={() => refresh()} />
       {/if}
 
-      <Dialog open={exportOpen} title="Export semantic document" description="Choose a format for the verified translation. Reader annotations are included in every format." size="lg" onclose={closeExport}>
+      <Dialog open={exportOpen} title="Export translation" description="Choose a format for the verified translation. Reader annotations are included in every format." size="lg" onclose={closeExport}>
             {#if unverifiedGlossary.length}
               <section class="export-attention" aria-label="Unverified glossary entries">
                 <p><strong>{unverifiedGlossary.length} glossary {unverifiedGlossary.length === 1 ? "entry is" : "entries are"} still unverified.</strong> Check {unverifiedGlossary.length === 1 ? "this rendering" : "these renderings"} against a reference, or tell readers {unverifiedGlossary.length === 1 ? "it is" : "they are"} unconfirmed, before publishing.</p>
@@ -2610,14 +2600,12 @@
   .block-workspace > :global(*) { width:min(1500px,100%); margin-inline:auto; }
   .workspace-layout { display:grid; align-items:start; gap:1rem; min-width:0; }
   .workspace-main { display:grid; align-content:start; gap:1rem; min-width:0; }
-  .workspace-header { display:flex; justify-content:space-between; align-items:end; gap:2rem; padding:0 0 clamp(1.25rem,3vw,2rem); border-bottom:1px solid var(--color-rule-strong,#968b7d); }
+  .workspace-header { display:flex; justify-content:space-between; align-items:end; gap:2rem; padding:0 0 .9rem; border-bottom:1px solid var(--color-rule-strong,#968b7d); }
   .workspace-heading { max-width:48rem; }
-  .back-link { display:inline-flex; align-items:center; gap:.4rem; margin-bottom:1.25rem; color:var(--color-ink-muted,#675f56); font-size:.76rem; font-weight:650; letter-spacing:.025em; text-decoration:none; }
+  .back-link { display:inline-flex; align-items:center; gap:.4rem; margin-bottom:.5rem; color:var(--color-ink-muted,#675f56); font-size:.8rem; font-weight:650; letter-spacing:.025em; text-decoration:none; }
   .back-link:hover { color:var(--color-ink,#302d29); }
-  .eyebrow { margin:0 0 .65rem; color:var(--color-clay,#7c6053); font-size:.66rem; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }
-  h1 { margin:0; font-family:var(--font-editorial,Georgia,serif); font-size:clamp(2.05rem,5vw,3.45rem); font-weight:450; letter-spacing:-.035em; line-height:.98; overflow-wrap:anywhere; }
-  .workspace-description { max-width:42rem; margin:1rem 0 0; color:var(--color-ink-muted,#675f56); font-size:clamp(.88rem,1.4vw,1rem); line-height:1.65; }
-  .direction { display:flex; align-items:center; gap:.5rem; margin:.8rem 0 0; color:var(--color-ink-muted,#675f56); font-size:.78rem; }
+  h1 { margin:0; font-family:var(--font-editorial,Georgia,serif); font-size:1.6rem; font-weight:500; line-height:1.2; overflow-wrap:anywhere; }
+  .direction { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; margin:.3rem 0 0; color:var(--color-ink-muted,#675f56); font-size:.85rem; }
   .direction strong { color:var(--color-ink-soft,#4d4842); font-weight:700; }
   .direction span { padding:0 .25rem; }
   .workspace-toolbar { position:sticky; top:0; z-index:40; box-sizing:border-box; display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .8rem; padding:.35rem .5rem; border-block:1px solid var(--color-rule,#d0c8bc); background:var(--color-paper,#f1eee7); box-shadow:0 4px 8px -6px rgb(0 0 0 / .22); }
@@ -2631,15 +2619,6 @@
   .toolbar-export-status { flex-basis:100%; margin:0; padding:.2rem .35rem; border:0; background:transparent; color:var(--color-clay,#7c6053); cursor:pointer; text-align:right; font:inherit; font-size:.73rem; }
   .toolbar-export-status:hover { text-decoration:underline; text-underline-offset:.2em; }
   .access-badge { min-height:2.1rem; display:grid; align-content:center; gap:.04rem; padding:.34rem .58rem; border:1px solid var(--color-rule,#d0c8bc); background:var(--color-surface,#faf8f3); }
-  .access-badge span { color:var(--color-clay,#7c6053); font-size:.67rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }
-  .access-badge small { color:var(--color-ink-muted,#675f56); font-size:.59rem; }
-  .engine-badge { color:var(--color-ink-muted,#675f56); font-size:.63rem; font-weight:650; letter-spacing:.07em; text-transform:uppercase; }
-  .workspace-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border-block:1px solid var(--color-rule,#d0c8bc); background:color-mix(in srgb,var(--color-surface,#faf8f3) 58%,transparent); }
-  .workspace-summary > div { min-width:0; display:grid; grid-template-columns:auto 1fr; gap:.15rem .65rem; padding:.8rem 1rem; border-right:1px solid var(--color-rule,#d0c8bc); }
-  .workspace-summary > div:last-child { border-right:0; }
-  .workspace-summary span { grid-column:1/-1; color:var(--color-clay,#7c6053); font-size:.62rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; }
-  .workspace-summary strong { font-family:var(--font-editorial,Georgia,serif); font-size:1.65rem; font-weight:450; line-height:1; }
-  .workspace-summary small { align-self:end; color:var(--color-ink-muted,#675f56); font-size:.7rem; line-height:1.25; }
   .alert { display:flex; justify-content:space-between; align-items:center; gap:.75rem; padding:.7rem .8rem; border:1px solid transparent; font-size:.85rem; }
   .alert p { margin:0; line-height:1.5; }
   .alert.warning { margin-bottom:1rem; color:var(--color-ink-soft,#4d4842); background:var(--color-surface,#faf8f3); border-color:color-mix(in srgb,var(--color-warning,#a06a00) 45%,var(--color-rule,#ddd)); }
@@ -2681,6 +2660,6 @@
   .btn.primary { border-color:var(--color-umber,#5c5149); background:var(--color-umber,#5c5149); color:var(--color-surface,#faf8f3); }
   .load-more { width:fit-content; justify-self:center; background:var(--color-surface,#fff); }
   .pagination-summary { margin:0; color:var(--color-ink-muted,#667); font-size:.8rem; text-align:center; }
-  @media (max-width: 820px) { .workspace-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-  @media (max-width: 650px) { .workspace-header { align-items:start; flex-direction:column; } .block-workspace { padding:.85rem; } .toolbar-context { display:contents; } .toolbar-context .engine-badge { display:none; } .toolbar-actions { width:100%; justify-content:space-between; gap:0; } .alert { align-items:start; flex-direction:column; } .workspace-summary { grid-template-columns:1fr; } .workspace-summary > div { border-right:0; border-bottom:1px solid var(--color-rule,#d0c8bc); } .workspace-summary > div:last-child { border-bottom:0; } }
+ 
+  @media (max-width: 650px) { .workspace-header { align-items:start; flex-direction:column; } .block-workspace { padding:.85rem; } .toolbar-context { display:contents; } .toolbar-actions { width:100%; justify-content:space-between; gap:0; } .alert { align-items:start; flex-direction:column; } }
 </style>

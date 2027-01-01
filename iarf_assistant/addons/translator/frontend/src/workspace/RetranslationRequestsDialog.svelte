@@ -171,7 +171,7 @@
   p { margin:0; color:var(--color-ink-muted); font-size:.76rem; line-height:1.48; white-space:pre-wrap; overflow-wrap:anywhere; }
   p strong { color:var(--color-ink-soft); }
   .meta, .hint { font-size:.68rem; }
-  .state { flex:0 0 auto; padding:.25rem .38rem; border:1px solid var(--color-rule); color:var(--color-ink-muted); font-size:.6rem; font-weight:800; letter-spacing:.07em; text-transform:uppercase; }
+  .state { flex:0 0 auto; padding:.25rem .38rem; border:1px solid var(--color-rule); color:var(--color-ink-muted); font-size: 0.75rem; font-weight: 600;}
   .state.requested { border-color:color-mix(in srgb,var(--color-active) 45%,var(--color-rule)); color:var(--color-active); }
   .state.started { border-color:color-mix(in srgb,var(--color-clay) 45%,var(--color-rule)); color:var(--color-clay); }
   .state.completed { color:var(--color-success,#34745a); }

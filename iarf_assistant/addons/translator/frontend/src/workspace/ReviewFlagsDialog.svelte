@@ -126,8 +126,8 @@
           <li class={`flag state-${flag.state}`}>
             <header>
               <div>
-                <p class="eyebrow">{KIND_LABELS[flag.kind] || flag.kind} · {ORIGIN_LABELS[flag.origin] || flag.origin}</p>
                 <button type="button" class="link" on:click={() => onnavigate(flag)}>Block {flag.order}</button>
+                <p class="kind">{KIND_LABELS[flag.kind] || flag.kind} · {ORIGIN_LABELS[flag.origin] || flag.origin}</p>
               </div>
               {#if flag.state !== "open"}<span class="state">{flag.state}</span>{/if}
             </header>
@@ -196,10 +196,11 @@
   .flag { display:grid; gap:.45rem; padding:.72rem .78rem; border:1px solid var(--color-rule); border-left:4px solid var(--color-clay); background:var(--color-surface); }
   .flag.state-resolved, .flag.state-dismissed { border-left-color:var(--color-rule-strong); opacity:.78; }
   header { display:flex; justify-content:space-between; align-items:start; gap:1rem; }
-  .eyebrow { margin:0 0 .12rem; color:var(--color-clay); font-size:.61rem; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+  .kind { margin:.12rem 0 0; color:var(--color-ink-muted); font-size:.75rem; }
   .link { border:0; padding:0; background:transparent; color:var(--color-active); cursor:pointer; font:inherit; font-size:.8rem; font-weight:650; }
   .link:disabled { opacity:.55; cursor:not-allowed; }
-  .state { padding:.2rem .38rem; border:1px solid var(--color-rule); color:var(--color-ink-muted); font-size:.6rem; font-weight:800; letter-spacing:.07em; text-transform:uppercase; }
+  .state::first-letter { text-transform:uppercase; }
+  .state { display:inline-block; padding:.2rem .38rem; border:1px solid var(--color-rule); color:var(--color-ink-muted); font-size: 0.75rem; font-weight: 600;}
   .body { margin:0; color:var(--color-ink); font-size:.86rem; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
   q { display:block; color:var(--color-ink-soft); font-size:.8rem; font-style:italic; overflow-wrap:anywhere; }
   .history { margin:0; padding-left:1rem; color:var(--color-ink-muted); font-size:.74rem; }

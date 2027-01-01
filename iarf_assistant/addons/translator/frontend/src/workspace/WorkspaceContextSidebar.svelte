@@ -170,7 +170,7 @@
   .tab-actions { display:flex; justify-content:space-between; gap:.5rem; align-items:center; }
   .hint,.muted { margin:0; font-size:.84rem; color:var(--color-ink-muted); }
   .muted { color:color-mix(in srgb,var(--color-ink-muted) 85%,#7c7c84); }
-  h3 { margin:.2rem 0 0; font-size:.84rem; text-transform:uppercase; letter-spacing:.08em; color:var(--color-ink-muted); }
+  h3 { margin:.2rem 0 0; font-size: .84rem;color:var(--color-ink-muted); }
   .memory-box { min-height:220px; resize:vertical; }
   .glossary-list { display:flex; flex-direction:column; gap:.5rem; }
   .glossary-item { border:1px solid var(--color-rule); background:var(--color-surface); border-radius:.6rem; padding:.58rem .62rem; display:flex; justify-content:space-between; align-items:flex-start; gap:.55rem; }

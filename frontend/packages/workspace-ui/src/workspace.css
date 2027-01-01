@@ -56,8 +56,8 @@
 }
 
 [data-carlina-addon-target] .ws-header h1 {
-  font-size: clamp(1.85rem, 3.2vw, 3rem);
-  line-height: 1;
+  font-size: 1.6rem;
+  line-height: 1.2;
 }
 
 [data-carlina-addon-target] .ws-header > div:first-child > p:last-child {
@@ -68,14 +68,6 @@
   line-height: 1.55;
 }
 
-[data-carlina-addon-target] .ws-eyebrow {
-  margin: 0 0 0.4rem;
-  color: var(--workspace-accent, var(--color-accent-sage, #59634c));
-  font-size: 0.62rem;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
 
 [data-carlina-addon-target] .ws-status {
   @apply flex min-w-44 items-center gap-3 border px-4 py-3;
@@ -100,9 +92,7 @@
 
 [data-carlina-addon-target] .ws-status small {
   color: var(--color-ink-subtle, #888177);
-  font-size: 0.54rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
 }
 
 [data-carlina-addon-target] .ws-status strong {
@@ -161,10 +151,8 @@
   @apply grid content-start gap-1;
   min-width: 0;
   color: var(--color-ink-muted, #6f6a62);
-  font-size: 0.62rem;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 [data-carlina-addon-target] .ws-fields > label.wide {
@@ -356,14 +344,12 @@
   border: 1px solid var(--workspace-accent, #59634c);
   padding: 0.3rem 0.55rem;
   color: var(--workspace-accent, #59634c);
-  font-size: 0.52rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 [data-carlina-addon-target] .ws-empty h3 {
-  font-size: 1.35rem;
+  font-size: 1.1rem;
 }
 
 [data-carlina-addon-target] .ws-empty p {
@@ -399,9 +385,7 @@
 }
 
 [data-carlina-addon-target] .ws-timeline strong {
-  font-size: 0.6rem;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
 }
 
 [data-carlina-addon-target] .ws-timeline p {
@@ -460,10 +444,8 @@
 
 [data-carlina-addon-target] .ws-result-grid dt {
   color: var(--color-ink-subtle, #888177);
-  font-size: 0.52rem;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 [data-carlina-addon-target] .ws-result-grid dd {
@@ -496,7 +478,7 @@
   background: var(--color-surface, #faf8f3);
 }
 
-[data-carlina-addon-target] .ws-dynamic-layout > aside > .ws-eyebrow {
+[data-carlina-addon-target] .ws-dynamic-layout > aside > .ws-actions-heading {
   padding: 1rem 1.15rem 0.45rem;
 }
 
@@ -535,8 +517,7 @@
 
 [data-carlina-addon-target] .ws-dynamic-layout > aside span {
   color: var(--color-ink-subtle, #888177);
-  font-size: 0.5rem;
-  text-transform: uppercase;
+  font-size: 0.75rem;
 }
 
 [data-carlina-addon-target] .ws-dynamic-layout > aside strong {
@@ -629,7 +610,7 @@
     border-bottom: 1px solid var(--color-rule-strong, #958a7d);
   }
 
-  [data-carlina-addon-target] .ws-dynamic-layout > aside > .ws-eyebrow {
+  [data-carlina-addon-target] .ws-dynamic-layout > aside > .ws-actions-heading {
     display: none;
   }
 

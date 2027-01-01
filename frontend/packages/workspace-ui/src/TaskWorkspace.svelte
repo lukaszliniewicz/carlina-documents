@@ -200,7 +200,6 @@
 <main class="ws-shell">
   <header class="ws-header">
     <div>
-      <p class="ws-eyebrow">{definition.eyebrow ?? "Automation workspace"}</p>
       <h1>{definition.title}</h1>
       <p>{definition.description}</p>
     </div>

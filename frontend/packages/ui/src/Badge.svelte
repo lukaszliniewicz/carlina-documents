@@ -15,17 +15,19 @@
 
 <style>
   span {
-    display: inline-flex;
-    align-items: center;
+    display: inline-block;
     min-height: 1.45rem;
     border: 1px solid var(--color-rule);
     padding: 0.18rem 0.4rem;
     background: var(--color-surface-muted);
     color: var(--color-ink-soft);
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    line-height: 1;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.05rem;
+  }
+
+  /* Many labels are plain values such as "running". */
+  span::first-letter {
     text-transform: uppercase;
   }
 

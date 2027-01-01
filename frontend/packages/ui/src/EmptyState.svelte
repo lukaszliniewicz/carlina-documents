@@ -53,7 +53,7 @@
   h2 {
     margin: 0 0 0.35rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.35rem, 3vw, 1.8rem);
+    font-size: 1.3rem;
     font-weight: 500;
   }
 

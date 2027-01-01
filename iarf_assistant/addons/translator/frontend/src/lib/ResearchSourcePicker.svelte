@@ -132,7 +132,7 @@
   .source-section.recommended { border-color:color-mix(in srgb,var(--color-active) 30%,var(--color-rule)); }
   .source-section header { display:flex; align-items:start; justify-content:space-between; gap:1rem; }
   .source-section header p { margin:.18rem 0 0; color:var(--color-ink-muted); font-size:.76rem; line-height:1.4; }
-  .source-section header > span { padding:.15rem .38rem; border-radius:999px; background:var(--color-active-muted); color:var(--color-active); font-size:.64rem; font-weight:700; text-transform:uppercase; }
+  .source-section header > span { padding:.15rem .38rem; border-radius:999px; background:var(--color-active-muted); color:var(--color-active); font-size: 0.75rem; font-weight: 600;}
   .source-section header a { color:var(--color-active); font-size:.74rem; font-weight:650; white-space:nowrap; }
   .tool-list { display:grid; gap:.35rem; margin:0; }
   .tool-option { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.55rem; align-items:start; padding:.35rem; color:var(--color-ink-soft); font-size:.9rem; }

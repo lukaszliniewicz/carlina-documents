@@ -134,7 +134,7 @@
 
 <main class="ws-shell ws-shell--dynamic">
   <header class="ws-header">
-    <div><p class="ws-eyebrow">Provider laboratory</p><h1>{title}</h1><p>{description}</p></div>
+    <div><h1>{title}</h1><p>{description}</p></div>
     <button class="quiet" type="button" disabled={loading} onclick={() => void load()}>Refresh schema</button>
   </header>
 
@@ -145,7 +145,7 @@
   {:else}
     <div class="ws-dynamic-layout">
       <aside>
-        <p class="ws-eyebrow">Actions</p>
+        <h2 class="ws-actions-heading">Actions</h2>
         {#each schema.actions as action}
           <button
             class:active={action.id === selectedId}

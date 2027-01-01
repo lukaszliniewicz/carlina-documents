@@ -271,7 +271,7 @@ describe("BlockWorkspaceApp presentation", () => {
     const comparison = view.getByTestId("source-target-comparison");
     expect(comparison.textContent).toContain("source");
     expect(comparison.querySelector('[contenteditable="true"]').textContent).toBe("original");
-    expect(view.container.textContent).toContain("Translated");
+    expect(view.container.querySelector(".direction").textContent).toContain("1 of 1 blocks translated");
     expect(view.container.textContent).not.toContain("Needs review");
     expect(view.container.textContent).not.toContain("Low confidence");
     expect(view.container.textContent).not.toContain("target-block-result-v1");
@@ -310,7 +310,6 @@ describe("BlockWorkspaceApp presentation", () => {
       }
     });
 
-    expect((await view.findAllByText("Aligned sentence groups")).length).toBeGreaterThanOrEqual(1);
     await waitFor(() => expect(view.container.querySelector('[data-block-id="block-1"]')?.dataset.reviewMode).toBe("aligned_sentences"));
     expect(view.container.querySelector('[data-block-id="block-1"]')?.dataset.hasAlignment).toBe("true");
     expect(view.getByRole("img", { name: /Model-reported pairing/ })).toBeTruthy();
@@ -1391,8 +1390,8 @@ describe("BlockWorkspaceApp semantic actions", () => {
     });
 
     await waitFor(() => expect(
-      view.container.querySelector(".access-badge span")?.textContent
-    ).toBe("Viewer"));
+      view.container.querySelector(".access-badge")?.textContent.trim()
+    ).toBe("You can read"));
     await fireEvent.click(await view.findByRole("button", { name: "Research dossiers" }));
     expect(view.container.textContent).toContain("Read-only research record");
     expect(view.queryByRole("button", { name: "Record dossier" })).toBeNull();
@@ -1579,7 +1578,7 @@ describe("BlockWorkspaceApp semantic actions", () => {
     await waitFor(() => expect(view.getByRole("button", { name: "Translate remaining blocks" })).toBeTruthy());
     await fireEvent.click(view.getByRole("button", { name: "Translate remaining blocks" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([, options]) => options.method === "POST")).toBe(true));
-    await waitFor(() => expect(view.getByTestId("block-operation-state").textContent).toContain("in progress"));
+    await waitFor(() => expect(view.getByTestId("block-operation-state").textContent).toContain("Translating"));
     await waitFor(() => expect(view.getByRole("button", { name: "Translation in progress" }).disabled).toBe(true));
     const postCall = fetchMock.mock.calls.find(([, options]) => options.method === "POST");
     expect(postCall[1].headers["Idempotency-Key"]).toMatch(/^translator\.block\.translate\.project-1\./);
@@ -1719,9 +1718,9 @@ describe("BlockWorkspaceApp semantic actions", () => {
       }
     });
 
-    await fireEvent.click(await view.findByRole("button", { name: "Stop workflow" }));
+    await fireEvent.click(await view.findByRole("button", { name: "Stop translation" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/cancel"))).toBe(true));
-    await waitFor(() => expect(view.getByText("Stopping block workflow")).toBeTruthy());
+    await waitFor(() => expect(view.getByText("Stopping the translation")).toBeTruthy());
     expect(view.getByRole("button", { name: "Stopping..." }).disabled).toBe(true);
     expect(view.getByRole("button", { name: "Settings" }).disabled).toBe(true);
     expect(view.getByRole("button", { name: "Translation in progress" }).disabled).toBe(true);
@@ -1793,7 +1792,7 @@ describe("BlockWorkspaceApp semantic actions", () => {
 
     await waitFor(() => expect(view.getByRole("button", { name: "Settings" }).disabled).toBe(false));
     await fireEvent.click(view.getByRole("button", { name: "Settings" }));
-    await waitFor(() => expect(view.getByRole("heading", { name: "Semantic block settings" })).toBeTruthy());
+    await waitFor(() => expect(view.getByRole("heading", { name: "Translation settings" })).toBeTruthy());
     expect(view.container.textContent).not.toContain("chunk size");
     expect(view.container.textContent).not.toContain("research_plugin_ids");
     await fireEvent.click(view.getByRole("button", { name: "Save settings" }));

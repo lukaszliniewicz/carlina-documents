@@ -20,7 +20,7 @@ describe("BlockOperationState", () => {
 
     const state = view.getByTestId("block-operation-state");
     expect(state.className).toContain("partial");
-    expect(state.textContent).toContain("partially complete");
+    expect(state.textContent).toContain("Partly translated");
     expect(view.getByTestId("block-operation-guidance").textContent).toContain("Start a new translation");
   });
 
@@ -49,7 +49,7 @@ describe("BlockOperationState", () => {
         onStop
       }
     });
-    await fireEvent.click(running.getByRole("button", { name: "Stop workflow" }));
+    await fireEvent.click(running.getByRole("button", { name: "Stop translation" }));
     expect(onStop).toHaveBeenCalledOnce();
     running.unmount();
 
@@ -64,7 +64,7 @@ describe("BlockOperationState", () => {
         canStop: true
       }
     });
-    expect(stopping.getByText("Stopping block workflow")).toBeTruthy();
+    expect(stopping.getByText("Stopping the translation")).toBeTruthy();
     expect(stopping.getByRole("button", { name: "Stopping..." }).disabled).toBe(true);
     expect(stopping.getByTestId("block-operation-state").className).toContain("busy");
   });

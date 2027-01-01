@@ -22,7 +22,7 @@
 {#if operation && (operation.id || operation.state)}
   <section class={`operation-state ${tone}`} aria-live="polite" data-testid="block-operation-state">
     <div>
-      <strong>{stopping ? "Stopping block workflow" : active ? "Block workflow in progress" : partial ? "Block workflow partially complete" : `Workflow ${state || "updated"}`}</strong>
+      <strong>{stopping ? "Stopping the translation" : state === "waiting_external" ? "Waiting for an AI agent" : active ? "Translating" : partial ? "Partly translated" : state === "completed" ? "Translation finished" : `Translation ${state || "updated"}`}</strong>
       {#if operation.message}<span>{operation.message}</span>{/if}
       {#if partial}
         <span class="partial-guidance" data-testid="block-operation-guidance">{recoveryGuidance}</span>
@@ -45,7 +45,7 @@
           title="Prevent another window from starting. A provider request already in flight may finish before the workflow stops."
           on:click={onStop}
         >
-          {stopBusy || stopping ? "Stopping..." : "Stop workflow"}
+          {stopBusy || stopping ? "Stopping..." : "Stop translation"}
         </button>
       {/if}
     </div>

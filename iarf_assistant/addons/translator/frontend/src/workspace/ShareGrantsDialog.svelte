@@ -49,8 +49,7 @@
     {#if createdLink}
       <section class="issued-link" aria-labelledby="issued-link-title">
         <div>
-          <p class="eyebrow">Copy this now</p>
-          <h3 id="issued-link-title">Your new share link</h3>
+          <h3 id="issued-link-title">Copy the link now; it is shown once</h3>
           <p>Anyone with this link can use its assigned permission. Copy it now; it cannot be shown again after you close this dialog.</p>
         </div>
         <div class="copy-row">
@@ -121,7 +120,6 @@
   .alert { padding:.65rem .75rem; border:1px solid transparent; font-size:.82rem; }
   .alert.error { border-color:color-mix(in srgb,var(--color-danger) 35%,var(--color-rule)); background:var(--color-danger-muted); color:var(--color-danger); }
   .issued-link { display:grid; gap:.75rem; padding:.85rem; border:1px solid color-mix(in srgb,var(--color-clay) 42%,var(--color-rule)); background:var(--color-clay-muted); }
-  .eyebrow { margin:0; color:var(--color-clay); font-size:.62rem; font-weight:800; letter-spacing:.13em; text-transform:uppercase; }
   h3 { margin:.12rem 0 0; color:var(--color-ink); font-family:var(--font-editorial,Georgia,serif); font-size:1rem; font-weight:550; }
   p { margin:.22rem 0 0; color:var(--color-ink-muted); font-size:.78rem; line-height:1.48; }
   .copy-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.45rem; }
@@ -141,7 +139,7 @@
   .grant-row { display:flex; justify-content:space-between; align-items:start; gap:1rem; padding:.7rem 0; border-bottom:1px solid var(--color-rule); }
   .grant-row.revoked { opacity:.62; }
   .grant-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:.5rem; }
-  .grant-title span, .revoked-label { color:var(--color-ink-muted); font-size:.62rem; font-weight:750; letter-spacing:.08em; text-transform:uppercase; }
+  .grant-title span, .revoked-label { color:var(--color-ink-muted); font-size: 0.75rem; font-weight: 600;}
   .revoke-button { border:0; border-bottom:1px solid currentColor; padding:.2rem; background:transparent; color:var(--color-danger); cursor:pointer; font:inherit; font-size:.72rem; font-weight:700; }
   .empty { margin:0; padding:.8rem; border:1px dashed var(--color-rule); text-align:center; }
   @media (max-width:760px) { .form-grid { grid-template-columns:1fr; } .copy-row { grid-template-columns:1fr; } .create-button { justify-self:stretch; } }

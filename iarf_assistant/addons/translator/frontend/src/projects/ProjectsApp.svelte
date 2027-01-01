@@ -1,5 +1,6 @@
 <script>
   import { onDestroy, onMount } from "svelte";
+  import { CountFilter } from "@carlina/ui";
   import { createApiClient, createIdempotencyKey, isAbortError } from "../lib/api.js";
   import { createAbortController } from "../lib/request-state.js";
   import {
@@ -67,9 +68,17 @@
   let canCreateProject = false;
   let sourceLanguageIsAutomatic = true;
 
-  $: activeProjectCount = projects.filter((project) => ACTIVE_PROJECT_STATUSES.has(project.status)).length;
-  $: readyProjectCount = projects.filter((project) => ["completed", "ready"].includes(project.status)).length;
-  $: attentionProjectCount = projects.filter((project) => ["cancelled", "error", "failed", "partial"].includes(project.status)).length;
+  const STATUS_FILTERS = [
+    ["all", "All", () => true],
+    ["active", "Translating", (status) => ACTIVE_PROJECT_STATUSES.has(status)],
+    ["ready", "Ready", (status) => ["completed", "ready"].includes(status)],
+    ["attention", "Needs attention", (status) => ["cancelled", "error", "failed", "partial"].includes(status)],
+  ];
+  let statusFilter = "all";
+  $: statusOptions = STATUS_FILTERS.map(([value, label, matches]) => ({
+    value, label, count: projects.filter((project) => matches(project.status)).length,
+  }));
+  $: shownProjects = projects.filter((project) => STATUS_FILTERS.find(([value]) => value === statusFilter)[2](project.status));
 
   $: modelOptionsByProvider = modelOptions.reduce((acc, model) => {
     const provider = model.provider || "Other";
@@ -499,11 +508,7 @@
 <main class="translator-projects-page">
   <section class="hero">
     <div>
-      <p class="eyebrow">Language operations</p>
-      <h1>Translation Projects</h1>
-      <p class="subtitle">
-        Translate processed documents and timed subtitles through one reviewable workspace, from source analysis to verified export.
-      </p>
+      <h1>Translations</h1>
     </div>
     <div class="hero-actions">
       <button class="btn btn-primary" on:click={openCreateModal}>New Project</button>
@@ -511,12 +516,14 @@
   </section>
 
   {#if !isLoadingProjects}
-    <section class="project-summary" role="list" aria-label="Translation project summary">
-      <div role="listitem"><span>Projects</span><strong>{projects.length}</strong><small>total workspaces</small></div>
-      <div role="listitem"><span>Processing</span><strong>{activeProjectCount}</strong><small>active now</small></div>
-      <div role="listitem"><span>Ready</span><strong>{readyProjectCount}</strong><small>available for review</small></div>
-      <div role="listitem"><span>Attention</span><strong>{attentionProjectCount}</strong><small>need a decision</small></div>
-    </section>
+    {#if projects.length}
+      <CountFilter
+        label="Show translations by status"
+        options={statusOptions}
+        value={statusFilter}
+        onchange={(value) => (statusFilter = value)}
+      />
+    {/if}
   {/if}
 
   {#if projectError}
@@ -545,7 +552,7 @@
     </div>
   {:else}
     <div class="project-list">
-      {#each projects as project (project.id)}
+      {#each shownProjects as project (project.id)}
         <ProjectCard
           {project}
           {modelOptions}
@@ -555,6 +562,8 @@
               : (window.location.href = `/addons/translator/workspace/${project.id}`)}
           onDelete={() => requestDelete(project)}
         />
+      {:else}
+        <div class="state-card">No translation has this status.</div>
       {/each}
     </div>
   {/if}
@@ -618,7 +627,7 @@
 
   .hero {
     border-bottom: 1px solid var(--color-rule-strong);
-    padding: 0 0 clamp(1.25rem, 3vw, 2rem);
+    padding: 0 0 1rem;
     display: flex;
     justify-content: space-between;
     gap: 2rem;
@@ -632,52 +641,13 @@
     flex-shrink: 0;
   }
 
-  .eyebrow {
-    text-transform: uppercase;
-    letter-spacing: 0.18em;
-    font-size: 0.66rem;
-    font-weight: 800;
-    color: var(--color-clay);
-    margin: 0 0 0.65rem;
-  }
-
   h1 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(2.05rem, 5vw, 3.75rem);
-    font-weight: 450;
-    letter-spacing: -0.035em;
-    line-height: 0.98;
+    font-size: 1.6rem;
+    font-weight: 500;
+    line-height: 1.2;
   }
-
-  .subtitle {
-    margin: 1rem 0 0;
-    color: var(--color-ink-muted);
-    max-width: 42rem;
-    font-size: clamp(0.88rem, 1.4vw, 1rem);
-    line-height: 1.65;
-  }
-
-  .project-summary {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    border-block: 1px solid var(--color-rule);
-    background: color-mix(in srgb, var(--color-surface) 58%, transparent);
-  }
-
-  .project-summary > div {
-    min-width: 0;
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 0.15rem 0.65rem;
-    padding: 0.8rem 1rem;
-    border-right: 1px solid var(--color-rule);
-  }
-
-  .project-summary > div:last-child { border-right: 0; }
-  .project-summary span { grid-column: 1 / -1; color: var(--color-clay); font-size: 0.62rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
-  .project-summary strong { font-family: var(--font-editorial); font-size: 1.65rem; font-weight: 450; line-height: 1; }
-  .project-summary small { align-self: end; color: var(--color-ink-muted); font-size: 0.7rem; line-height: 1.25; }
 
   .project-list {
     display: flex;
@@ -755,16 +725,5 @@
       flex-direction: column;
       align-items: start;
     }
-
-    .project-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .project-summary > div:nth-child(2) { border-right: 0; }
-    .project-summary > div:nth-child(-n + 2) { border-bottom: 1px solid var(--color-rule); }
-
-  }
-
-  @media (max-width: 460px) {
-    .project-summary { grid-template-columns: 1fr; }
-    .project-summary > div { border-right: 0; border-bottom: 1px solid var(--color-rule); }
-    .project-summary > div:last-child { border-bottom: 0; }
   }
 </style>

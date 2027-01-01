@@ -399,7 +399,7 @@
       {:else}
       <div class="dp-preview-layout" class:has-toc={showToc && activeTab === "html" && !compareWithPdf && !editing} class:compare={compareWithPdf}>
         {#if showToc && activeTab === "html" && !compareWithPdf && !editing}
-          <aside class="dp-preview-toc"><h4>Document Outline</h4>
+          <aside class="dp-preview-toc"><h4>Contents</h4>
               {#if tocItems.length === 0}<small class="dp-muted">No headings found.</small>{:else}<nav class="dp-toc-nav">{#each tocItems as item (item.key)}<button class="dp-toc-item {item.tag}" type="button" on:click={() => scrollToHeading(item)}>{item.text || "Untitled Heading"}</button>{/each}</nav>{/if}
           </aside>
         {/if}

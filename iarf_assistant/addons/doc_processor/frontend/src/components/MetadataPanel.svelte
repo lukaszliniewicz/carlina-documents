@@ -65,7 +65,7 @@
 <section class="dp-metadata-panel" aria-label="Document metadata">
   <header class="dp-metadata-panel-header">
     <div>
-      <h3>Canonical metadata</h3>
+      <h3>Book details</h3>
       <p>Edit the publication record deliberately. Saving metadata does not alter extracted text, page selection, or semantic structure.</p>
     </div>
     {#if metadataStale}
@@ -116,7 +116,7 @@
   {/if}
 
   <section class="dp-metadata-evidence" aria-labelledby="dp-metadata-evidence-title">
-    <header><h4 id="dp-metadata-evidence-title">Extraction evidence</h4><p>Read-only model evidence. Review it critically; it does not change the document or authorize page removal.</p></header>
+    <header><h4 id="dp-metadata-evidence-title">What the model saw</h4><p>Read-only model evidence. Review it critically; it does not change the document or authorize page removal.</p></header>
     {#if metadata.table_of_contents?.length}
       <details open><summary>Table of contents ({metadata.table_of_contents.length})</summary><ol>{#each metadata.table_of_contents as entry, index (`${entry.title}:${index}`)}<li style={`margin-left:${Math.max(0, (entry.level || 1) - 1) * 1}rem`}>{entry.title}{#if entry.page_label || entry.page} <span class="dp-muted">— {entry.page_label || entry.page}</span>{/if}{#if entry.pdf_page} <span class="dp-muted">(PDF p. {entry.pdf_page})</span>{/if}</li>{/each}</ol></details>
     {/if}
