@@ -1429,7 +1429,13 @@ def transition_execution(
     *,
     expected_status: str | None = None,
 ) -> McpExecution:
-    """Perform an owner-agnostic status CAS; caller commits the transaction."""
+    """Perform an owner-agnostic status CAS; caller commits the transaction.
+
+    A caller that names no expected status asks for the target state, whatever
+    the current one is. When another worker thread changes an active status
+    first, this change is applied to the new status. It never replaces a
+    suspension or an end that came in between.
+    """
 
     if status not in MCP_EXECUTION_STATUSES:
         raise McpWorkError("invalid_status", "The MCP execution status is invalid.", status_code=400)
@@ -1465,6 +1471,10 @@ def transition_execution(
         .execution_options(synchronize_session=False)
     ).rowcount
     if changed != 1:
+        db.session.expire(record)
+        if expected_status is None and record.status in MCP_ACTIVE_EXECUTION_STATUSES:
+            # The refused update holds the write lock, so this status is final.
+            return transition_execution(record, status, expected_status=record.status)
         raise McpWorkError("execution_conflict", "The MCP execution changed concurrently.", status_code=409, retryable=True)
     if status in MCP_TERMINAL_EXECUTION_STATUSES:
         _redact_terminal_execution_work(record.id, now)

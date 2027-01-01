@@ -49,6 +49,8 @@ from iarf_assistant.addons.doc_processor.parsers.pdf_utils import (
 )
 from iarf_assistant.addons.doc_processor.pdf_recovery import (
     is_complete_pdf_image_review_state,
+    is_store_conflict,
+    store_retry,
 )
 from iarf_assistant.addons.doc_processor.reasoning_snapshot import (
     REASONING_SNAPSHOT_KEY,
@@ -67,6 +69,7 @@ from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_r
 from iarf_assistant.core.worker_runtime import build_worker_node, run_worker_node
 from iarf_assistant.extensions import db
 from iarf_assistant.llm_service import LLMService
+from ...core.task_queue import JobRetryLaterError
 from .page_batch_response import PageBatchValidationError
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
 from .performance_metrics import safe_preparation_timings
@@ -154,7 +157,6 @@ def _with_passive_execution(handler):
         from sqlalchemy.exc import OperationalError
 
         from ...core.mcp_completion import PassiveAttemptSuperseded, PassiveReplayConflict
-        from ...core.task_queue import JobRetryLaterError
         from ...database_utils import is_database_locked
 
         try:
@@ -180,9 +182,7 @@ def _with_passive_execution(handler):
             if not is_database_locked(exc):
                 raise
             db.session.rollback()
-            raise JobRetryLaterError(
-                "Database busy; extraction progress is retained.", delay_seconds=5
-            ) from exc
+            raise store_retry() from exc
 
     return wrapped
 
@@ -2393,15 +2393,15 @@ def process_document(payload: dict, task_queue, job_id: str):
 
         _sync_project_entry(payload, "completed", task_queue)
         return {"message": "Document parsed successfully."}
+    except JobRetryLaterError:
+        db.session.rollback()
+        raise
     except Exception as exc:
         logger.exception("Error while processing document %s", document_id)
-        from sqlalchemy.exc import OperationalError
-        from ...database_utils import is_database_locked
-        from ...core.task_queue import JobRetryLaterError
 
-        if isinstance(exc, OperationalError) and is_database_locked(exc):
+        if is_store_conflict(exc):
             db.session.rollback()
-            raise JobRetryLaterError("Database busy; extraction progress is retained.", delay_seconds=5) from exc
+            raise store_retry() from exc
         if _suspend_recoverable_failure(document_id, payload, job_id, exc):
             _sync_project_entry(payload, "paused", task_queue)
             # The old delivery can finish; the execution stays suspended.

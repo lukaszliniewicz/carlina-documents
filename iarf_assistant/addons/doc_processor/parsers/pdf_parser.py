@@ -78,6 +78,7 @@ from ..passive_preflight import (
     PASSIVE_PAGE_BATCH_V3_SCHEMA,
     validate_page_declaration,
 )
+from ..pdf_recovery import is_store_conflict, store_retry
 from ..performance_metrics import (
     accumulate_render_metrics,
     safe_preparation_timings,
@@ -5210,12 +5211,19 @@ class PdfParser(PdfImageRenderer):
                                     for batch in wave_batches
                                 }
                                 advanced_batches = {}
+                                postponed = None
                                 for future in as_completed(future_to_batch):
                                     batch = future_to_batch[future]
                                     try:
                                         result = future.result()
                                     except Exception as exc:
                                         active_batches.pop(batch["batch_id"], None)
+                                        if (
+                                            passive_model is not None
+                                            and is_store_conflict(exc)
+                                        ):
+                                            postponed = exc
+                                            continue
                                         partial_error = True
                                         page_num = first_missing_page(batch)
                                         if page_num is not None:
@@ -5250,6 +5258,8 @@ class PdfParser(PdfImageRenderer):
                             # window already awaits external workers.
                             if pending_items:
                                 break
+                            if postponed is not None:
+                                raise store_retry() from postponed
                         if pending_items:
                             return waiting_external_result(
                                 {**pending_items[0], "work_item_ids": [
@@ -5295,6 +5305,7 @@ class PdfParser(PdfImageRenderer):
                         ]
                         max_workers = min(16, parallel_pages, len(render_jobs))
                         pending_item = None
+                        postponed = None
                         self._report_progress(
                             progress_callback,
                             18,
@@ -5328,6 +5339,12 @@ class PdfParser(PdfImageRenderer):
                                         "delay_seconds": pending.delay_seconds,
                                     }
                                 except Exception as exc:
+                                    if (
+                                        passive_model is not None
+                                        and is_store_conflict(exc)
+                                    ):
+                                        postponed = exc
+                                        continue
                                     partial_error = True
                                     self._mark_failed_page(page_num + 1)
                                     error_type, status_code = (
@@ -5345,6 +5362,8 @@ class PdfParser(PdfImageRenderer):
                             return waiting_external_result(
                                 pending_item, batch_boundaries
                             )
+                        if postponed is not None:
+                            raise store_retry() from postponed
 
                         control_action = requested_control_action()
                         if control_action:
@@ -5405,6 +5424,11 @@ class PdfParser(PdfImageRenderer):
                                         batch_boundaries,
                                     )
                                 except Exception as exc:
+                                    if (
+                                        passive_model is not None
+                                        and is_store_conflict(exc)
+                                    ):
+                                        raise store_retry() from exc
                                     partial_error = True
                                     self._mark_failed_page(page_num + 1)
                                     error_type, status_code = _source_safe_exception_facts(exc)

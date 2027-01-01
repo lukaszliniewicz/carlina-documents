@@ -1,8 +1,40 @@
-"""Fail-closed validation for the PDF image-review continuation boundary."""
+"""Checks at the points where a PDF extraction pauses, resumes or is postponed."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+
+from sqlalchemy.exc import OperationalError
+
+from ...core.task_queue import JobRetryLaterError
+from ...database_utils import DatabaseBusyError, is_database_locked
+
+STORE_RETRY_SECONDS = 5
+
+
+def is_store_conflict(error: BaseException) -> bool:
+    """Say whether a step failed on the shared database and not on its page.
+
+    Another process held the write lock, or another worker thread changed the
+    same run first. The step can be repeated as it is.
+    """
+
+    from ...core.mcp_jobs import McpWorkError
+
+    if isinstance(error, McpWorkError):
+        return error.retryable
+    return isinstance(error, DatabaseBusyError) or (
+        isinstance(error, OperationalError) and is_database_locked(error)
+    )
+
+
+def store_retry() -> JobRetryLaterError:
+    """Ask for the same delivery again. Accepted answers are replayed then."""
+
+    return JobRetryLaterError(
+        "Database busy; extraction progress is retained.",
+        delay_seconds=STORE_RETRY_SECONDS,
+    )
 
 
 def is_complete_pdf_image_review_state(state: object) -> bool:
