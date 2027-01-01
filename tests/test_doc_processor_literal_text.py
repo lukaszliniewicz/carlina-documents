@@ -118,6 +118,34 @@ def test_a_repeated_header_and_caption_are_not_reported_lost():
     assert _check(TABLES)["status"] == "consistent"
 
 
+def _contents(entry: str) -> str:
+    return (
+        '<nav class="source-toc continued"><h2 class="source-toc-title">Contents</h2>'
+        f'<div class="toc-entry"><span class="toc-entry-title">{entry}</span></div></nav>'
+    )
+
+
+def test_omitted_contents_are_not_compared():
+    pages = [
+        _page(_contents("One")),
+        _page(_contents("Two") + "<p>Contents</p>"),
+    ]
+    assert _check(pages)["status"] == "consistent"
+    lost = _check(pages, ("<p>Contents</p>", ""))
+    assert lost["characters"]["missing"] == len("Contents")
+
+
+def test_a_note_that_goes_on_inside_a_section_is_one_note():
+    def section(text: str) -> str:
+        return (
+            '<section class="continued"><div class="footnote continued">'
+            f"{text}</div></section>"
+        )
+
+    pages = [_page(section("1 The first half")), _page(section("and the second."))]
+    assert _check(pages)["lost_elements"] == {}
+
+
 def test_a_lost_row_of_digits_is_found_on_its_page():
     check = _check(TABLES, ("<tr><td>40</td></tr>", ""))
     assert check["advisories"] == ["rows_or_notes_lost", "text_changed_during_assembly"]

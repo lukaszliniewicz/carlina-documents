@@ -3,7 +3,7 @@
   import TargetBlockCandidateEditor from "./TargetBlockCandidateEditor.svelte";
   import BlockNotesEditor from "./BlockNotesEditor.svelte";
   import AlignmentGroupReview from "./AlignmentGroupReview.svelte";
-  import { decorateSourceContent } from "./compact-editor.js";
+  import { compactContentText, decorateSourceContent } from "./compact-editor.js";
   import { tick } from "svelte";
 
   export let block;
@@ -25,6 +25,7 @@
   export let onSentenceEdit = async () => ({ ok: false });
   export let onSentenceEditingChange = () => {};
   export let onReloadConflict = () => {};
+  export let onKeepDraft = () => {};
   export let onCorrect = () => {};
   export let onSelect = () => {};
   export let noteBusy = false;
@@ -285,19 +286,24 @@
   $: canChangeStructure = accessRole === "owner" && !readOnly;
   $: needsAttention = Boolean(conflict) || Boolean(target && (target.validation?.valid === false || validationFindings.length));
   $: status = needsAttention ? "attention" : draft ? "edited" : target ? "translated" : "pending";
+  $: draftIsEmpty = Boolean(draft)
+    && !compactContentText(draft.content || "")
+    && Boolean(compactContentText(block?.source?.editor?.content || ""));
   $: statusMessage = conflict
-    ? "Reload the server version before saving."
+    ? "This block was changed elsewhere. Choose a version before you save."
     : validationFindings[0]?.message
       || (target?.validation?.valid === false ? "This translation needs attention." : "")
       || (draft ? "Unsaved translation changes." : target ? "Translation saved." : "Not translated yet.");
   $: saveTitle = conflict
-    ? "Reload the server version before saving."
+    ? "This block was changed elsewhere. Choose a version before you save."
     : saving
       ? "Saving translation…"
+      : draftIsEmpty
+        ? "Write a translation before you save."
       : draft
         ? "Save translation"
         : "No unsaved changes.";
-  $: saveDisabled = !canEditTranslation || !draft || saving || Boolean(conflict);
+  $: saveDisabled = !canEditTranslation || !draft || draftIsEmpty || saving || Boolean(conflict);
   $: roleLabel = block?.role === "accessibility_text"
     ? accessibilityRoleLabel(sourceFields)
     : roleLabels[block?.role] || "Semantic block";
@@ -453,7 +459,7 @@
     </div>
   </header>
 
-  <BlockConflictPanel conflict={conflict} onReload={onReloadConflict} />
+  <BlockConflictPanel conflict={conflict} onReload={onReloadConflict} onKeep={onKeepDraft} />
 
   {#if showAlignmentGroups}
     <AlignmentGroupReview

@@ -798,6 +798,132 @@ def test_target_note_revalidation_is_idempotent_by_target_revision(app):
     assert second[0]["version"] == 1
 
 
+def _write_target(project, record, owner, text: str, version: int) -> None:
+    workspace = load_block_source_plan(project)
+    block = workspace.plan.blocks[0]
+    persist_manual_candidate(
+        project,
+        block.id,
+        {
+            "contract_version": TARGET_BLOCK_RESULT_CONTRACT_VERSION,
+            "source_plan_id": record.id,
+            "source_plan_hash": workspace.plan.plan_hash,
+            "block_id": block.id,
+            "structural_fingerprint": structural_fingerprint(workspace.plan, block),
+            "parts": [{"kind": "text", "text": text}],
+            "lexical_attributes": [],
+        },
+        expected_active_version=version,
+        author_user_id=owner.id,
+    )
+
+
+def _target_note(state: str = "active"):
+    project, record, blocks, owner = _project_and_plan()
+    _write_target(project, record, owner, "Dao is a term.", 0)
+    actor = ReviewActor("owner", owner.id)
+    note = create_reader_note(
+        project,
+        block_id=blocks[0].id,
+        body="On the word.",
+        actor=actor,
+        anchor={"kind": "target", "anchor_text": "Dao", "occurrence_index": 0},
+        state=state,
+    )
+
+    def write(text: str, version: int) -> dict[str, object]:
+        _write_target(project, record, owner, text, version)
+        return current()
+
+    def current() -> dict[str, object]:
+        _head, revision = review_service._note_head(note["id"])
+        return review_service._note_projection(
+            db.session.get(TranslationReaderNote, note["id"]), revision, _head
+        )
+
+    return project, actor, note, write
+
+
+def test_an_edit_does_not_show_a_proposed_note_to_viewers(app):
+    _project, _actor, _note, write = _target_note("proposed")
+    assert write("Tao is a term.", 1)["state"] == "proposed"
+
+
+def test_a_note_whose_words_are_gone_can_be_retired_and_restored(app):
+    project, actor, note, write = _target_note()
+    lost = write("Tao is a term.", 1)
+    assert lost["state"] == "needs_review"
+
+    def change(state: str, version: int, key: str | None = None):
+        return transition_reader_note(
+            project,
+            note["id"],
+            expected_head_version=version,
+            next_state=state,
+            actor=actor,
+            idempotency_key=key,
+        )
+
+    assert change("retired", lost["version"])["state"] == "retired"
+    # Its words are still gone: it comes back for review, not as placed.
+    back = change("active", lost["version"] + 1, "restore")
+    assert back["state"] == "needs_review"
+    assert change("active", lost["version"] + 1, "restore") == back
+    # The same request is known again after a later edit, and another one is not.
+    edited = revise_reader_note(
+        project,
+        note["id"],
+        expected_head_version=back["version"],
+        body="On the other spelling.",
+        actor=actor,
+    )
+    assert change("active", lost["version"] + 1, "restore") == edited
+    with pytest.raises(ScholarlyReviewError, match="note.idempotency.conflict"):
+        change("retired", lost["version"] + 1, "restore")
+
+
+def test_a_restored_note_finds_its_words_in_the_current_translation(app):
+    project, actor, note, write = _target_note()
+    retired = transition_reader_note(
+        project,
+        note["id"],
+        expected_head_version=1,
+        next_state="retired",
+        actor=actor,
+    )
+    write("A term is Dao.", 1)
+    restored = transition_reader_note(
+        project,
+        note["id"],
+        expected_head_version=retired["version"],
+        next_state="active",
+        actor=actor,
+    )
+    assert restored["state"] == "active"
+    assert restored["target_revision_id"] != note["target_revision_id"]
+
+
+def test_placing_a_note_again_ends_its_review(app):
+    project, actor, note, write = _target_note()
+    lost = write("Tao is a term.", 1)
+    edited = revise_reader_note(
+        project,
+        note["id"],
+        expected_head_version=lost["version"],
+        body="On the other spelling.",
+        actor=actor,
+    )
+    assert edited["state"] == "needs_review"
+    placed = revise_reader_note(
+        project,
+        note["id"],
+        expected_head_version=edited["version"],
+        anchor={"kind": "target", "anchor_text": "Tao", "occurrence_index": 0},
+        actor=actor,
+    )
+    assert placed["state"] == "active"
+
+
 def test_target_note_anchor_includes_preserved_hebrew_literal(app, monkeypatch):
     project, record, _blocks, owner = _project_and_plan(
         "<html><body><h2><span lang=\"he\">&#x05d0;</span> Heading</h2></body></html>"

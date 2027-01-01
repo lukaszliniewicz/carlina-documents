@@ -19,6 +19,7 @@
   export let onSentenceEdit = async () => ({ ok: false });
   export let onSentenceEditingChange = () => {};
   export let onReloadConflict = () => {};
+  export let onKeepDraft = () => {};
   export let onCorrect = () => {};
   export let onSelect = () => {};
   export let noteBusy = new Set();
@@ -55,6 +56,7 @@
         {onSentenceEdit}
         {onSentenceEditingChange}
         onReloadConflict={(latest) => onReloadConflict(block.id, latest)}
+        onKeepDraft={(latest) => onKeepDraft(block.id, latest)}
         {onCorrect}
         {onSelect}
         noteBusy={noteBusy.has(block.id)}

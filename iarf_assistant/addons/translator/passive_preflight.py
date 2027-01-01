@@ -32,6 +32,7 @@ from .compact_markup import (
 )
 from .response_flags import block_response_flags
 from .sentence_alignment import _manifest_groups
+from .target_validation import must_stay_filled
 from .window_contract import (
     COMPACT_WRITABLE_SOURCE_CONTRACT_VERSION,
     LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
@@ -74,6 +75,34 @@ def _inventory(root: Any, *, marked: bool) -> tuple[Counter, dict[str, str]]:
                 raise BlockContractError("compact-literal-shape")
             literals[node.attrib["r"]] = node.text or ""
     return elements, literals
+
+
+def _require_filled_elements(source_root: Any, target_root: Any) -> None:
+    """Refuse a link or a note number whose text went elsewhere, as the worker does."""
+
+    target = _elements(target_root)
+    for key, node in _elements(source_root).items():
+        fixed = any((item.text or "").strip() for item in node.iter("lit"))
+        if must_stay_filled(
+            node.tag, "".join(node.itertext()), fixed_text=fixed
+        ) and not "".join(target[key].itertext()).strip():
+            raise BlockContractError("target-element-empty")
+
+
+def _elements(root: Any) -> dict[tuple[str, str], Any]:
+    """Name each element by its reference, or by its turn among its kind."""
+
+    found: dict[tuple[str, str], Any] = {}
+    seen: Counter = Counter()
+    for node in root.iter():
+        if node is root or node.tag in {"lit", "sb"}:
+            continue
+        reference = node.attrib.get("r")
+        if reference is None:
+            reference = f"#{seen[node.tag]}"
+            seen[node.tag] += 1
+        found[node.tag, reference] = node
+    return found
 
 
 def _fixed_structure(root: Any) -> tuple[list[tuple[str, ...]], dict[Any, Any]]:
@@ -233,6 +262,7 @@ def _block(source: Mapping[str, Any], target: Mapping[str, Any], *, marked: bool
     _decode_entities(source_root, target_root)
     if _own_text(source_root).strip() and not _own_text(target_root).strip():
         raise BlockContractError("target-text-empty")
+    _require_filled_elements(source_root, target_root)
     fields = target.get("fields")
     if not isinstance(fields, list) or len(fields) != len(source["fields"]):
         raise BlockContractError("compact-field-cardinality")

@@ -3,6 +3,7 @@
 
   export let conflict = null;
   export let onReload = () => {};
+  export let onKeep = () => {};
 
   $: latestCandidateText = compactContentText(conflict?.block?.target?.editor?.content || "");
 </script>
@@ -10,13 +11,16 @@
 {#if conflict}
   <aside class="conflict" role="alert" data-testid="block-conflict">
     <div>
-      <strong>Server version changed</strong>
-      <p>Your local draft is preserved. Save is blocked until you explicitly reload the server version; there is no silent rebase.</p>
-      {#if latestCandidateText}<p class="latest-preview"><strong>Server candidate:</strong> {latestCandidateText}</p>{/if}
+      <strong>This block was changed elsewhere</strong>
+      <p>Your unsaved text is still here. Choose which version to go on with before you save.</p>
+      {#if latestCandidateText}<p class="latest-preview"><strong>Newer version:</strong> {latestCandidateText}</p>{/if}
       {#if conflict.error}<p class="error-detail">{conflict.error}</p>{/if}
     </div>
     <div class="actions">
-      <button type="button" class="btn btn-primary" on:click={() => onReload(conflict.block)}>Reload server</button>
+      <button type="button" class="btn btn-primary" on:click={() => onReload(conflict.block)}>Use the newer version</button>
+      {#if conflict.block}
+        <button type="button" class="btn" on:click={() => onKeep(conflict.block)}>Keep my text</button>
+      {/if}
     </div>
   </aside>
 {/if}
@@ -27,7 +31,7 @@
   p { margin:.25rem 0 0; font-size:.82rem; }
   .error-detail { color:var(--color-danger,#b33); font-size:.75rem; }
   .actions { display:flex; gap:.4rem; flex-wrap:wrap; flex-shrink:0; }
-  .btn { border:1px solid var(--color-rule,#ddd); padding:.4rem .65rem; cursor:pointer; font:inherit; font-size:.78rem; }
+  .btn { border:1px solid var(--color-rule,#ddd); padding:.4rem .65rem; background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:.78rem; }
   .btn-primary { color:var(--color-surface,#fff); background:var(--color-umber,#5c5149); border-color:var(--color-umber,#5c5149); }
   @media (max-width: 700px) { .conflict { flex-direction:column; } }
 </style>

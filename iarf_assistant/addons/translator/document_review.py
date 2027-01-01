@@ -22,7 +22,7 @@ import json
 import re
 import time
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -268,14 +268,108 @@ def _fingerprint(value: object) -> str:
 
 
 def _encode_cursor(offset: int, fingerprint: str) -> str:
-    payload = {"offset": offset, "fingerprint": fingerprint}
-    encoded = base64.urlsafe_b64encode(_json_bytes(payload)).decode("ascii").rstrip("=")
-    return encoded
+    return _encoded({"offset": offset, "fingerprint": fingerprint})
+
+
+def _encoded(payload: Mapping[str, Any]) -> str:
+    return base64.urlsafe_b64encode(_json_bytes(payload)).decode("ascii").rstrip("=")
 
 
 def _decode_cursor(cursor: object, fingerprint: str) -> int:
     if cursor is None:
         return 0
+    value = _cursor_payload(cursor, fingerprint, {"offset", "fingerprint"})
+    if not _is_count(value["offset"]):
+        raise _error("review-cursor-mismatch")
+    return int(value["offset"])
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _search_cursor(
+    matches: Sequence[Mapping[str, Any]], end: int, fingerprint: str
+) -> str:
+    """Remember the passage of the last hit, and its text before and after there.
+
+    A passage is one field of one block. A plain offset would skip as many hits as
+    somebody corrects in between.
+    """
+
+    passage = _passage(matches[end - 1])
+    start = bisect_left(matches, passage, key=_passage)
+    stop = bisect_right(matches, passage, key=_passage)
+    return _encoded(
+        {
+            "after": passage,
+            "seen": end - start,
+            "rest": stop - end,
+            "head": _text_to(matches[start:end]),
+            "tail": _text_from(matches[end:stop]),
+            "fingerprint": fingerprint,
+        }
+    )
+
+
+def _passage(match: Mapping[str, Any]) -> tuple[int, ...]:
+    return match["_sort"][:2]
+
+
+def _text_to(hits: Sequence[Mapping[str, Any]]) -> str:
+    """Fingerprint a passage up to the end of the last of these hits."""
+
+    return _text_mark(hits, hits[-1], slice(hits[-1]["match_end"])) if hits else ""
+
+
+def _text_from(hits: Sequence[Mapping[str, Any]]) -> str:
+    """Fingerprint a passage from the first of these hits on."""
+
+    return (
+        _text_mark(hits, hits[0], slice(hits[0]["match_start"], None)) if hits else ""
+    )
+
+
+def _text_mark(
+    hits: Sequence[Mapping[str, Any]], edge: Mapping[str, Any], part: slice
+) -> str:
+    others = dict.fromkeys(hit["value"] for hit in hits if hit["value"] != edge["value"])
+    return _fingerprint([edge["value"][part], *others])[:16]
+
+
+def _search_offset(
+    cursor: object, fingerprint: str, matches: Sequence[Mapping[str, Any]]
+) -> int:
+    if cursor is None:
+        return 0
+    value = _cursor_payload(
+        cursor,
+        fingerprint,
+        {"after", "seen", "rest", "head", "tail", "fingerprint"},
+    )
+    after, seen, rest = value["after"], value["seen"], value["rest"]
+    if (
+        not isinstance(after, list)
+        or len(after) != 2
+        or not all(map(_is_count, (*after, seen, rest)))
+    ):
+        raise _error("review-cursor-mismatch")
+    passage = tuple(after)
+    start = bisect_left(matches, passage, key=_passage)
+    stop = bisect_right(matches, passage, key=_passage)
+    hits = matches[start:stop]
+    if seen <= len(hits) and value["head"] == _text_to(hits[:seen]):
+        return start + seen
+    if 0 < rest <= len(hits) and value["tail"] == _text_from(hits[-rest:]):
+        return stop - rest
+    # Both sides of the place changed. A hit that comes twice is better than one
+    # that never comes.
+    return start
+
+
+def _cursor_payload(
+    cursor: object, fingerprint: str, keys: set[str]
+) -> Mapping[str, Any]:
     if not isinstance(cursor, str) or not cursor or len(cursor) > 512:
         raise _error("review-cursor-invalid")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", cursor):
@@ -294,14 +388,11 @@ def _decode_cursor(cursor: object, fingerprint: str) -> int:
         raise _error("review-cursor-invalid") from exc
     if (
         not isinstance(value, Mapping)
-        or set(value) != {"offset", "fingerprint"}
-        or isinstance(value.get("offset"), bool)
-        or not isinstance(value.get("offset"), int)
-        or value["offset"] < 0
+        or set(value) != keys
         or value.get("fingerprint") != fingerprint
     ):
         raise _error("review-cursor-mismatch")
-    return int(value["offset"])
+    return value
 
 
 def _pagination(
@@ -1830,7 +1921,6 @@ def review_search(
             "include_proposals": include_proposals,
         }
     )
-    offset = _decode_cursor(cursor, fingerprint)
     values: list[tuple[str, str, Any | None, int, str]] = []
     for field in canonical_fields:
         source_values = (
@@ -1892,6 +1982,7 @@ def review_search(
                 }
             )
     matches.sort(key=lambda item: item["_sort"])
+    offset = _search_offset(cursor, fingerprint, matches)
     page = [
         _search_result(
             context=context,
@@ -1908,6 +1999,15 @@ def review_search(
         for item in matches[offset : offset + limit]
     ]
     next_offset = offset + len(page) if offset + len(page) < len(matches) else None
+    pagination = _pagination(
+        offset=offset,
+        limit=limit,
+        total=len(matches),
+        next_offset=next_offset,
+        fingerprint=fingerprint,
+    )
+    if next_offset is not None:
+        pagination["next_cursor"] = _search_cursor(matches, next_offset, fingerprint)
     query_projection: dict[str, Any] = {"mode": mode, "text": query}
     if mode == "literal":
         query_projection["normalization_profile"] = NORMALIZATION_PROFILE
@@ -1929,13 +2029,7 @@ def review_search(
             "context": {"before": before, "after": after},
         },
         "items": page,
-        "pagination": _pagination(
-            offset=offset,
-            limit=limit,
-            total=len(matches),
-            next_offset=next_offset,
-            fingerprint=fingerprint,
-        ),
+        "pagination": pagination,
         "disclaimer": (
             "Absence means no literal match under the stated normalization; it is not semantic absence."
             if mode == "literal"

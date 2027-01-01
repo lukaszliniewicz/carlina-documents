@@ -176,6 +176,62 @@ export function serializeCompactContent(root) {
   return [...root.childNodes].map(serialize).join("");
 }
 
+/** How many of each element there are beyond those that the source has. */
+export function missingElementAllowance(root, sourceContent) {
+  const counts = new Map();
+  for (const element of root.querySelectorAll("*")) {
+    const key = `${element.localName}:${element.getAttribute("r") || ""}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const [entry, required] of structureCounts(sourceContent)) {
+    const key = entry.replace(/^tag:/, "");
+    if (counts.has(key)) counts.set(key, counts.get(key) - required);
+  }
+  return counts;
+}
+
+/** The last piece of a text that can be edited, or the fixed text at its end. */
+function lastPiece(root) {
+  let last = root.lastChild;
+  while (last?.lastChild && last.localName !== "lit") last = last.lastChild;
+  return last;
+}
+
+/**
+ * Read the edited text without what the browser adds to keep a line open: a last
+ * line break that the source does not have, or a line feed in its place.
+ */
+export function serializeEditedContent(root, sourceContent) {
+  const copy = root.cloneNode(true);
+  removeHeldPlaces(copy);
+  const spare = missingElementAllowance(copy, sourceContent).get("br:") || 0;
+  const last = lastPiece(copy);
+  if (last?.nodeType === Node.TEXT_NODE) {
+    const sourceEnd = lastPiece(parseMarkup(sourceContent));
+    const ownLineFeed = sourceEnd?.nodeType === Node.TEXT_NODE && sourceEnd.data.endsWith("\n");
+    if (!ownLineFeed) last.data = last.data.replace(/\n$/, "");
+  } else if (spare > 0 && last?.localName === "br") last.remove();
+  return serializeCompactContent(copy);
+}
+
+/** Take out the characters that keep an emptied element open. Fixed text has none. */
+function removeHeldPlaces(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (!node.parentElement?.closest("lit")) node.data = node.data.replaceAll("\ufeff", "");
+  }
+}
+
+/** Say whether a link that has text in the source has none here. */
+export function hasEmptiedLink(content, sourceContent) {
+  const links = new Map([...parseMarkup(content).querySelectorAll("a")]
+    .map((link) => [link.getAttribute("r"), link.textContent.trim()]));
+  return [...parseMarkup(sourceContent).querySelectorAll("a")].some((link) => (
+    link.textContent.trim() && links.get(link.getAttribute("r")) === ""
+  ));
+}
+
 export function editorStructureMatches(sourceEditor, content) {
   try {
     return targetStructurePreservesSource(sourceEditor.content, content);

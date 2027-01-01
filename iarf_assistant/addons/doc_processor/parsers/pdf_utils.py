@@ -273,12 +273,16 @@ def _source_toc_boundary_target(nav: Tag) -> Tag:
     return nav
 
 
-def _merge_source_toc(first: Tag, second: Tag) -> None:
-    """Append continued entries without duplicating the one allowed TOC title."""
+def _merge_source_toc(first: Tag, second: Tag, *, counted: bool) -> None:
+    """Append continued entries without duplicating the one allowed TOC title.
+
+    ``counted`` says whether the assembly report compares the printed contents.
+    """
 
     repeated_title = _direct_source_toc_title(second)
     if repeated_title is not None:
-        record_repeated(repeated_title)
+        if counted:
+            record_repeated(repeated_title)
         repeated_title.decompose()
     for child in list(second.contents):
         first.append(child)
@@ -1250,6 +1254,9 @@ def merge_nodes(node1: Tag, node2: Tag, force_text_merge: bool = False) -> None:
     """
     if node1.name in {"ul", "ol"} and node2.name in {"ul", "ol"}:
         _prepare_ordered_list_merge(node1, node2)
+    if _has_class(node1, "footnote") and _has_class(node2, "footnote"):
+        # Also for the halves of a note inside two halves of a section.
+        record_joined_note()
 
     _advance_continuation_classes(node1, node2)
 
@@ -1541,9 +1548,6 @@ def _concatenate_html_pages(
                     )
                 )
 
-                note_goes_on = _has_class(last_t1, "footnote") and _has_class(
-                    first_t2, "footnote"
-                )
                 if (
                     section_name == "footnotes"
                     and can_merge
@@ -1565,7 +1569,9 @@ def _concatenate_html_pages(
                             soup, _source_toc_boundary_target(first_t2)
                         )
                     _advance_continuation_classes(last_t1, first_t2)
-                    _merge_source_toc(last_t1, first_t2)
+                    _merge_source_toc(
+                        last_t1, first_t2, counted=not omit_source_toc
+                    )
                     merged_boundary = True
 
                 if (
@@ -1606,8 +1612,6 @@ def _concatenate_html_pages(
                 ):
                     if section_name == "main_content":
                         _move_pagebreak_into_boundary(soup, first_t2)
-                    if note_goes_on:
-                        record_joined_note()
                     merge_boundary(merge_nodes, last_t1, first_t2, force_text_merge)
                     merged_boundary = True
 

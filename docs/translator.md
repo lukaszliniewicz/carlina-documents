@@ -1496,8 +1496,11 @@ dossier's bibliography, and one of these anchors:
 
 Visible `anchor_text` alone is never the note's identity. Manual editing or
 retranslation revalidates attached notes. A note that no longer attaches becomes
-`needs_review`; it is not silently deleted or suppressed. Authorised humans may
-add, edit, re-anchor, retire or restore a note with optimistic concurrency, and
+`needs_review`; it is not silently deleted or suppressed. A note that is still
+`proposed` stays so, because readers cannot see it. Giving a note under review a
+new place makes it active again. A retired note that is restored looks for its
+words in the current translation, and needs review if they are gone. Authorised
+humans may add, edit, re-anchor, retire or restore a note with optimistic concurrency, and
 may keep a useful model note while replacing its wording with a human revision.
 Active reader notes render in the workspace and in the same semantic note and
 endnote structure used by preview and every export format. Authorial source

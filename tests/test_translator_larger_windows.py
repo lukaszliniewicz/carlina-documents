@@ -20,6 +20,7 @@ _execution = import_module(f"{_translator}.window_execution")
 _markup = import_module(f"{_translator}.compact_markup")
 _preflight = import_module(f"{_translator}.passive_preflight")
 _translation = import_module(f"{_translator}.block_translation")
+_validation = import_module(f"{_translator}.target_validation")
 _config = import_module(f"{_translator}.block_workflow_config")
 BlockContractError = import_module(f"{_translator}.block_contract").BlockContractError
 
@@ -38,6 +39,9 @@ SOURCE = (
     '<p><em>Wholly <span lang="de">wrapped</span></em></p>'
     '<figure><img src="a.png" alt="A map"><figcaption>Map.</figcaption></figure>'
     '<p id="n1">Note one.</p><p id="n2">Note two.</p>'
+    '<p>Read <a href="#n1">the report&nbsp;</a>of <em>1999</em>.</p>'
+    "<p>In the 19<sup>th</sup> century, H<sub>2</sub>O."
+    '<sup><a href="#n2" epub:type="noteref">2</a></sup></p>'
     "</body></html>"
 )
 
@@ -71,16 +75,26 @@ def _errors(
     return checked["validation_errors"]
 
 
+def _require_filled(plan: Any, normalized: Any) -> None:
+    """What the worker checks in a new answer after it is normalised."""
+
+    aligned = isinstance(normalized[0], tuple)
+    candidates = normalized[0] if aligned else normalized
+    for block, candidate in zip(plan.blocks, candidates, strict=True):
+        _validation.require_filled_elements(block, candidate)
+
+
 def _accepted_by_worker(state: Any, results: object, version: str = PLAIN) -> bool:
     _project, plan, record, _operation = state
     try:
-        _execution.normalize_window_response(
+        normalized = _execution.normalize_window_response(
             {"results": results},
             plan=plan,
             plan_id=record.id,
             window=_window(plan),
             writable_source_contract_version=version,
         )
+        _require_filled(plan, normalized)
     except BlockContractError:
         return False
     return True
@@ -134,6 +148,42 @@ def test_a_submission_is_refused_exactly_when_the_worker_would_refuse_it(app):
         refused += not worker
         accepted += worker
     assert refused > 100 and accepted > 50
+
+
+@pytest.mark.parametrize(
+    ("number", "was", "now", "accepted"),
+    [
+        # A link and a raised number need what they stand for.
+        (
+            2,
+            "the <strong>second</strong></a>",
+            "<strong></strong></a>the second",
+            False,
+        ),
+        (-1, "<sub>2</sub>", "<sub></sub>2", False),
+        (-1, "O.<sup><a", "O.<sup></sup><a", False),
+        # A space that stays behind, also a fixed one, does not fill a link.
+        (-2, '<a r="1">the report', 'the report<a r="1">', False),
+        # Emphasis and the letters of an ordinal may have no counterpart.
+        (-2, "<em>1999</em>", "<em></em>1999", True),
+        (1, "<em>two</em>", "<em></em>two", True),
+        (-1, "19<sup>th</sup>", "XIX<sup></sup>", True),
+    ],
+)
+def test_no_link_or_raised_number_is_left_empty(app, number, was, now, accepted):
+    state = _state(SOURCE)
+    blocks = _source_blocks(state[1])
+    results = _results(blocks)
+    row = results[number if number < 0 else number - 1]
+    assert was in row["content"], row["content"]
+    row["content"] = row["content"].replace(was, now)
+    if now.endswith("</sup><a"):
+        row["content"] = row["content"].replace("</a></sup>", "</a>")
+    errors = _errors(blocks, results)
+    assert [error["code"] for error in errors] == (
+        [] if accepted else ["target-element-empty"]
+    )
+    assert _accepted_by_worker(state, results) is accepted
 
 
 def _note(anchor: object, body: object = "Ok.") -> dict[str, object]:
@@ -245,7 +295,7 @@ def test_an_aligned_submission_is_judged_as_by_the_worker(app, version, profile)
 
     def worker_accepts(content: object) -> bool:
         try:
-            _execution.normalize_window_response(
+            normalized = _execution.normalize_window_response(
                 content,
                 plan=plan,
                 plan_id=record.id,
@@ -254,6 +304,7 @@ def test_an_aligned_submission_is_judged_as_by_the_worker(app, version, profile)
                 annotation_profile=profile,
                 target_language="pl",
             )
+            _require_filled(plan, normalized)
         except BlockContractError:
             return False
         return True

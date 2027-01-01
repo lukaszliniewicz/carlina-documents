@@ -1934,7 +1934,8 @@ def _persist_note_revision(
         "proposed": {"active", "retired"},
         "active": {"retired", "needs_review"},
         "needs_review": {"active", "retired"},
-        "retired": {"active"},
+        # A restored note whose words are gone needs a new place first.
+        "retired": {"active", "needs_review"},
     }
     previous_state = _get(previous, "state", "status") if previous else None
     if (
@@ -2259,6 +2260,20 @@ def revise_reader_note(
     head, previous = _note_head(str(note.id))
     if head is None or previous is None:
         raise ScholarlyReviewError("note-corrupt")
+    revision_id = (
+        _idempotent_write_id(
+            "reader-note-revision", project.id, note.id, key=idempotency_key
+        )
+        if idempotency_key is not None
+        else None
+    )
+    recorded = (
+        db.session.get(type(previous), revision_id) if revision_id is not None else None
+    )
+    if recorded is not None:
+        # A repeated request starts from the same revision as the first one.
+        parent = _get(recorded, "parent_revision_id")
+        previous = db.session.get(type(previous), parent) or previous
     body_out = (
         _safe_text(body, "note-body", _MAX_BODY_CHARS)
         if body is not None
@@ -2293,17 +2308,36 @@ def revise_reader_note(
     pointer, target_revision, target_value = _current_reader_target(
         project, source_plan, block
     )
+    previous_state = _get(previous, "state", "status", default="active")
+    restored = anchor is None and previous_state == "retired" and state == "active"
+    if state is None:
+        # A note that lost its place is back in use once somebody places it.
+        placed = anchor is not None and previous_state == "needs_review"
+        state = "active" if placed else previous_state
     previous_anchor = {
         "kind": _get(previous, "anchor_kind", "kind", default="block"),
         "anchor_text": _get(previous, "anchor_text"),
         "occurrence_index": _get(previous, "occurrence_index"),
-        "target_revision_id": _get(previous, "target_revision_id"),
+        # The block may have been translated again while the note was retired.
+        **(
+            {}
+            if restored
+            else {"target_revision_id": _get(previous, "target_revision_id")}
+        ),
     }
     # Note revisions persist target identity, not the active-pointer version.
     # Let the current pointer supply that input fence below; a retained target
     # revision mismatch must still be rejected by _validate_anchor.
     anchor_input = dict(anchor) if anchor is not None else previous_anchor
-    if anchor_input.get("kind", anchor_input.get("anchor_kind", "block")) == "target":
+    if recorded is not None and _asks_for_place(anchor_input, recorded):
+        # The text may have changed since this place was found.
+        normalized_anchor = _anchor_fields(recorded)
+        if restored and _get(recorded, "state", "status") == "needs_review":
+            state = "needs_review"
+    elif anchor is None and state != "active":
+        # Only a note in use needs its place in the text.
+        normalized_anchor = _anchor_fields(previous)
+    elif anchor_input.get("kind", anchor_input.get("anchor_kind", "block")) == "target":
         anchor_input.setdefault(
             "target_revision_id",
             _get(target_revision, "id") if target_revision else None,
@@ -2311,18 +2345,34 @@ def revise_reader_note(
         anchor_input.setdefault(
             "target_version", _get(pointer, "version") if pointer else None
         )
-        normalized_anchor = _validate_anchor(
-            anchor_input,
-            block,
-            target=target_value,
-            target_revision_id=str(_get(target_revision, "id"))
-            if target_revision
-            else None,
-            target_version=_get(pointer, "version"),
-        )
+        try:
+            normalized_anchor = _validate_anchor(
+                anchor_input,
+                block,
+                target=target_value,
+                target_revision_id=str(_get(target_revision, "id"))
+                if target_revision
+                else None,
+                target_version=_get(pointer, "version"),
+            )
+            same_place = (
+                _anchor_witnesses_match(previous, normalized_anchor)
+                or len(
+                    _literal_occurrences(
+                        target_value or "", str(normalized_anchor["anchor_text"])
+                    )
+                )
+                == 1
+            )
+        except ScholarlyReviewError as exc:
+            if not restored or exc.code != "note-anchor-missing":
+                raise
+            normalized_anchor = _anchor_fields(previous)
+            same_place = False
+        if restored and not same_place:
+            state = "needs_review"
     else:
         normalized_anchor = _validate_anchor(anchor_input, block)
-    state_out = state or _get(previous, "state", "status", default="active")
     _note, revision = _persist_note_revision(
         project,
         source_plan,
@@ -2330,22 +2380,28 @@ def revise_reader_note(
         body=cast(str, body_out),
         citations=citations_out,
         anchor=normalized_anchor,
-        state=state_out,
+        state=cast(str, state),
         actor=actor,
         expected_head_version=expected_head_version,
-        revision_id=(
-            _idempotent_write_id(
-                "reader-note-revision",
-                project.id,
-                note.id,
-                key=idempotency_key,
-            )
-            if idempotency_key is not None
-            else None
-        ),
+        revision_id=revision_id,
     )
     new_head, _ = _note_head(str(note.id))
     return _note_projection(note, revision, new_head)
+
+
+def _asks_for_place(anchor: Mapping[str, Any], recorded: Any) -> bool:
+    """Say whether a repeated request names the place that its revision stored."""
+
+    stored = _anchor_fields(recorded)
+    asked_target = anchor.get("target_revision_id")
+    return (
+        anchor.get("kind", anchor.get("anchor_kind", "block")) == stored["kind"]
+        and all(
+            anchor.get(key) == stored[key]
+            for key in ("anchor_text", "occurrence_index")
+        )
+        and asked_target in (None, stored["target_revision_id"])
+    )
 
 
 def transition_reader_note(
@@ -2437,9 +2493,7 @@ def revalidate_reader_notes_for_target(
             ):
                 continue
             if _get(previous, "state", "status") == "retired":
-                # Retired notes are intentionally out of the review surface;
-                # the lifecycle contract does not permit a direct
-                # retired->needs_review transition.
+                # Retired notes are intentionally out of the review surface.
                 results.append(_note_projection(note, previous, head))
                 continue
             # ReaderNoteRevision deliberately stores the immutable target
@@ -2457,6 +2511,9 @@ def revalidate_reader_notes_for_target(
                 "target_revision_id": target_revision.id,
                 "target_version": pointer.version,
             }
+            previous_state = _get(previous, "state", "status", default="active")
+            # Viewers do not see a proposal, but they see a note under review.
+            unplaced = previous_state if previous_state == "proposed" else "needs_review"
             try:
                 normalized = _validate_anchor(
                     anchor,
@@ -2466,9 +2523,9 @@ def revalidate_reader_notes_for_target(
                     target_version=int(pointer.version),
                 )
                 state = (
-                    _get(previous, "state", "status", default="active")
+                    previous_state
                     if _anchor_witnesses_match(previous, normalized)
-                    else "needs_review"
+                    else unplaced
                 )
             except ScholarlyReviewError:
                 normalized = {
@@ -2481,7 +2538,7 @@ def revalidate_reader_notes_for_target(
                     "target_revision_id": str(target_revision.id),
                     "target_version": int(pointer.version),
                 }
-                state = "needs_review"
+                state = unplaced
             actor = ReviewActor("owner", project.user_id)
             _note, revision = _persist_note_revision(
                 project,

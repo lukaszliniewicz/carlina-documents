@@ -962,11 +962,144 @@ describe("BlockWorkspaceApp conflict handling", () => {
     await waitFor(() => expect(view.container.querySelector('[data-testid="block-conflict"]')).toBeTruthy());
     expect(view.container.querySelector('[contenteditable="true"]').textContent).toBe("local draft");
     expect(view.container.querySelector('[data-testid="block-conflict"]').textContent).toContain("server latest");
-    expect(view.container.querySelector('button[title="Reload the server version before saving."]').disabled).toBe(true);
+    expect(view.container.querySelector('button[title="This block was changed elsewhere. Choose a version before you save."]').disabled).toBe(true);
 
     await fireEvent.click(view.container.querySelector('[data-testid="block-conflict"] button'));
     await waitFor(() => expect(view.container.querySelector('[data-testid="block-conflict"]')).toBeNull());
     expect(view.container.querySelector('[contenteditable="true"]').textContent).toBe("server latest");
+  });
+});
+
+describe("BlockWorkspaceApp drafts and newer versions", () => {
+  const text = (value) => ({ ...candidate, parts: [{ kind: "text", text: value }] });
+  const editable = (view) => view.container.querySelector('[contenteditable="true"]');
+  const conflict = (view) => view.container.querySelector('[data-testid="block-conflict"]');
+
+  async function type(view, value) {
+    editable(view).textContent = value;
+    await fireEvent.input(editable(view));
+  }
+
+  async function open(fetchMock) {
+    vi.stubGlobal("fetch", fetchMock);
+    const view = render(BlockWorkspaceApp, {
+      props: {
+        project: { id: "project-1", name: "Blocks", engine_contract: "document-block-v1" },
+        bootstrapData: { projectId: "project-1" }
+      }
+    });
+    await waitFor(() => expect(editable(view)).toBeTruthy());
+    return view;
+  }
+
+  const refused = () => Promise.resolve(jsonResponse({ error: "Changed.", code: "stale_active_version" }, 409));
+  const sentVersion = (options) => JSON.parse(options.body).expected_active_version;
+  // Other panels load their own data at the same time.
+  const otherRead = (url) => (
+    String(url).includes("/block-workspace") ? null : Promise.resolve(jsonResponse({ items: [] }))
+  );
+
+  it("keeps what was typed while a save was under way", async () => {
+    const saves = [deferred(), deferred()];
+    const sent = [];
+    const view = await open(vi.fn((url, options = {}) => {
+      if (options.method === "PUT") {
+        sent.push(sentVersion(options));
+        return saves[sent.length - 1].promise;
+      }
+      return Promise.resolve(jsonResponse(workspace(block(candidate, 1))));
+    }));
+    await type(view, "first");
+    await fireEvent.click(view.getByRole("button", { name: "Save translation" }));
+    await type(view, "first and more");
+    saves[0].resolve(jsonResponse({ block: block(text("first"), 2) }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Save translation" }).disabled).toBe(false));
+    expect(editable(view).textContent).toBe("first and more");
+    expect(conflict(view)).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "Save translation" }));
+    expect(sent).toEqual([1, 2]);
+  });
+
+  it("shows the newest version when another one arrives during a conflict", async () => {
+    let loads = 0;
+    const view = await open(vi.fn((url, options = {}) => {
+      if (String(url).endsWith("/review")) return refused();
+      if (options.method === "PUT") {
+        return Promise.resolve(jsonResponse({
+          error: "Changed.",
+          code: "stale_active_version",
+          latest_block: block(text("theirs"), 2)
+        }, 409));
+      }
+      if (otherRead(url)) return otherRead(url);
+      loads += 1;
+      return Promise.resolve(jsonResponse(workspace(loads === 1 ? block(candidate, 1) : block(text("newest"), 3))));
+    }));
+    await type(view, "mine");
+    await fireEvent.click(view.getByRole("button", { name: "Save translation" }));
+    await waitFor(() => expect(conflict(view)?.textContent).toContain("theirs"));
+    await fireEvent.click(view.getByRole("button", { name: "Review block 1: Pending" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approved" }));
+    await waitFor(() => expect(conflict(view).textContent).toContain("newest"));
+    expect(editable(view)?.textContent ?? "mine").toBe("mine");
+  });
+
+  it("never saves a draft over a version that its writer has not seen", async () => {
+    const sent = [];
+    let loads = 0;
+    const view = await open(vi.fn((url, options = {}) => {
+      if (String(url).endsWith("/review")) return refused();
+      if (options.method === "PUT") {
+        sent.push(sentVersion(options));
+        return Promise.resolve(jsonResponse({ block: block(text("mine too"), 3) }));
+      }
+      if (otherRead(url)) return otherRead(url);
+      loads += 1;
+      return Promise.resolve(jsonResponse(workspace(loads === 1 ? block(candidate, 1) : block(text("theirs"), 2))));
+    }));
+    await type(view, "mine");
+    await fireEvent.click(view.getByRole("button", { name: "Review block 1: Pending" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approved" }));
+    await waitFor(() => expect(conflict(view)).toBeTruthy());
+    expect(conflict(view).textContent).toContain("theirs");
+    // Typing on does not make the newer version go away.
+    await type(view, "mine too");
+    expect(conflict(view)).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Save translation" })).toBeNull();
+    expect(sent).toEqual([]);
+    await fireEvent.click(view.getByRole("button", { name: "Keep my text" }));
+    expect(conflict(view)).toBeNull();
+    expect(editable(view).textContent).toBe("mine too");
+    await fireEvent.click(view.getByRole("button", { name: "Save translation" }));
+    expect(sent).toEqual([2]);
+  });
+
+  it("does not put an older answer over a block that was saved meanwhile", async () => {
+    const slowRead = deferred();
+    let loads = 0;
+    const view = await open(vi.fn((url, options = {}) => {
+      if (String(url).endsWith("/review")) return refused();
+      if (options.method === "PUT") return Promise.resolve(jsonResponse({ block: block(text("saved"), 2) }));
+      if (otherRead(url)) return otherRead(url);
+      loads += 1;
+      return loads === 1 ? Promise.resolve(jsonResponse(workspace(block(candidate, 1)))) : slowRead.promise;
+    }));
+    await fireEvent.click(view.getByRole("button", { name: "Review block 1: Pending" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approved" }));
+    await waitFor(() => expect(loads).toBe(2));
+    await type(view, "saved");
+    await fireEvent.click(view.getByRole("button", { name: "Save translation" }));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Save translation" })).toBeNull());
+    slowRead.resolve(jsonResponse(workspace(block(candidate, 1))));
+    await waitFor(() => expect(view.container.textContent).toContain("inspect them before trying again"));
+    expect(editable(view).textContent).toBe("saved");
+  });
+
+  it("does not save an empty translation", async () => {
+    const view = await open(vi.fn(() => Promise.resolve(jsonResponse(workspace(block(candidate, 1))))));
+    await type(view, "");
+    expect(editable(view).textContent).toBe("");
+    expect(view.getByRole("button", { name: "Write a translation before you save." }).disabled).toBe(true);
   });
 });
 

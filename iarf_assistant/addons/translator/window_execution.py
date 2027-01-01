@@ -66,6 +66,7 @@ from .target_contract import TargetBlockCandidate, normalize_target_candidate
 from .target_persistence import lock_target_dependency_scope, persist_target_revision
 from .target_validation import (
     TargetCandidateValidationError,
+    require_filled_elements,
     require_valid_target_candidate,
 )
 from .window_contract import (
@@ -1248,6 +1249,9 @@ def _stage_window_response(
         else:
             candidates = cast(tuple[TargetBlockCandidate, ...], normalized_response)
             validated_notes = ()
+        source_blocks = {block.id: block for block in plan.blocks}
+        for candidate in cast(tuple[TargetBlockCandidate, ...], candidates):
+            require_filled_elements(source_blocks[candidate.block_id], candidate)
     except BlockContractError as exc:
         payload: dict[str, object] = {"code": exc.code}
         if isinstance(exc, TargetCandidateValidationError):

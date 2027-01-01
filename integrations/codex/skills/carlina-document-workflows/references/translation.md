@@ -369,7 +369,12 @@ the same idempotency key for retries. Supported objects are:
 - `{"action":"merge_next","sentence_order":1}` joins that segment and the next
   without changing wording; cross-group merges combine their source membership.
 
-Do not combine `sentence_edit` with `candidate` or `restore_parent_alignment`.
+Links, formatting and fixed text stay with their words, also when these move.
+`sentence-edit-protected-text` means that fixed text is missing from the new
+sentence. `sentence-edit-ambiguous` and `sentence-edit-formatting` mean that the
+place of a link, a note marker or a formatted word is not clear: send a whole
+`candidate` instead. Do not combine `sentence_edit` with `candidate` or
+`restore_parent_alignment`.
 Use the current projection's sentence order, never an inferred punctuation
 count. Immutable literals and markup remain protected. Read back the new text
 and pairing before regenerating exports.

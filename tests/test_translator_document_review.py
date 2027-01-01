@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,9 @@ from iarf_assistant.addons.translator.document_review import (
 from iarf_assistant.addons.translator.models import TranslationProject
 from iarf_assistant.addons.translator.scholarly_review import (
     ReviewActor,
+    create_reader_note,
     record_block_review,
+    transition_reader_note,
 )
 from iarf_assistant.addons.translator.sentence_alignment import (
     normalize_sentence_alignment,
@@ -642,6 +645,134 @@ def test_nfkc_casefold_and_expanded_offsets_cover_original_text():
     ]
     assert _literal_matches("가", "가") == [(0, 2, "가")]
     assert _literal_matches("ß", "s") == [(0, 1, "ß")]
+
+
+def _save(project: TranslationProject, number: int, text: str, version: int) -> None:
+    workspace = load_block_source_plan(project)
+    block = workspace.plan.blocks[number]
+    persist_manual_candidate(
+        project,
+        block.id,
+        TargetBlockCandidate(
+            source_plan_id=workspace.record.id,
+            source_plan_hash=workspace.plan.plan_hash,
+            block_id=block.id,
+            structural_fingerprint=structural_fingerprint(workspace.plan, block),
+            parts=(TargetTextPart(kind="text", text=text),),
+            lexical_attributes=(),
+        ),
+        expected_active_version=version,
+        author_user_id=project.user_id,
+    )
+
+
+def test_search_pages_skip_nothing_when_hits_are_corrected_in_between(app):
+    project = _project("Corrections")
+    _large_plan(project, count=6)
+    save = partial(_save, project)
+    for number in range(6):
+        save(number, "wrong and wrong again", 0)
+
+    def page(cursor: str | None = None) -> tuple[list[tuple[int, int]], str | None]:
+        found = review_search(
+            project, query="wrong", fields=("target",), limit=3, cursor=cursor
+        )
+        hits = [(item["order"], item["span"][0]) for item in found["items"]]
+        return hits, found["pagination"]["next_cursor"]
+
+    first, cursor = page()
+    assert first == [(1, 0), (1, 10), (2, 0)]
+    save(0, "right and right again", 1)
+    save(1, "right and wrong again", 1)
+    second, cursor = page(cursor)
+    assert second == [(2, 10), (3, 0), (3, 10)]
+    save(2, "right and right again", 1)
+    third, cursor = page(cursor)
+    assert third == [(4, 0), (4, 10), (5, 0)]
+    last, cursor = page(cursor)
+    assert last == [(5, 10), (6, 0), (6, 10)]
+    assert cursor is None
+
+
+def test_search_pages_skip_nothing_when_hits_are_added_in_between(app):
+    project = _project("Additions")
+    _large_plan(project, count=2)
+    _save(project, 0, "wrong, then wrong", 0)
+
+    def page(cursor: str | None = None) -> tuple[list[int], str | None]:
+        found = review_search(
+            project, query="wrong", fields=("target",), limit=1, cursor=cursor
+        )
+        starts = [item["span"][0] for item in found["items"]]
+        return starts, found["pagination"]["next_cursor"]
+
+    first, cursor = page()
+    assert first == [0]
+    _save(project, 0, "wrong, then wrong and wrong", 1)
+    second, cursor = page(cursor)
+    assert second == [12]
+    third, cursor = page(cursor)
+    assert third == [22]
+    assert cursor is None
+
+
+def test_search_pages_show_a_passage_again_when_all_of_it_changed(app):
+    project = _project("Mixed")
+    _large_plan(project, count=2)
+    _save(project, 0, "wrong A wrong B", 0)
+
+    def page(cursor: str | None = None) -> list[int]:
+        found = review_search(
+            project, query="wrong", fields=("target",), limit=1, cursor=cursor
+        )
+        cursors.append(found["pagination"]["next_cursor"])
+        return [item["span"][0] for item in found["items"]]
+
+    cursors: list[str | None] = []
+    assert page() == [0]
+    # As many hits as before, but the one that was not shown is now the first.
+    _save(project, 0, "right A wrong B wrong C", 1)
+    assert page(cursors[0]) == [8]
+    assert page(cursors[1]) == [16]
+    assert cursors[2] is None
+
+
+def test_search_pages_skip_no_note_when_an_earlier_one_is_retired(app):
+    project = _project("Notes")
+    plan = _plan(project)
+    actor = ReviewActor("owner", project.user_id)
+    notes = [
+        create_reader_note(
+            project,
+            block_id=plan.blocks[0].id,
+            body=f"Remark {number}.",
+            actor=actor,
+        )
+        for number in range(4)
+    ]
+    db.session.commit()
+
+    def page(cursor: str | None = None) -> tuple[list[str], str | None]:
+        found = review_search(
+            project, query="remark", fields=("annotations",), limit=2, cursor=cursor
+        )
+        texts = [item["text"] for item in found["items"]]
+        return texts, found["pagination"]["next_cursor"]
+
+    first, cursor = page()
+    assert len(first) == 2
+    shown = next(note for note in notes if note["body"] in first)
+    transition_reader_note(
+        project,
+        shown["id"],
+        expected_head_version=shown["version"],
+        next_state="retired",
+        actor=actor,
+    )
+    db.session.commit()
+    second, cursor = page(cursor)
+    assert sorted(first + second) == [f"Remark {number}." for number in range(4)]
+    assert cursor is None
 
 
 def test_search_filters_role_field_and_rejects_changed_cursor(app):

@@ -57,6 +57,7 @@ from iarf_assistant.addons.translator.target_contract import (
     TargetBlockCandidate,
     TargetTextPart,
     structural_fingerprint,
+    token_map,
 )
 from iarf_assistant.addons.translator.target_persistence import (
     activate_target_revision,
@@ -1501,6 +1502,43 @@ def test_finalization_reuses_one_verified_source_plan_for_every_candidate(
 
     assert receipt.block_ids == window.block_ids
     assert rehydrates == []
+
+
+def test_an_answer_that_empties_a_link_can_be_asked_for_again(app):
+    _project, plan, record, operation = _state(
+        '<html><body><p>See <a href="https://example.test">the report</a>.</p>'
+        "</body></html>"
+    )
+    window = _window(plan)
+    attempt = persist_window_attempt(
+        operation=operation,
+        source_plan=record,
+        window=window,
+        packet=_packet(),
+        settings={"quality": "high"},
+        model_profile={"resolved": "configured/test"},
+        admission=_admission(),
+    )
+    db.session.commit()
+    result = _candidate(plan, record, plan.blocks[0]).to_dict()
+    result["parts"] = [
+        *({"kind": "token", "token_id": key} for key in token_map(plan.blocks[0])),
+        *result["parts"],
+    ]
+
+    with pytest.raises(BlockContractError, match="target-element-empty"):
+        execute_window_attempt(
+            attempt,
+            operation=operation,
+            source_plan=record,
+            window=window,
+            provider_call=lambda _payload: {"results": [result]},
+        )
+
+    db.session.expire_all()
+    stored = db.session.get(TranslationWindowAttempt, attempt.id)
+    assert stored is not None
+    assert stored.dispatch_state == "normalization_failed"
 
 
 def test_target_validation_failure_is_a_retryable_normalization_state(app):

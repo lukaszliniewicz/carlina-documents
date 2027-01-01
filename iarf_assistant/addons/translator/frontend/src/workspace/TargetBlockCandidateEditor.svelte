@@ -2,8 +2,17 @@
   import {
     decorateProtectedLiterals,
     editorStructureMatches,
-    serializeCompactContent
+    hasEmptiedLink,
+    serializeEditedContent
   } from "./compact-editor.js";
+  import {
+    editNeedsCare,
+    holdEmptyElements,
+    replaceWords,
+    restoreSelection,
+    selectionOffsets,
+    withoutHeldPlaces
+  } from "./compact-editing.js";
 
   export let candidate = null;
   export let source = {};
@@ -20,6 +29,8 @@
   let appliedElement = null;
   let appliedContent = null;
   let editError = "";
+  let selectionBeforeEdit = null;
+  let replacing = false;
   let selectedRange = null;
   let toolbarVisible = false;
   let toolbarLeft = 0;
@@ -41,6 +52,7 @@
     // Svelte owns no children here, and every value already passed the compact allowlist.
     // eslint-disable-next-line svelte/no-dom-manipulating
     editorElement.innerHTML = value;
+    if (!guestMode) holdEmptyElements(editorElement);
     decorateProtectedLiterals(editorElement);
     appliedElement = editorElement;
     appliedContent = value;
@@ -48,22 +60,38 @@
     hideFormattingToolbar();
   }
 
-  function updateContent() {
-    if (guestMode || !candidate || !editorElement) return;
+  function updateContent(event) {
+    // An unfinished composition still belongs to the input method.
+    if (guestMode || replacing || event?.isComposing || !candidate || !editorElement) return;
     try {
-      const nextContent = serializeCompactContent(editorElement);
+      const nextContent = serializeEditedContent(editorElement, sourceEditor?.content || "");
       if (!sourceEditor || !editorStructureMatches(sourceEditor, nextContent)) {
         throw new Error("Source formatting or fixed text was removed.");
       }
       appliedContent = nextContent;
       decorateProtectedLiterals(editorElement);
-      editError = "";
+      editError = hasEmptiedLink(nextContent, sourceEditor.content)
+        ? "A link has no text now, so readers cannot see it."
+        : "";
       onChange({ ...candidate, content: nextContent });
     } catch (caught) {
       const message = caught?.message || "This edit changed the source structure and was undone.";
       applyContent(appliedContent ?? content);
+      restoreSelection(editorElement, selectionBeforeEdit);
       editError = message;
     }
+  }
+
+  function replaceSelectedWords(range, text) {
+    replacing = true;
+    let replaced = false;
+    try {
+      replaced = replaceWords(editorElement, range, text, sourceEditor?.content || "");
+    } finally {
+      replacing = false;
+    }
+    if (replaced) updateContent();
+    else editError = "Fixed source text stays where it is.";
   }
 
   function updateField(index, value) {
@@ -134,7 +162,7 @@
     const prefix = document.createRange();
     prefix.selectNodeContents(root);
     prefix.setEnd(range.startContainer, range.startOffset);
-    const before = prefix.toString();
+    const before = withoutHeldPlaces(prefix.toString());
     let count = 0;
     let offset = 0;
     while (offset <= before.length - anchorText.length) {
@@ -146,9 +174,11 @@
     return count;
   }
 
+  $: noteAnchor = withoutHeldPlaces(selectedRange?.toString());
+
   function addNoteForSelection() {
     if (!canAnnotate || !selectedRange || !editorElement) return;
-    const anchorText = selectedRange.toString();
+    const anchorText = withoutHeldPlaces(selectedRange.toString());
     if (!anchorText.trim() || anchorText.length > MAX_NOTE_ANCHOR_LENGTH) return;
     onAddNote({
       kind: "target",
@@ -204,6 +234,10 @@
       : range.commonAncestorContainer.parentElement;
     if (parent?.closest?.("lit")) return;
     const normalized = String(value || "").replace(/\s*\r?\n+\s*/g, " ");
+    if (editNeedsCare(editorElement, range, sourceEditor?.content || "")) {
+      replaceSelectedWords(range, normalized);
+      return;
+    }
     range.deleteContents();
     const text = document.createTextNode(normalized);
     range.insertNode(text);
@@ -225,7 +259,29 @@
     if (guestMode || type === "insertParagraph" || type === "insertLineBreak" || type.startsWith("format") || type.includes("List")) {
       event.preventDefault();
       if (!guestMode) editError = "This semantic block keeps the source paragraph and formatting structure.";
+      return;
     }
+    selectionBeforeEdit = selectionOffsets(editorElement);
+    const range = editedRange(event);
+    if (!event.cancelable || !range || !/^(delete|insertText|insertReplacementText)/.test(type)) return;
+    if (!editNeedsCare(editorElement, range, sourceEditor?.content || "")) return;
+    event.preventDefault();
+    replaceSelectedWords(
+      range,
+      type.startsWith("delete") ? "" : event.data ?? event.dataTransfer?.getData("text/plain") ?? ""
+    );
+  }
+
+  function editedRange(event) {
+    const [target] = event.getTargetRanges?.() || [];
+    if (!target) {
+      const selection = window.getSelection();
+      return selectionInsideEditor(selection) ? selection.getRangeAt(0) : null;
+    }
+    const range = document.createRange();
+    range.setStart(target.startContainer, target.startOffset);
+    range.setEnd(target.endContainer, target.endOffset);
+    return range;
   }
 
   function handleKeydown(event) {
@@ -317,8 +373,8 @@
             class:with-rule={formattingAvailable}
             class="note-action"
             aria-label="Add note to selected translation"
-            title={selectedRange?.toString().length > MAX_NOTE_ANCHOR_LENGTH ? "Select no more than 160 characters." : "Add translator's note"}
-            disabled={!selectedRange?.toString().trim() || selectedRange?.toString().length > MAX_NOTE_ANCHOR_LENGTH}
+            title={noteAnchor.length > MAX_NOTE_ANCHOR_LENGTH ? "Select no more than 160 characters." : "Add translator's note"}
+            disabled={!noteAnchor.trim() || noteAnchor.length > MAX_NOTE_ANCHOR_LENGTH}
             on:mousedown|preventDefault
             on:click={addNoteForSelection}
           >
@@ -340,6 +396,7 @@
         spellcheck={!guestMode}
         data-placeholder="Translation text"
         on:input={updateContent}
+        on:compositionend={() => updateContent()}
         on:paste={handlePaste}
         on:beforeinput={handleBeforeInput}
         on:keydown={handleKeydown}

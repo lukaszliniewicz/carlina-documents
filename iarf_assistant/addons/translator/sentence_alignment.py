@@ -9,7 +9,7 @@ the ordinary target validators.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import Match, SequenceMatcher
 from typing import Any
@@ -21,11 +21,12 @@ from .alignment_contract import (
     target_alignment_scope,
 )
 from .block_contract import BlockContractError, TranslationBlock, sha256_text
+from .sentence_placement import MarkedPart, place_sentence
 from .target_contract import (
     TargetBlockCandidate,
     TargetLexicalAttribute,
-    TargetTextPart,
     literal_reference_slots,
+    token_map,
 )
 
 MAX_ALIGNMENT_SENTENCES = 4096
@@ -40,7 +41,9 @@ class _RebaseWorkLimit(Exception):
 
 
 class _BoundedRebaseMatcher(SequenceMatcher):
-    def __init__(self, previous: str, current: str) -> None:
+    def __init__(
+        self, previous: Sequence[Hashable], current: Sequence[Hashable]
+    ) -> None:
         super().__init__(None, previous, current, autojunk=False)
         self._previous = previous
         self._current = current
@@ -639,16 +642,6 @@ def rebase_sentence_alignment(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _ProjectionRun:
-    """One candidate part's visible range in the alignment projection."""
-
-    part_index: int
-    kind: str
-    start: int
-    end: int
-
-
 def _sentence_edit_input(
     edit: Mapping[str, Any], *, sentence_count: int
 ) -> tuple[str, int, str | None, int | None]:
@@ -692,7 +685,7 @@ def _sentence_edit_input(
 
 
 def _sentence_edit_opcodes(
-    previous: str, current: str
+    previous: Sequence[Hashable], current: Sequence[Hashable]
 ) -> list[tuple[str, int, int, int, int]]:
     """Run the existing bounded matcher, rejecting unsafe comparisons."""
 
@@ -710,31 +703,30 @@ def _sentence_edit_opcodes(
         raise BlockContractError("sentence-edit-work-limit") from exc
 
 
-def _candidate_projection_runs(
+def _marked_parts(
     block: TranslationBlock, candidate: TargetBlockCandidate
-) -> tuple[_ProjectionRun, ...]:
-    """Map editable and protected candidate parts to projection offsets."""
-
+) -> list[MarkedPart]:
     literals = {slot.id: slot.source_value for slot in literal_reference_slots(block)}
-    runs: list[_ProjectionRun] = []
-    cursor = 0
-    for part_index, part in enumerate(candidate.parts):
+    tokens = (
+        token_map(block) if any(part.kind == "token" for part in candidate.parts) else {}
+    )
+    marked: list[MarkedPart] = []
+    for part in candidate.parts:
         if part.kind == "text":
-            end = cursor + len(part.text or "")
-            if end > cursor:
-                runs.append(_ProjectionRun(part_index, "text", cursor, end))
-            cursor = end
+            marked.append(MarkedPart(part, part.text or "", "text"))
         elif part.kind == "literal":
             literal = literals.get(part.literal_slot_id or "")
             if literal is None:
                 raise BlockContractError("sentence-edit-protected-text")
-            end = cursor + len(literal)
-            if end > cursor:
-                runs.append(_ProjectionRun(part_index, "literal", cursor, end))
-            cursor = end
-        elif part.kind not in {"token", "format"}:
+            marked.append(MarkedPart(part, literal, "literal"))
+        elif part.kind in {"token", "format"}:
+            token = tokens.get(part.token_id or "")
+            kind = part.format_boundary if token is None else token.kind
+            role = kind if kind in {"open", "close"} else "single"
+            marked.append(MarkedPart(part, "", role))
+        else:
             raise BlockContractError("sentence-edit-projection")
-    return tuple(runs)
+    return marked
 
 
 def _edit_text_parts(
@@ -743,130 +735,23 @@ def _edit_text_parts(
     *,
     selected_start: int,
     selected_end: int,
-    previous_segment: str,
     desired_segment: str,
 ) -> TargetBlockCandidate:
-    """Apply a bounded text diff without rewriting protected candidate parts."""
+    """Reword one sentence and keep its marks around the words they belong to."""
 
-    runs = _candidate_projection_runs(block, candidate)
-    selected_runs = tuple(
-        run for run in runs if run.end > selected_start and run.start < selected_end
+    previous = target_alignment_projection(block, candidate)
+    result = replace(
+        candidate,
+        parts=place_sentence(
+            _marked_parts(block, candidate),
+            selected_start,
+            selected_end,
+            desired_segment,
+            _sentence_edit_opcodes,
+        ),
     )
-    opcodes = _sentence_edit_opcodes(previous_segment, desired_segment)
-    patches: dict[int, list[tuple[int, int, str, int]]] = {}
-    for opcode_index, (tag, old_start, old_end, new_start, new_end) in enumerate(
-        opcodes
-    ):
-        if tag == "equal":
-            continue
-        global_start = selected_start + old_start
-        global_end = selected_start + old_end
-        literal_overlap = any(
-            run.kind == "literal"
-            and max(global_start, run.start) < min(global_end, run.end)
-            for run in runs
-        )
-        if literal_overlap:
-            raise BlockContractError("sentence-edit-protected-text")
-        replacement = desired_segment[new_start:new_end]
-        if old_start == old_end:
-            # SequenceMatcher reports insertion points. Prefer the containing
-            # text run, then the nearest editable run in the selected span;
-            # this keeps the insertion local and deterministic at part edges.
-            owner = next(
-                (
-                    run
-                    for run in selected_runs
-                    if run.kind == "text" and run.start <= global_start <= run.end
-                ),
-                None,
-            )
-            if owner is None:
-                owner = next(
-                    (
-                        run
-                        for run in reversed(selected_runs)
-                        if run.kind == "text" and run.end <= global_start
-                    ),
-                    None,
-                )
-            if owner is None:
-                owner = next(
-                    (
-                        run
-                        for run in selected_runs
-                        if run.kind == "text" and run.start >= global_start
-                    ),
-                    None,
-                )
-            if owner is None:
-                raise BlockContractError("sentence-edit-protected-text")
-            local = global_start - owner.start
-            patches.setdefault(owner.part_index, []).append(
-                (local, local, replacement, opcode_index)
-            )
-            continue
-
-        affected = tuple(
-            run
-            for run in selected_runs
-            if run.kind == "text"
-            and max(global_start, run.start) < min(global_end, run.end)
-        )
-        if not affected:
-            # A non-empty changed range that is not editable can only be a
-            # protected literal; retain a distinct error for that invariant.
-            raise BlockContractError("sentence-edit-protected-text")
-        for run_index, run in enumerate(affected):
-            local_start = max(global_start, run.start) - run.start
-            local_end = min(global_end, run.end) - run.start
-            patches.setdefault(run.part_index, []).append(
-                (
-                    local_start,
-                    local_end,
-                    replacement if run_index == 0 else "",
-                    opcode_index,
-                )
-            )
-
-    if not patches:
-        updated_parts = candidate.parts
-    else:
-        updated: list[TargetTextPart] = list(candidate.parts)
-        for part_index, part_patches in patches.items():
-            part = updated[part_index]
-            if part.kind != "text":
-                raise BlockContractError("sentence-edit-protected-text")
-            original = part.text or ""
-            cursor = 0
-            pieces: list[str] = []
-            for local_start, local_end, replacement, _opcode_index in sorted(
-                part_patches, key=lambda item: (item[0], item[3])
-            ):
-                if local_start < cursor:
-                    raise BlockContractError("sentence-edit-work-limit")
-                pieces.append(original[cursor:local_start])
-                pieces.append(replacement)
-                cursor = max(cursor, local_end)
-            pieces.append(original[cursor:])
-            updated[part_index] = TargetTextPart(kind="text", text="".join(pieces))
-        updated_parts = tuple(updated)
-
-    result = replace(candidate, parts=updated_parts)
-    resulting_projection = target_alignment_projection(block, result)
-    expected_projection = (
-        target_alignment_projection(block, candidate)[:selected_start]
-        + desired_segment
-        + target_alignment_projection(block, candidate)[selected_end:]
-    )
-    if resulting_projection != expected_projection:
-        raise BlockContractError("sentence-edit-protected-text")
-    if (
-        resulting_projection[:selected_start]
-        != target_alignment_projection(block, candidate)[:selected_start]
-        or resulting_projection[selected_start + len(desired_segment) :]
-        != target_alignment_projection(block, candidate)[selected_end:]
-    ):
+    expected = previous[:selected_start] + desired_segment + previous[selected_end:]
+    if target_alignment_projection(block, result) != expected:
         raise BlockContractError("sentence-edit-protected-text")
     return result
 
@@ -1036,7 +921,6 @@ def apply_sentence_edit(
             candidate,
             selected_start=selected.start,
             selected_end=selected.end,
-            previous_segment=old_segment,
             desired_segment=desired_segment,
         )
 

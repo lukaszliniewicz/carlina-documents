@@ -75,6 +75,9 @@
   let sentenceEditingBlocks = new Set();
   const sentenceRequests = new Map();
   let conflicts = {};
+  // The saved version each draft was started from. Saving against any other one
+  // would overwrite a change that the writer of the draft has not seen.
+  let draftBases = {};
   let savingBlocks = new Set();
   let loadedPages = new Map();
   let nextPageOffset = 0;
@@ -327,6 +330,12 @@
     return incoming;
   }
 
+  // Two reads can finish in the wrong order, so a saved block may already be newer.
+  function keepNewerBlocks(incoming) {
+    const current = new Map(blocks.map((block) => [String(block.id), block]));
+    return incoming.map((block) => preferBlock(current.get(String(block.id)), block));
+  }
+
   function rebuildBlocks() {
     const byId = new Map();
     for (const offset of [...loadedPages.keys()].sort((left, right) => left - right)) {
@@ -388,7 +397,7 @@
     if (requestId !== readSequence || lifecycleController.signal.aborted) return false;
     const nextPages = new Map(loadedPages);
     for (const payload of payloads) {
-      nextPages.set(Number(payload.pagination.offset), payload.blocks);
+      nextPages.set(Number(payload.pagination.offset), keepNewerBlocks(payload.blocks));
     }
     loadedPages = nextPages;
     rebuildBlocks();
@@ -414,10 +423,11 @@
     accessRole = payload.access.role;
     accessLabel = payload.access.label || accessLabel;
     reviewMode = normalizeTranslationUnitMode(payload.review_mode);
+    const samePlan = sourcePlan?.id === payload.source_plan?.id;
     sourcePlan = payload.source_plan;
     total = payload.pagination.total;
     targetSummary = payload.target_summary;
-    replacePage(payload.pagination.offset, payload.blocks);
+    replacePage(payload.pagination.offset, samePlan ? keepNewerBlocks(payload.blocks) : payload.blocks);
     const operationIsActive = isActiveOperation(nextOperation);
     if (operationWasActive && !operationIsActive) {
       const refreshed = await refreshOtherLoadedPages({
@@ -592,9 +602,38 @@
 
   function changeCandidate(blockId, candidate) {
     if (accessRole === "viewer" || activeOperation() || translationBusy || exportBusy) return;
+    if (!(blockId in draftBases)) {
+      draftBases = { ...draftBases, [blockId]: blockVersion(blocks.find((block) => String(block.id) === String(blockId))) };
+    }
     drafts = { ...drafts, [blockId]: candidate };
-    conflicts = { ...conflicts, [blockId]: null };
   }
+
+  function without(record, key) {
+    const next = { ...record };
+    delete next[key];
+    return next;
+  }
+
+  function discardDraft(blockId) {
+    drafts = without(drafts, blockId);
+    draftBases = without(draftBases, blockId);
+    conflicts = without(conflicts, blockId);
+  }
+
+  function conflictsWithNewerBlocks(known, loaded, bases, saving) {
+    const found = { ...known };
+    for (const block of loaded) {
+      const base = bases[block.id];
+      const shown = found[block.id]?.block;
+      if (base !== undefined && base !== blockVersion(block) && !saving.has(block.id)
+        && !(shown && blockVersion(shown) >= blockVersion(block))) {
+        found[block.id] = { block, error: "" };
+      }
+    }
+    return found;
+  }
+
+  $: blockConflicts = conflictsWithNewerBlocks(conflicts, blocks, draftBases, savingBlocks);
 
   function sentenceEditingChange(blockId, value) {
     const next = new Set(sentenceEditingBlocks);
@@ -629,6 +668,8 @@
       }
       const messages = {
         "sentence-edit-protected-text": "Keep the source note markers and fixed text unchanged.",
+        "sentence-edit-ambiguous": "A link, note marker or formatted word could belong in more than one place. Use the formatted block editor.",
+        "sentence-edit-formatting": "It is not clear where a link or formatting belongs in the new sentence. Use the formatted block editor.",
         "sentence-edit-work-limit": "This edit is too large for sentence editing. Use the formatted block editor.",
         "target-active-operation": "Translator work has started. Your edit is kept; wait for it to finish.",
         "stale_active_version": "This block changed elsewhere. Copy your draft, then cancel and reopen the sentence."
@@ -686,19 +727,18 @@
     saveSequences = new Map(saveSequences).set(blockId, saveId);
     setSaving(block.id, true);
     try {
-      const currentBlock = blocks.find((item) => String(item.id) === blockId) || block;
-      const expectedVersion = Number(currentBlock.target?.active_version || 0);
+      const expectedVersion = draftBases[block.id] ?? blockVersion(block);
       const payload = await workspaceClient.saveCandidate(block.id, candidate, expectedVersion, { signal: lifecycleController.signal });
       if (saveSequences.get(blockId) !== saveId) return;
       if (!payload?.block) throw new Error("The server returned no updated block projection.");
       const savedBlock = validateBlockWorkspaceBlock(payload.block);
       if (!replaceLoadedBlock(savedBlock)) return;
-      const nextDrafts = { ...drafts };
-      delete nextDrafts[block.id];
-      drafts = nextDrafts;
-      const nextConflicts = { ...conflicts };
-      delete nextConflicts[block.id];
-      conflicts = nextConflicts;
+      if (drafts[block.id] === candidate) {
+        discardDraft(block.id);
+      } else {
+        // Text typed while the request was under way belongs to the next save.
+        draftBases = { ...draftBases, [block.id]: blockVersion(savedBlock) };
+      }
     } catch (caught) {
       if (isAbortError(caught)) return;
       if (saveSequences.get(blockId) !== saveId) return;
@@ -736,12 +776,17 @@
     } catch {
       return;
     }
-    const nextDrafts = { ...drafts };
-    delete nextDrafts[blockId];
-    drafts = nextDrafts;
-    const nextConflicts = { ...conflicts };
-    delete nextConflicts[blockId];
-    conflicts = nextConflicts;
+    discardDraft(blockId);
+  }
+
+  function keepDraft(blockId, latest) {
+    try {
+      replaceLoadedBlock(validateBlockWorkspaceBlock(latest));
+    } catch {
+      return;
+    }
+    draftBases = { ...draftBases, [blockId]: blockVersion(latest) };
+    conflicts = without(conflicts, blockId);
   }
 
   function setNoteBusy(blockId, value) {
@@ -919,6 +964,7 @@
     nextPageOffset = 0;
     hasMore = false;
     drafts = {};
+    draftBases = {};
     conflicts = {};
     savingBlocks = new Set();
     glossaryEntries = [];
@@ -2458,7 +2504,7 @@
           reviewMode={reviewMode}
           {drafts}
           {savingBlocks}
-          {conflicts}
+          conflicts={blockConflicts}
           totalBlocks={targetSummary.total_blocks}
           structuralDisabled={structuralActionsDisabled}
           structuralBusy={correctionBusy}
@@ -2470,6 +2516,7 @@
           onSentenceEdit={editSentence}
           onSentenceEditingChange={sentenceEditingChange}
           onReloadConflict={reloadConflict}
+          onKeepDraft={keepDraft}
           onCorrect={requestCorrection}
           onSelect={selectBlockForRetranslation}
           {noteBusy}

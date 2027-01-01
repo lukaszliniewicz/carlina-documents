@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from carlina.core.semantic_html import CONTROL_CHARACTER_RE
@@ -348,11 +349,94 @@ def require_valid_target_candidate(
     return result
 
 
+def must_stay_filled(tag: str, text: str, *, fixed_text: bool) -> bool:
+    """Say whether an element with this source text is broken when it is empty.
+
+    An empty link cannot be followed, and a note number beside its superscript is
+    an ordinary digit. Emphasis may lose its word, and raised letters as well:
+    those of "19th" have no counterpart in many languages.
+    """
+
+    if tag == "a":
+        return any(character.isalnum() for character in text)
+    return fixed_text or (
+        tag in {"sup", "sub"}
+        and any(character.isdigit() for character in text)
+        and not any(character.isalpha() for character in text)
+    )
+
+
+def require_filled_elements(
+    block: TranslationBlock, candidate: TargetBlockCandidate
+) -> None:
+    """Refuse a new answer that leaves a link or a note number without its text.
+
+    This is not part of ``validate_target_candidate``, which also reads the
+    translations saved before this rule.
+    """
+
+    tokens = token_map(block)
+    slots = {slot.id: slot for slot in block.slots}
+    fixed = {slot.id for slot in literal_reference_slots(block)}
+    source = _element_texts(
+        (tokens.get(part.ref_id), "", False)
+        if part.kind == "token"
+        else (
+            None,
+            html.unescape(slots[part.ref_id].source_value),
+            part.ref_id in fixed,
+        )
+        for part in block.wire
+        if part.kind == "token" or slots[part.ref_id].kind != "attribute"
+    )
+    target = _element_texts(
+        (
+            tokens.get(part.token_id or ""),
+            html.unescape(slots[part.literal_slot_id or ""].source_value)
+            if part.kind == "literal"
+            else part.text or "",
+            part.kind == "literal",
+        )
+        for part in candidate.parts
+    )
+    for element_id, (tag, text, fixed_text) in source.items():
+        if (
+            must_stay_filled(tag, text, fixed_text=fixed_text)
+            and not target[element_id][1].strip()
+        ):
+            raise BlockContractError("target-element-empty")
+
+
+def _element_texts(
+    parts: Iterable[tuple[ProtectedInlineToken | None, str, bool]],
+) -> dict[str, tuple[str, str, bool]]:
+    """Return the tag and text of each element, and whether fixed text is in it."""
+
+    found: dict[str, tuple[str, str, bool]] = {}
+    opened: list[str] = []
+    for token, text, fixed in parts:
+        if token is not None and token.kind == "open":
+            found[token.element_id] = (token.tag, "", False)
+            opened.append(token.element_id)
+        elif token is not None and token.kind == "close":
+            opened.remove(token.element_id)
+        for element_id in opened if text else ():
+            tag, previous, had_fixed = found[element_id]
+            found[element_id] = (
+                tag,
+                previous + text,
+                had_fixed or (fixed and bool(text.strip())),
+            )
+    return found
+
+
 __all__ = [
     "TARGET_BLOCK_VALIDATOR_VERSION",
     "TargetCandidateValidationError",
     "TargetValidationFinding",
     "TargetValidationResult",
+    "must_stay_filled",
+    "require_filled_elements",
     "require_valid_target_candidate",
     "validate_target_candidate",
 ]
