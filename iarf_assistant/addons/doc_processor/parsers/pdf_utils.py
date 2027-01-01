@@ -545,9 +545,10 @@ def _display_footnote_label(value: str) -> str:
 
 
 # What can follow "f" or "fm" as a printed label: 12, 12a, a, iv, * or a label in
-# another script. "fn1", "fmid" and "f注-1" are names and say nothing about the label.
+# another script. "fn1", "fmid", "f注-1" and "f注：1" are names and say nothing about
+# the label.
 _LABEL_IN_ID = re.compile(
-    r"\d+[A-Za-z]?|[A-Za-z]|[*†‡§#]+|(?:[^\x00-\x7f][0-9A-Za-z]*)+"
+    r"\d+[A-Za-z]?|[A-Za-z]|[*†‡§#]+|(?:[^\x00-\x7f：；，．、。・－–—‐][0-9A-Za-z]*)+"
     r"|(?i:m*(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))(?<=.)"
 )
 

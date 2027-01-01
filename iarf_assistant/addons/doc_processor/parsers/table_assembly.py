@@ -100,7 +100,9 @@ def merge_continued_table(
     last_row = _rows(target)[-1:]
     split_row = next((rows[0] for rows in bodies[:1] if rows), None)
     if split_row is not None and not (
-        last_row and row_continues(last_row[0], split_row)
+        last_row
+        and not _page_begins_after(last_row[0], first)
+        and row_continues(last_row[0], split_row)
     ):
         split_row = None
 
@@ -217,6 +219,18 @@ def _append_group(table: Tag, name: str, rows: list[Tag]) -> None:
     table.append(group)
     for row in rows:
         group.append(row)
+
+
+def _page_begins_after(row: Tag, table: Tag) -> bool:
+    """Say whether a later page already has a foot below the last row.
+
+    Joining the next page to that row would put the pages out of order.
+    """
+
+    following = list(row.find_next_siblings())
+    if row.parent is not None and row.parent is not table:
+        following.extend(row.parent.find_next_siblings())
+    return any(part.find("span", class_="pagebreak") for part in following)
 
 
 def _last_body(table: Tag) -> Tag:

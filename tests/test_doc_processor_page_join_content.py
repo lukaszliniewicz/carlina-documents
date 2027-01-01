@@ -175,6 +175,35 @@ def test_a_split_row_is_joined_past_an_empty_row_group():
     assert _texts(table.find_all("tr")) == ["A long entry"]
 
 
+def test_pages_keep_their_order_when_one_holds_only_a_foot():
+    def page(classes, rows):
+        return (
+            f'<main_content><table class="{classes}">'
+            "<thead><tr><th>Year</th></tr></thead>"
+            f"{rows}</table></main_content><footnotes></footnotes>"
+        )
+
+    html = concatenate_html_pages(
+        [
+            page(
+                "continues",
+                '<tbody><tr class="continues">'
+                '<td class="continues">A long</td></tr></tbody>',
+            ),
+            page("continued continues", "<tfoot><tr><td>Sum</td></tr></tfoot>"),
+            page(
+                "continued",
+                '<tbody><tr class="continued">'
+                '<td class="continued">entry</td></tr></tbody>',
+            ),
+        ]
+    )
+    soup = BeautifulSoup(html, "html.parser")
+    pages = [mark.get("title") for mark in soup.find_all("span", class_="pagebreak")]
+    assert pages == sorted(pages)
+    assert " ".join(soup.get_text(" ").split()).count("entry") == 1
+
+
 def test_a_split_row_is_joined_even_when_the_header_changes():
     table = _table(
         "<thead><tr><th>Year</th></tr></thead>"
@@ -372,6 +401,8 @@ def test_notes_inside_the_main_root_are_not_repeated():
         ("f*", "*"),
         ("f注1", "注1"),
         ("f注-1", ""),
+        ("f注\uff1a1", ""),
+        ("f※1", "※1"),
     ],
 )
 def test_a_note_label_is_read_only_from_a_plain_id(note_id, label):
@@ -379,14 +410,15 @@ def test_a_note_label_is_read_only_from_a_plain_id(note_id, label):
     assert _texts(section.find_all("li")) == [f"{label} Smith 1990.".strip()]
 
 
-def test_a_described_target_is_found_on_another_page():
+@pytest.mark.parametrize("name", ["f注-1", "f注\uff1a1"])
+def test_a_described_target_is_found_on_another_page(name):
     page = concatenate_html_pages(
         [
             '<main_content><p>A<span class="footnote_marker">'
-            '<a href="#f注-1">1</a></span>'
+            f'<a href="#{name}">1</a></span>'
             ".</p></main_content><footnotes></footnotes>",
             "<main_content><p>B.</p></main_content><footnotes>"
-            '<div class="footnote" id="f注-1">1 Note.</div></footnotes>',
+            f'<div class="footnote" id="{name}">1 Note.</div></footnotes>',
         ]
     )
     soup = BeautifulSoup(page, "html.parser")
