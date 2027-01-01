@@ -694,9 +694,7 @@ class TxtParser:
             return f"<p>{escape(soup.get_text())}</p>"
 
         root = soup.body if soup.body is not None else soup
-        fragment = BeautifulSoup(
-            "".join(str(child) for child in root.contents), "html.parser"
-        )
+        fragment = BeautifulSoup(root.decode_contents(), "html.parser")
         for wrapper in list(fragment.find_all(_WRAPPER_TAGS)):
             wrapper.unwrap()
         normalized = str(fragment).strip()

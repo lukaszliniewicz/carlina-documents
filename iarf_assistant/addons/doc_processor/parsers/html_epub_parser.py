@@ -265,7 +265,7 @@ class HtmlEpubParser:
                 for nav in body.find_all("nav"):
                     if set(str(nav.get("epub:type", "")).split()) & {"toc", "page-list", "landmarks"}:
                         nav.decompose()
-                fragment = BeautifulSoup("".join(str(child) for child in body.children), "html.parser")
+                fragment = BeautifulSoup(body.decode_contents(), "html.parser")
                 wrapper = fragment.new_tag("section", id=f"epub-document-{index}")
                 wrapper["data-epub-source"] = member
                 for attribute in ("lang", "xml:lang", "dir", "epub:type", "role"):
@@ -386,7 +386,7 @@ class HtmlEpubParser:
         soup = BeautifulSoup(html or "", "html.parser")
         body = soup.body
         if body is not None:
-            return "".join(str(child) for child in body.children).strip()
+            return body.decode_contents().strip()
         return str(soup).strip()
 
     def process(self):

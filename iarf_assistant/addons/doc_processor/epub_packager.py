@@ -77,6 +77,7 @@ from .metadata_service import (
     get_document_display_title,
     get_effective_identifier_entries,
 )
+from .parsers.page_seam import serialize_nodes
 from .ruby import add_ruby_fallback_brackets, text_without_readings
 from .semantic_document import (
     canonicalize_document_html,
@@ -1044,9 +1045,7 @@ class EPUBPackager:
         self._content_root_attrs = _safe_wrapper_attrs(soup.find("main"))
         body = soup.body
         if body is not None:
-            soup = BeautifulSoup(
-                "".join(str(child) for child in body.children), "html.parser"
-            )
+            soup = BeautifulSoup(body.decode_contents(), "html.parser")
 
         if self.options:
             # The source html/body wrappers do not survive the reading-section
@@ -1688,9 +1687,7 @@ class EPUBPackager:
         raw_chunks = self._partition_blocks(self._content_blocks(soup))
         chunk_soups: list[BeautifulSoup] = []
         for chunk in raw_chunks:
-            chunk_soups.append(
-                BeautifulSoup("".join(str(block) for block in chunk), "html.parser")
-            )
+            chunk_soups.append(BeautifulSoup(serialize_nodes(chunk), "html.parser"))
 
         id_locations: dict[str, str] = {}
         for index, chunk_soup in enumerate(chunk_soups, start=1):

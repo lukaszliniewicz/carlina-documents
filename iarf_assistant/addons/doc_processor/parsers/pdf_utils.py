@@ -12,12 +12,9 @@ from urllib.parse import unquote
 from bs4 import BeautifulSoup, NavigableString, Tag
 from .pdf_rendering import get_optimal_scale_factor as get_optimal_scale_factor
 from .table_assembly import merge_continued_table, merge_split_row
-from .assembly_report import AssemblyReport, collecting, record_join, set_boundary
-from carlina.core.language import (
-    SENTENCE_FINAL_PUNCTUATION,
-    is_unspaced_character,
-    join_separator,
-)
+from .assembly_report import AssemblyReport, collecting, set_boundary
+from .page_seam import join_container, join_text, serialize_nodes
+from carlina.core.language import SENTENCE_FINAL_PUNCTUATION
 from ..image_crops import process_extracted_images as _process_extracted_images
 
 logger = logging.getLogger(__name__)
@@ -79,8 +76,8 @@ def normalize_extracted_page_html(content: str, toc_handling: str = "omit") -> s
     else:
         excluded_ids = {id(section) for section in footnote_sections}
         body = soup.body or soup
-        main_html = "".join(
-            str(child) for child in body.contents if id(child) not in excluded_ids
+        main_html = serialize_nodes(
+            [child for child in body.contents if id(child) not in excluded_ids]
         )
     footnotes_html = "".join(section.decode_contents() for section in footnote_sections)
 
@@ -1104,18 +1101,19 @@ def _has_list_boundary_continuation(previous: Tag, following: Tag) -> bool:
     )
 
 
-def _merge_continued_child_list(node1: Tag, node2: Tag) -> None:
+def _merge_continued_child_list(node1: Tag, node2: Tag) -> bool:
     """Merge only explicitly continued direct child lists at a text boundary."""
 
     previous = _boundary_child_list(node1, trailing=True)
     following = _boundary_child_list(node2, trailing=False)
     if previous is None or following is None:
-        return
-    if _has_list_boundary_continuation(previous, following):
-        # merge_nodes validates list kind, ordered type/start/reversed state,
-        # and recursively handles a split nested item. The parent text join
-        # still runs below with its original split fragments and separator.
-        merge_nodes(previous, following)
+        return False
+    if not _has_list_boundary_continuation(previous, following):
+        return False
+    # merge_nodes validates list kind, ordered type/start/reversed state, and
+    # recursively handles a split nested item.
+    merge_nodes(previous, following)
+    return True
 
 
 def _ordered_list_integer(tag: Tag, attribute: str) -> int | None:
@@ -1262,55 +1260,32 @@ def merge_nodes(node1: Tag, node2: Tag, force_text_merge: bool = False) -> None:
             node1.insert_after(node2.extract())
         return
 
-    # 4. BLOCK CONTAINERS (blockquote, div, article, section)
-    elif node1.name in ["blockquote", "div", "article", "section"]:
-        children1 = [c for c in node1.contents if isinstance(c, Tag)]
-        children2 = [c for c in node2.contents if isinstance(c, Tag)]
-
-        if children1 and children2:
-            last_c1 = children1[-1]
-            first_c2 = children2[0]
-
-            if last_c1.name == first_c2.name:
-                # A container-level merge never authorizes merging its children.
-                # The extraction contract marks a split child separately.
-                if has_boundary_continuation(last_c1, first_c2):
-                    merge_nodes(last_c1, first_c2)
-                    first_c2.extract()
-
+    # 4. DESCRIPTION LIST: a marked term or description continues, the rest follows.
+    elif node1.name == "dl":
+        items1 = node1.find_all(["dt", "dd"], recursive=False)
+        items2 = node2.find_all(["dt", "dd"], recursive=False)
+        if (
+            items1
+            and items2
+            and items1[-1].name == items2[0].name
+            and has_boundary_continuation(items1[-1], items2[0])
+        ):
+            _advance_continuation_classes(items1[-1], items2[0])
+            join_text(items1[-1], items2[0])
         for child in list(node2.contents):
             node1.append(child)
         node2.decompose()
         return
 
-    # 5. PURE TEXT LEVEL MERGE (p, span, h1-h6, or text-only li/td)
-    html1 = "".join(str(c) for c in node1.contents).rstrip()
-    html2 = "".join(str(c) for c in node2.contents).lstrip()
+    # 5. BLOCK CONTAINERS (blockquote, div, article, section)
+    elif node1.name in ["blockquote", "div", "article", "section"]:
+        join_container(
+            node1, node2, continues=has_boundary_continuation, merge=merge_nodes
+        )
+        return
 
-    text1 = node1.get_text(strip=False).rstrip()
-    sep = join_separator(text1, node2.get_text(strip=False))
-    _merge_continued_child_list(node1, node2)
-    html1 = "".join(str(c) for c in node1.contents).rstrip()
-    html2 = "".join(str(c) for c in node2.contents).lstrip()
-    if text1 and text1.endswith("-"):
-        sep = ""
-        if html1.endswith("-"):
-            html1 = html1[:-1]
-        else:
-            html1 = re.sub(r"-\s*(</[^>]+>)$", r"\1", html1)
-        record_join("dehyphenated")
-    elif sep:
-        record_join("space")
-    elif is_unspaced_character(text1[-1:]) or is_unspaced_character(
-        node2.get_text(strip=True)[:1]
-    ):
-        record_join("unspaced")
-    else:
-        record_join("punctuation")
-
-    node1.clear()
-    node1.append(BeautifulSoup(html1 + sep + html2, "html.parser"))
-    node2.decompose()
+    # 6. PURE TEXT LEVEL MERGE (p, span, h1-h6, or text-only li/td)
+    join_text(node1, node2, join_lists=_merge_continued_child_list)
 
 
 def merge_paragraph_into_blockquote(
@@ -1358,7 +1333,7 @@ def _move_pagebreak_into_boundary(soup: BeautifulSoup, boundary: Tag) -> None:
             ),
             None,
         )
-        if first_child is None:
+        if first_child is None or first_child.can_be_empty_element:
             break
         boundary_target = first_child
     boundary_target.insert(0, pagebreak.extract())

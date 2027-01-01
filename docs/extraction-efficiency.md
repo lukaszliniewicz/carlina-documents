@@ -31,8 +31,13 @@ Assembly joins the accepted pages into one document. Where a paragraph continues
 across a page break, the separator comes from the characters on each side of the
 join. Scripts written without spaces between words (Japanese, Chinese, Thai, Lao,
 Khmer, Myanmar, Tibetan and Yi, and fullwidth forms) join directly. No space goes
-before closing punctuation. Other text, including Korean, joins with one space,
-and a hyphenated word split across pages is still rejoined. Boundary review names
+before closing punctuation. Other text, including Korean, joins with one space.
+A hyphen between two letters at the break is removed when a small letter follows,
+so a split word is whole again; before a capital or a digit it stays, as in
+"1939-1945". Notes, quotations and description lists join by the same rules, and
+a second half in another language or direction keeps its `lang` and `dir`. The
+join moves the accepted nodes and never parses their text again, so a `<` in a
+formula or in code stays text. Boundary review names
 a space found inside such text as `space_inside_unspaced_text`, and
 `carlina_document_repair_boundaries` can remove it with `remove_space`.
 
