@@ -40,9 +40,8 @@ from .models import (
     TranslationTargetBlockRevision,
     TranslationWindowAttempt,
 )
-from .note_relations import reuse_note_relations
 from .response_flags import RESPONSE_FLAGS_CONTRACT_VERSION
-from .source_indexes import reuse_source_indexes, source_index
+from .source_indexes import plan_block_map, source_index
 from .target_contract import literal_reference_slots, structural_fingerprint
 from .target_persistence import rehydrate_target_revision, verify_active_pair
 from .window_contract import (
@@ -348,10 +347,7 @@ def derive_window_profile(
 def _require_window_against_plan(
     plan: TranslationSourcePlan, window: TranslationWindow
 ) -> tuple[TranslationBlock, ...]:
-    blocks = source_index(
-        plan, "block-map-v1",
-        lambda: MappingProxyType({block.id: block for block in plan.blocks}),
-    )
+    blocks = plan_block_map(plan)
     try:
         chosen = tuple(blocks[block_id] for block_id in window.block_ids)
     except KeyError as exc:
@@ -1529,8 +1525,6 @@ def _window_output_fits(
     return estimated <= max(1, usable)
 
 
-@reuse_note_relations
-@reuse_source_indexes
 def build_window_material(
     *,
     plan: TranslationSourcePlan,
@@ -1873,8 +1867,6 @@ def window_fits_callback(
     return fits
 
 
-@reuse_note_relations
-@reuse_source_indexes
 def plan_ordered_window_materials(
     *,
     plan: TranslationSourcePlan,
@@ -2100,7 +2092,6 @@ def plan_ordered_window_materials(
     return PlannedWindows(profile=profile, materials=tuple(materials))
 
 
-@reuse_source_indexes
 def plan_unissued_tail_materials(
     *,
     plan: TranslationSourcePlan,

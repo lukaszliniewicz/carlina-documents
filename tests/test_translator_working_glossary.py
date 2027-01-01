@@ -359,7 +359,11 @@ def test_a_very_long_note_does_not_keep_a_window_from_its_terms(app):
     assert len(terms["Gemeinde"]["notes"]) <= 8_000
 
 
-def test_a_term_with_several_renderings_goes_when_all_of_them_are_rejected(app):
+@pytest.mark.parametrize("steps", [
+    (("ghost", ["mind"]), ("mind", [])),
+    (("mind", []), ("ghost", [])),
+])
+def test_a_term_with_several_renderings_goes_when_its_first_one_is_rejected(app, steps):
     program = build_glossary_slot.__module__.rpartition(".")[0]
     scholarly_review = import_module(f"{program}.scholarly_review")
     project, plan, _record, _operation, client = _setup(
@@ -375,14 +379,15 @@ def test_a_term_with_several_renderings_goes_when_all_of_them_are_rejected(app):
     def shown():
         return [item["target_term"] for item in client.glossary_get(project.id)["items"]]
     actor = scholarly_review.ReviewActor("owner", project.user_id)
-    left = [["mind"], []]
-    for suggestion in scholarly_review.list_glossary_suggestions(project):
-        assert shown() == ["mind"]
+    suggestions = {item["target_term"]: item
+                   for item in scholarly_review.list_glossary_suggestions(project)}
+    assert shown() == ["mind"]
+    for target, left in steps:
         scholarly_review.resolve_glossary_suggestion(
-            project, suggestion["id"], suggestion["version"], "rejected", actor=actor)
+            project, suggestions[target]["id"], suggestions[target]["version"],
+            "rejected", actor=actor)
         db.session.commit()
-        assert shown() == left.pop(0)
-    assert left == []
+        assert shown() == left
 
 
 def test_sense_whitespace_case_insensitive_duplicate(app):

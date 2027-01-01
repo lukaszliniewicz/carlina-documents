@@ -22,7 +22,6 @@ from carlina.core.utc import utc_now_db
 from iarf_assistant.addons.translator import (
     alignment_contract as _alignment_contract,
     block_translation as _block_translation,
-    source_indexes as _source_indexes,
     sentence_precedent as _sentence_precedent,
     note_relations as _note_relations,
 )
@@ -1933,9 +1932,8 @@ def test_attempt_discovery_exposes_exact_recovery_policy(
     assert (found.retry_lineage_attempt_id == attempt.id) is retry
 
 
-def test_source_indexes_reuse_only_exact_plan_and_release_after_call(app, monkeypatch):
+def test_source_indexes_are_built_once_for_each_plan_object(app, monkeypatch):
     _, plan, _, _ = _state("<html><body><h1>Heading</h1><p>Body.</p></body></html>")
-    twin = replace(plan)  # Same hashes/content, a distinct verified DTO object.
     builds = []
     original = _block_translation._source_structure_index
 
@@ -1944,40 +1942,11 @@ def test_source_indexes_reuse_only_exact_plan_and_release_after_call(app, monkey
         return original(source_plan)
 
     monkeypatch.setattr(_block_translation, "_source_structure_index", build)
-    expected = structural_context_slot(plan, _window(plan))
-    builds.clear()
-
-    @_source_indexes.reuse_source_indexes
-    def twice(*, plan):
-        first = structural_context_slot(plan, _window(plan))
-        second = structural_context_slot(plan, _window(plan))
-        assert first == second
-        return first
-
-    @_source_indexes.reuse_source_indexes
-    def nested(*, plan):
-        assert twice(plan=plan) == expected
-        assert twice(plan=twin) == expected
-        assert twice(plan=plan) == expected
-
-    nested(plan=plan)
-    assert len(builds) == 2 and builds[0] is plan and builds[1] is twin
-    assert _source_indexes._scope.get() is None
-    assert twice(plan=plan) == expected
-    assert len(builds) == 3  # The completed outer scope retained no plaintext.
-
-
-def test_source_index_scope_is_released_on_exception(app):
-    _, plan, _, _ = _state()
-
-    @_source_indexes.reuse_source_indexes
-    def fail(*, plan):
-        _source_indexes.source_index(plan, "fixture", lambda: ("private",))
-        raise RuntimeError("stop-assembly")
-
-    with pytest.raises(RuntimeError, match="stop-assembly"):
-        fail(plan=plan)
-    assert _source_indexes._scope.get() is None
+    twin = replace(plan)  # Same hashes/content, a distinct verified DTO object.
+    expected = structural_context_slot(twin, _window(twin))
+    assert structural_context_slot(twin, _window(twin)) == expected
+    assert structural_context_slot(replace(plan), _window(plan)) == expected
+    assert len(builds) == 2 and builds[0] is twin and builds[1] is not twin
 
 
 def test_source_index_reuse_does_not_cache_mutable_active_translations(app, monkeypatch):
@@ -1996,7 +1965,6 @@ def test_source_index_reuse_does_not_cache_mutable_active_translations(app, monk
 
     monkeypatch.setattr(_sentence_precedent, "_units", units)
 
-    @_source_indexes.reuse_source_indexes
     def assemble(*, plan):
         assert exact_precedent_slot(record, plan=plan, window=window) is None
         assert _sentence_precedent.sentence_precedent_slot(

@@ -352,7 +352,7 @@ def test_changed_sentence_spans_keep_content_but_drop_the_anchor_map() -> None:
     fields = {
         field.name: getattr(old, field.name)
         for field in dataclasses.fields(old)
-        if field.name not in {"plan_hash", "contract_version"}
+        if field.init and field.name not in {"plan_hash", "contract_version"}
     }
     fields["blocks"] = (dataclasses.replace(block, anchors=(whole,)),)
     new = TranslationSourcePlan.create(**fields)

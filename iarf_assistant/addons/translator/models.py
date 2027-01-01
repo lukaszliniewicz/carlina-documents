@@ -172,6 +172,7 @@ class TranslationSegment(db.Model):
             "status",
             "order_index",
         ),
+        db.Index("ix_translation_segment_merged_into", "merged_into_id"),
     )
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     project_id = db.Column(
@@ -1084,6 +1085,7 @@ class TranslationTargetBlockRevision(db.Model):
             "block_id",
             "created_at",
         ),
+        db.Index("ix_translation_target_revision_parent", "parent_revision_id"),
     )
 
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -1944,6 +1946,8 @@ class TranslationWindowAttempt(db.Model):
         db.Index(
             "ix_translation_window_attempt_plan_created", "source_plan_id", "created_at"
         ),
+        db.Index("ix_translation_window_attempt_retry_of", "retry_of_attempt_id"),
+        db.Index("ix_translation_window_attempt_rebase_of", "rebase_of_attempt_id"),
     )
 
     id = db.Column(db.String(36), primary_key=True, default=lambda: str(uuid.uuid4()))

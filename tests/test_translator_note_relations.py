@@ -12,7 +12,6 @@ from iarf_assistant.addons.translator.block_contract import (
 from iarf_assistant.addons.translator.block_planner import plan_document_blocks
 from iarf_assistant.addons.translator.note_relations import (
     build_note_relations,
-    reuse_note_relations,
     window_blocks_are_linked,
 )
 
@@ -46,31 +45,14 @@ def _by_role(plan, role: str):
     return [block for block in plan.blocks if block.role == role]
 
 
-def test_note_relation_reuse_is_scoped_to_exact_plan_and_resets_after_failure():
-    first_plan = _plan('<html><body><p>First.</p></body></html>')
-    second_plan = _plan('<html><body><p>Second.</p></body></html>')
+def test_note_relations_are_built_once_for_each_plan():
+    first_plan = _plan("<html><body><p>First.</p></body></html>")
+    second_plan = _plan("<html><body><p>Second.</p></body></html>")
 
-    @reuse_note_relations
-    def assemble(*, plan, nested=None):
-        first = build_note_relations(plan)
-        if nested is not None:
-            assert assemble(plan=nested) is not first
-        assert build_note_relations(plan) is first
-        return first
+    first = build_note_relations(first_plan)
 
-    first = assemble(plan=first_plan, nested=second_plan)
-    assert assemble(plan=first_plan) is not first
-    assert build_note_relations(first_plan) is not first
-    failed = []
-
-    @reuse_note_relations
-    def fail(*, plan):
-        failed.append(build_note_relations(plan))
-        raise RuntimeError("assembly failed")
-
-    with pytest.raises(RuntimeError, match="assembly failed"):
-        fail(plan=first_plan)
-    assert build_note_relations(first_plan) is not failed[0]
+    assert build_note_relations(first_plan) is first
+    assert build_note_relations(second_plan) is not first
 
 
 def test_distinct_markers_and_repeated_target_use_target_identity() -> None:

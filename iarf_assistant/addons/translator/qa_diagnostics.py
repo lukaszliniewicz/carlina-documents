@@ -37,6 +37,7 @@ from .qa_patterns import (
 )
 from .review_records import qa_dispositions, record_qa_disposition
 from .scholarly_review import ScholarlyReviewError
+from .verified_cache import VerifiedCache
 from .working_glossary import snapshot_current_glossary_entries
 
 QA_CONTRACT = "translator-qa-diagnostics-v1"
@@ -74,6 +75,7 @@ _ALIGNMENT_LOGOGRAPHIC_SHARE = 0.25
 _ALIGNMENT_MIN_SOURCE_CHARS_LOGOGRAPHIC = 16
 _ALIGNMENT_MIN_REFERENCE_CHARS_LOGOGRAPHIC = 5
 MAX_SUGGESTIONS = 5
+MAX_JOINED_WORD_LETTERS = 64
 
 _CATEGORIES = (
     "integrity",
@@ -264,12 +266,15 @@ _LANGUAGE_DEFAULTS = {
 }
 
 
-_QA_BLOCK_CACHE_MAX = 8_192
+# More than the blocks of a long book: one pass over more would find nothing kept.
+_QA_BLOCK_CACHE_MAX = 32_768
 _QA_BLOCK_CACHE_MAX_FINDINGS_PER_BLOCK = 128
 _QA_BLOCK_CACHE: OrderedDict[
     tuple[Any, ...], tuple[dict[str, Any], ...]
 ] = OrderedDict()
 _QA_BLOCK_CACHE_LOCK = RLock()
+# The suggestions for a word, by the signature of the dictionary.
+_SUGGESTIONS: VerifiedCache[tuple[str, str], tuple[str, ...]] = VerifiedCache(50_000)
 
 
 def _qa_block_cache_get(key: tuple[Any, ...]) -> list[dict[str, Any]] | None:
@@ -610,7 +615,6 @@ class _EnchantDictionary:
         self.language: str | None = None
         self._dictionary: Any | None = None
         self._checks: dict[str, bool] = {}
-        self._suggestions: dict[str, tuple[str, ...]] = {}
         self.signature = _dictionary_signature(
             requested_language=language,
             selected_language=None,
@@ -666,16 +670,31 @@ class _EnchantDictionary:
         return self._checks[key]
 
     def suggest(self, word: str) -> tuple[str, ...]:
-        key = _spell_key(word)
-        if key not in self._suggestions:
+        key = (self.signature, _spell_key(word))
+        suggestions = _SUGGESTIONS.get(key)
+        if suggestions is None:
             try:
                 values = self._dictionary.suggest(word) if self._dictionary else []
             except Exception:
-                values = []
-            self._suggestions[key] = tuple(
+                return ()
+            suggestions = tuple(
                 item for item in values if isinstance(item, str) and item
             )[:MAX_SUGGESTIONS]
-        return self._suggestions[key]
+            _SUGGESTIONS.put(key, suggestions)
+        return suggestions
+
+
+def _reads_as_two_words(word: str, dictionary: _EnchantDictionary) -> bool:
+    """Say whether a space somewhere in the word would leave two known words.
+
+    Asking for suggestions takes about a thousand times as long as this.
+    """
+
+    return len(word) <= MAX_JOINED_WORD_LETTERS and any(
+        dictionary.check(word[:cut])
+        and (dictionary.check(rest := word[cut:]) or dictionary.check(rest.title()))
+        for cut in range(1, len(word))
+    )
 
 
 def _words(value: str) -> list[tuple[str, int, int]]:
@@ -1456,9 +1475,15 @@ def _linguistic_findings(
         if ignored or valid:
             continue
 
-        need_joined = include_tokens and joined_count < MAX_JOINED_FINDINGS_PER_BLOCK
         need_spelling = (
             include_spelling and spelling_count < MAX_SPELL_FINDINGS_PER_BLOCK
+        )
+        # Suggestions that are asked for anyway also name three words, or two of
+        # which one has an error.
+        need_joined = (
+            include_tokens
+            and joined_count < MAX_JOINED_FINDINGS_PER_BLOCK
+            and (need_spelling or _reads_as_two_words(word, target_dictionary))
         )
         suggestions = (
             target_dictionary.suggest(word) if need_joined or need_spelling else ()

@@ -9,9 +9,11 @@ provider, or persistent index is involved.
 from __future__ import annotations
 
 import unicodedata
-from collections import defaultdict
-from collections.abc import Mapping
+from array import array
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from math import ceil
 from typing import Any
 
 from sqlalchemy import select
@@ -73,7 +75,6 @@ class _SentenceUnit:
     text: str
     exact_key: str
     normalized: str
-    trigrams: frozenset[str]
 
     @property
     def identity(self) -> tuple[str, str]:
@@ -193,7 +194,6 @@ def _unit(block: TranslationBlock, anchor: Any) -> _SentenceUnit | None:
         text=text,
         exact_key=exact_key,
         normalized=normalized,
-        trigrams=_unique_character_trigrams(normalized),
     )
 
 
@@ -240,38 +240,74 @@ def _precedence_key(query: _SentenceUnit, candidate: _SentenceUnit) -> tuple[obj
     )
 
 
+class _SentenceIndex:
+    """Every sentence of a plan, by its exact wording and by its trigrams."""
+
+    def __init__(self, units: Iterable[_SentenceUnit]) -> None:
+        self.units = tuple(units)
+        self.by_exact_key: dict[str, list[_SentenceUnit]] = defaultdict(list)
+        self.by_trigram: dict[str, array[int]] = defaultdict(lambda: array("I"))
+        for number, unit in enumerate(self.units):
+            self.by_exact_key[unit.exact_key].append(unit)
+            for trigram in _unique_character_trigrams(unit.normalized):
+                self.by_trigram[trigram].append(number)
+
+    def likely(self, trigrams: frozenset[str], fewest: int) -> list[_SentenceUnit]:
+        """Return all units that share ``fewest`` of the trigrams, and a few others.
+
+        Common trigrams occur in most sentences. Without the commonest ones, such a
+        unit still has at least ``hits`` of the others.
+        """
+
+        hits = (fewest + 3) // 4
+        by_rarity = sorted(
+            trigrams, key=lambda trigram: len(self.by_trigram.get(trigram, ()))
+        )
+        found: Counter[int] = Counter()
+        for trigram in by_rarity[: len(trigrams) - fewest + hits]:
+            found.update(self.by_trigram.get(trigram, ()))
+        return [self.units[number] for number, count in found.items() if count >= hits]
+
+
+def _sentence_index(plan: TranslationSourcePlan) -> _SentenceIndex:
+    return source_index(
+        plan, "sentence-units-v1", lambda: _SentenceIndex(_units(plan.blocks))
+    )
+
+
 def _candidate_matches(
-    query: _SentenceUnit,
-    candidates: list[_SentenceUnit],
-    candidates_by_identity: Mapping[tuple[str, str], _SentenceUnit],
-    trigram_index: Mapping[str, list[_SentenceUnit]],
+    query: _SentenceUnit, index: _SentenceIndex, block_ids: Collection[str]
 ) -> list[tuple[_SentenceUnit, str, float]]:
+    """Match one sentence against those of the given blocks."""
+
     exact = [
         (candidate, "exact", 1.0)
-        for candidate in candidates
-        if candidate.exact_key == query.exact_key
+        for candidate in index.by_exact_key.get(query.exact_key, ())
+        if candidate.block.id in block_ids
     ]
-    exact_ids = {candidate.identity for candidate, _kind, _score in exact}
 
-    shared: dict[tuple[str, str], int] = defaultdict(int)
-    for trigram in query.trigrams:
-        for candidate in trigram_index.get(trigram, ()):
-            if candidate.identity not in exact_ids:
-                shared[candidate.identity] += 1
-    shortlist = [
-        (
-            candidates_by_identity[identity],
-            count,
-        )
-        for identity, count in shared.items()
-    ]
+    trigrams = _unique_character_trigrams(query.normalized)
+    # Dice similarity is highest for a candidate that has nothing but the shared
+    # trigrams. This is what even such a candidate needs to reach the threshold.
+    share = _APPROXIMATE_THRESHOLD / (2 - _APPROXIMATE_THRESHOLD)
+    fewest = max(1, ceil(len(trigrams) * share - 1e-6))
+    shortlist: list[tuple[_SentenceUnit, int, float]] = []
+    for candidate in index.likely(trigrams, fewest):
+        if (
+            candidate.block.id not in block_ids
+            or candidate.exact_key == query.exact_key
+        ):
+            continue
+        others = _unique_character_trigrams(candidate.normalized)
+        shared = len(trigrams & others)
+        if shared >= fewest:
+            similarity = 2.0 * shared / (len(trigrams) + len(others))
+            shortlist.append((candidate, shared, similarity))
     shortlist.sort(key=lambda item: (-item[1], *_precedence_key(query, item[0])))
     approximate = [
-        (candidate, "approximate", dice_similarity(query.normalized, candidate.normalized))
-        for candidate, _shared_count in shortlist[:_MAX_APPROXIMATE_CANDIDATES]
-    ]
-    approximate = [
-        item for item in approximate if item[2] >= _APPROXIMATE_THRESHOLD
+        (candidate, "approximate", similarity)
+        for candidate, _shared, similarity in shortlist[:_MAX_APPROXIMATE_CANDIDATES]
+        if similarity >= _APPROXIMATE_THRESHOLD
     ]
     exact.sort(key=lambda item: _precedence_key(query, item[0]))
     approximate.sort(key=lambda item: (-item[2], *_precedence_key(query, item[0])))
@@ -447,32 +483,15 @@ def sentence_precedent_slot(
     if not selected_units:
         return None
 
-    active_candidate_block_ids = _active_candidate_block_ids(source_plan)
-    candidate_units = [
-        item
-        for item in source_index(
-            plan, "sentence-units-v1", lambda: tuple(_units(plan.blocks)),
-        )
-        if item.block.id not in selected_ids
-        and item.block.id in active_candidate_block_ids
-    ]
-    if not candidate_units:
+    translated_block_ids = _active_candidate_block_ids(source_plan) - selected_ids
+    if not translated_block_ids:
         return None
-    candidates_by_identity = {item.identity: item for item in candidate_units}
-    trigram_index: dict[str, list[_SentenceUnit]] = defaultdict(list)
-    for candidate in candidate_units:
-        for trigram in candidate.trigrams:
-            trigram_index[trigram].append(candidate)
+    sentences = _sentence_index(plan)
 
     candidate_matches: dict[tuple[str, str], list[tuple[_SentenceUnit, str, float]]] = {}
     verification_block_ids: list[str] = []
     for query in selected_units:
-        matches = _candidate_matches(
-            query,
-            candidate_units,
-            candidates_by_identity,
-            trigram_index,
-        )
+        matches = _candidate_matches(query, sentences, translated_block_ids)
         candidate_matches[query.identity] = matches
         for candidate, _kind, _similarity in matches:
             if candidate.block.id not in verification_block_ids:
@@ -676,24 +695,10 @@ def sentence_precedent_v2_slot(
     if not selected_units:
         return None
 
-    active_candidate_block_ids = _active_candidate_block_ids(source_plan)
-    candidate_units = [
-        item
-        for item in source_index(
-            plan,
-            "sentence-units-v1",
-            lambda: tuple(_units(plan.blocks)),
-        )
-        if item.block.id not in selected_ids
-        and item.block.id in active_candidate_block_ids
-    ]
-    if not candidate_units:
+    translated_block_ids = _active_candidate_block_ids(source_plan) - selected_ids
+    if not translated_block_ids:
         return None
-    candidates_by_identity = {item.identity: item for item in candidate_units}
-    trigram_index: dict[str, list[_SentenceUnit]] = defaultdict(list)
-    for candidate in candidate_units:
-        for trigram in candidate.trigrams:
-            trigram_index[trigram].append(candidate)
+    sentences = _sentence_index(plan)
 
     candidate_matches: dict[
         tuple[str, str], list[tuple[_SentenceUnit, str, float]]
@@ -701,12 +706,7 @@ def sentence_precedent_v2_slot(
     verification_block_ids: list[str] = []
     verification_truncated = False
     for query in selected_units:
-        matches = _candidate_matches(
-            query,
-            candidate_units,
-            candidates_by_identity,
-            trigram_index,
-        )
+        matches = _candidate_matches(query, sentences, translated_block_ids)
         candidate_matches[query.identity] = matches
         for candidate, _kind, _similarity in matches:
             if candidate.block.id not in verification_block_ids:

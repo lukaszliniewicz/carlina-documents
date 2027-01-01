@@ -588,17 +588,23 @@ def _block_size(block: TranslationBlock) -> int:
     return len(canonical_json(_analysis_source_block(block)).encode("utf-8"))
 
 
+def _listed_size(block: TranslationBlock) -> int:
+    """What one block adds to a scope: its ID in the list, a comma and its text."""
+
+    return len(canonical_json(block.id).encode("utf-8")) + 1 + _block_size(block)
+
+
+def _path_size(path: Sequence[HeadingPathEntry]) -> int:
+    """Size of a scope without its blocks; the last block has no comma."""
+
+    empty = {"blocks": [], "heading_path": [item.to_dict() for item in path]}
+    return len(canonical_json(empty).encode("utf-8")) - 1
+
+
 def _scope_size(
     blocks: Sequence[TranslationBlock], path: Sequence[HeadingPathEntry]
 ) -> int:
-    return len(
-        canonical_json(
-            {
-                "blocks": [block.id for block in blocks],
-                "heading_path": [item.to_dict() for item in path],
-            }
-        ).encode("utf-8")
-    ) + sum(_block_size(block) for block in blocks)
+    return _path_size(path) + sum(_listed_size(block) for block in blocks)
 
 
 def build_analysis_scopes(
@@ -643,45 +649,51 @@ def build_analysis_scopes(
     if current:
         groups.append(current)
 
-    raw_parts: list[tuple[list[TranslationBlock], tuple[HeadingPathEntry, ...]]] = []
+    raw_parts: list[
+        tuple[list[TranslationBlock], tuple[HeadingPathEntry, ...], int]
+    ] = []
     heading_history: list[HeadingPathEntry] = []
     for group in groups:
         group_heading_history = list(heading_history)
         pending: list[TranslationBlock] = []
+        pending_size = 0
         pending_path: tuple[HeadingPathEntry, ...] = tuple(group_heading_history)
         for block in group:
+            size = _listed_size(block)
             if block.role == "heading":
                 group_heading_history.append(_heading_entry(block))
-            candidate = [*pending, block]
             path = tuple(group_heading_history[-MAX_HEADING_PATH:])
-            if _scope_size(candidate, path) + context_bytes <= max_input_bytes:
+            room = max_input_bytes - context_bytes - _path_size(path)
+            if pending_size + size <= room:
                 if not pending:
                     pending_path = path
-                pending = candidate
+                pending.append(block)
+                pending_size += size
                 continue
             if not pending:
                 raise BlockContractError("analysis-oversized-block")
-            raw_parts.append((pending, pending_path))
+            raw_parts.append((pending, pending_path, pending_size))
             pending = [block]
+            pending_size = size
             pending_path = path
-            if _scope_size(pending, pending_path) + context_bytes > max_input_bytes:
+            if size > room:
                 raise BlockContractError("analysis-oversized-block")
         if pending:
             # A heading boundary is a quality boundary.  Do not infer a level
             # for it, but retain it as the current ordered context for later
             # parts of the same section.
-            raw_parts.append((pending, pending_path))
+            raw_parts.append((pending, pending_path, pending_size))
         heading_history = group_heading_history[-MAX_HEADING_PATH:]
 
     scopes: list[AnalysisScope] = []
-    for index, (part, path) in enumerate(raw_parts, 1):
+    for index, (part, path, size) in enumerate(raw_parts, 1):
         scopes.append(
             AnalysisScope(
                 source_plan_hash=plan.plan_hash,
                 part_index=index,
                 block_ids=tuple(block.id for block in part),
                 heading_path=path,
-                source_bytes=_scope_size(part, path),
+                source_bytes=_path_size(path) + size,
             )
         )
     return tuple(scopes)

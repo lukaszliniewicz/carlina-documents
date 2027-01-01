@@ -302,6 +302,26 @@ def test_linguistic_qa_detects_join_split_leakage_and_spelling():
     assert all(item["source_pages"] == [7] for item in findings)
 
 
+def test_three_joined_words_are_named_when_suggestions_are_asked_for():
+    def joined(**options):
+        return [item["code"] for item in _linguistic_findings(
+            workspace=SimpleNamespace(record=SimpleNamespace(id="plan-1")),
+            pages={"block-1": [7]},
+            block=SimpleNamespace(id="block-1", order=1, role="paragraph"),
+            target_version=1, source_text="Im Haus.", target_text="inthehouse tehcat",
+            target_dictionary=_Dictionary(
+                "en_US", {"in", "the", "house", "cat"},
+                {"inthehouse": ("in the house",), "tehcat": ("the cat",)},
+            ),
+            source_dictionary=_Dictionary("de_DE", set()),
+            accepted_words=set(), **options,
+        ) if item["code"] == "joined-token"]
+
+    assert len(joined()) == 2
+    # Alone, the check looks only for two words: suggestions take far longer.
+    assert joined(include_spelling=False) == []
+
+
 def test_disabling_spelling_keeps_token_and_language_checks():
     workspace = SimpleNamespace(record=SimpleNamespace(id="plan-1"))
     block = SimpleNamespace(id="block-1", order=1, role="paragraph")

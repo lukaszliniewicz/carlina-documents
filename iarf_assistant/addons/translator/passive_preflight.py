@@ -401,7 +401,7 @@ def _analysis(
     errors: list[dict[str, Any]] = []
     try:
         if numbers is not None:
-            read_findings(response, numbers)
+            read_findings(response, numbers, whole="parts" in packet)
         elif "map_results" in packet:
             parse_analysis_reduce_result(
                 response.get("content"),

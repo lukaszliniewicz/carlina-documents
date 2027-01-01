@@ -7,11 +7,11 @@ members, or rewrite/replan source markup.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextvars import ContextVar
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import wraps
 from html import unescape
+from itertools import accumulate
 from types import MappingProxyType
 from urllib.parse import unquote, urlsplit
 
@@ -23,6 +23,7 @@ from .block_planner import (
     _source_offsets,
     _Text,
 )
+from .source_indexes import source_index
 
 NOTE_RELATION_REASONS = frozenset(
     {
@@ -90,41 +91,6 @@ class NoteRelations:
                 }
             ),
         )
-
-
-@dataclass(slots=True)
-class _RelationScope:
-    plan: TranslationSourcePlan
-    relations: NoteRelations | None = None
-
-
-_relation_scope: ContextVar[_RelationScope | None] = ContextVar(
-    "translator_note_relation_scope", default=None
-)
-
-
-def reuse_note_relations[**P, R](function: Callable[P, R]) -> Callable[P, R]:
-    """Reuse pure source parsing inside one keyword-plan assembly call.
-
-    Nested packet fits share only the exact immutable plan object. No index
-    survives the outer call, and mutable target state is never cached here.
-    """
-
-    @wraps(function)
-    def scoped(*args: P.args, **kwargs: P.kwargs) -> R:
-        plan = kwargs.get("plan")
-        existing = _relation_scope.get()
-        if not isinstance(plan, TranslationSourcePlan) or (
-            existing is not None and existing.plan is plan
-        ):
-            return function(*args, **kwargs)
-        token = _relation_scope.set(_RelationScope(plan))
-        try:
-            return function(*args, **kwargs)
-        finally:
-            _relation_scope.reset(token)
-
-    return scoped
 
 
 def _attribute(node: _Node, name: str) -> str | None:
@@ -195,66 +161,64 @@ def _source_order(block: TranslationBlock) -> tuple[int, int, str, str]:
     return (block.source_start, block.source_end, block.locator, block.id)
 
 
-def _containing_block(
-    node: _Node, blocks: Sequence[TranslationBlock]
-) -> TranslationBlock | None:
-    end = node.end
-    if end is None:
-        return None
-    containing = [
-        block
-        for block in blocks
-        if block.source_start <= node.start and end <= block.source_end
-    ]
-    if not containing:
-        return None
-    return min(
-        containing,
-        key=lambda block: (
-            block.source_end - block.source_start,
-            block.source_start,
-            block.source_end,
-            block.id,
-        ),
+def _extent(block: TranslationBlock) -> tuple[int, int, int, str]:
+    return (
+        block.source_end - block.source_start,
+        block.source_start,
+        block.source_end,
+        block.id,
     )
 
 
-def _note_blocks(
-    target: _Node, blocks: Sequence[TranslationBlock]
-) -> tuple[TranslationBlock, ...]:
-    end = target.end
-    if end is None:
-        return ()
-    contained = [
-        block
-        for block in blocks
-        if block.role == "note_body"
-        and target.start <= block.source_start
-        and block.source_end <= end
-    ]
-    if contained:
-        return tuple(sorted(contained, key=_source_order))
+class _BlocksByPosition:
+    """Find the blocks around or inside a source element without reading them all."""
 
-    # A semantic note target can be an inline element nested in one planner
-    # block.  Include that one block only when the planner already classified
-    # it as note_body; an ordinary containing paragraph is unrelated prose.
-    enclosing = [
-        block
-        for block in blocks
-        if block.source_start <= target.start and end <= block.source_end
-    ]
-    if not enclosing:
-        return ()
-    nearest = min(
-        enclosing,
-        key=lambda block: (
-            block.source_end - block.source_start,
-            block.source_start,
-            block.source_end,
-            block.id,
-        ),
-    )
-    return (nearest,) if nearest.role == "note_body" else ()
+    def __init__(self, blocks: Iterable[TranslationBlock]) -> None:
+        self._blocks = sorted(blocks, key=_source_order)
+        self._starts = [block.source_start for block in self._blocks]
+        # The furthest end among the blocks up to each position.
+        self._reach = list(accumulate((b.source_end for b in self._blocks), max))
+
+    def around(self, node: _Node) -> TranslationBlock | None:
+        """Return the smallest block that holds the whole element."""
+
+        end = node.end
+        if end is None:
+            return None
+        nearest: TranslationBlock | None = None
+        for index in range(bisect_right(self._starts, node.start) - 1, -1, -1):
+            block = self._blocks[index]
+            if self._reach[index] < end or (
+                nearest is not None
+                and end - block.source_start
+                > nearest.source_end - nearest.source_start
+            ):
+                break
+            if block.source_end >= end and (
+                nearest is None or _extent(block) < _extent(nearest)
+            ):
+                nearest = block
+        return nearest
+
+    def notes_in(self, target: _Node) -> tuple[TranslationBlock, ...]:
+        end = target.end
+        if end is None:
+            return ()
+        first = bisect_left(self._starts, target.start)
+        last = bisect_right(self._starts, end)
+        contained = tuple(
+            block
+            for block in self._blocks[first:last]
+            if block.role == "note_body" and block.source_end <= end
+        )
+        if contained:
+            return contained
+
+        # A semantic note target can be an inline element nested in one planner
+        # block.  Include that one block only when the planner already classified
+        # it as note_body; an ordinary containing paragraph is unrelated prose.
+        nearest = self.around(target)
+        return (nearest,) if nearest and nearest.role == "note_body" else ()
 
 
 def _resolve_fragment(href: str | None) -> tuple[str | None, str | None]:
@@ -278,19 +242,16 @@ def _resolve_fragment(href: str | None) -> tuple[str | None, str | None]:
 
 
 def build_note_relations(plan: TranslationSourcePlan) -> NoteRelations:
-    """Build direct source note relationships from one immutable source plan."""
+    """Return the direct source note relationships of one immutable plan."""
 
-    scope = _relation_scope.get()
-    if scope is not None and scope.plan is plan:
-        if scope.relations is None:
-            scope.relations = _build_note_relations(plan)
-        return scope.relations
-    return _build_note_relations(plan)
+    return source_index(
+        plan, "note-relations-v1", lambda: _build_note_relations(plan)
+    )
 
 
 def _build_note_relations(plan: TranslationSourcePlan) -> NoteRelations:
     nodes = _source_nodes(plan)
-    blocks = tuple(plan.blocks)
+    blocks = _BlocksByPosition(plan.blocks)
     nodes_by_id: dict[str, list[_Node]] = {}
     for node in nodes:
         target_id = _target_id(node)
@@ -309,7 +270,7 @@ def _build_note_relations(plan: TranslationSourcePlan) -> NoteRelations:
     ]
     anchors.sort(key=lambda node: (node.start, node.end or node.start))
     for anchor in anchors:
-        owner = _containing_block(anchor, blocks)
+        owner = blocks.around(anchor)
         if owner is None:
             continue
         fragment, failure = _resolve_fragment(anchor.attr("href"))
@@ -337,7 +298,7 @@ def _build_note_relations(plan: TranslationSourcePlan) -> NoteRelations:
                 NoteRelationDiagnostic(label=label, reason="unmapped_note")
             )
             continue
-        note_blocks = _note_blocks(target, blocks)
+        note_blocks = notes.get(fragment) or blocks.notes_in(target)
         if not note_blocks:
             unresolved.setdefault(owner.id, []).append(
                 NoteRelationDiagnostic(label=label, reason="unmapped_note")
@@ -409,6 +370,5 @@ __all__ = [
     "NoteRelationDiagnostic",
     "NoteRelations",
     "build_note_relations",
-    "reuse_note_relations",
     "window_blocks_are_linked",
 ]

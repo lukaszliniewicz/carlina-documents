@@ -7,8 +7,9 @@ time. They never assemble target text for an entire source plan.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 from ...extensions import db
@@ -46,6 +47,7 @@ SEGMENT_CONTEXT_CONTRACT_VERSION = "translation-segment-context-v2"
 SEGMENT_CONTINUITY_CONTRACT_VERSION = "translation-segment-continuity-v2"
 _MAX_CONTEXT_BYTES = 6_000
 _MAX_CONTEXT_GROUPS = 3
+_PREDECESSORS_AT_ONCE = 32
 _PROSE_ROLES = frozenset(
     {
         "paragraph",
@@ -263,12 +265,14 @@ def verified_aligned_block(
 def _predecessor_candidates(
     plan: TranslationSourcePlan,
     before_block: TranslationBlock,
-) -> tuple[TranslationBlock, ...]:
+) -> Iterator[TranslationBlock]:
+    """Yield the earlier prose blocks, the nearest first."""
+
     note_mode = before_block.role == "note_body"
     eligible_roles = _PROSE_ROLES | ({"note_body"} if note_mode else set())
-    return tuple(
+    return (
         block
-        for block in plan.blocks
+        for block in reversed(plan.blocks)
         if block.order < before_block.order
         and block.role in eligible_roles
         and eligible_context_text(normalize_context_text(block.projection))
@@ -394,6 +398,57 @@ def _unavailable(
     return result
 
 
+def _nearest_active_pair(
+    source_plan_record: SourcePlanRecord,
+    candidates: tuple[TranslationBlock, ...],
+    *,
+    whole_plan: bool = False,
+) -> (
+    tuple[
+        TranslationBlock, TranslationTargetBlockActive, TranslationTargetAlignmentActive
+    ]
+    | None
+):
+    """Return the first candidate that has an active translation."""
+
+    def ids(model: Any) -> list[Any]:
+        if whole_plan:
+            return []
+        return [model.block_id.in_([block.id for block in candidates])]
+
+    with db.session.no_autoflush:
+        target_rows = (
+            db.session.query(TranslationTargetBlockActive)
+            .populate_existing()
+            .filter(
+                TranslationTargetBlockActive.source_plan_id == source_plan_record.id,
+                *ids(TranslationTargetBlockActive),
+            )
+            .all()
+        )
+        alignment_rows = (
+            db.session.query(TranslationTargetAlignmentActive)
+            .populate_existing()
+            .filter(
+                TranslationTargetAlignmentActive.source_plan_id
+                == source_plan_record.id,
+                *ids(TranslationTargetAlignmentActive),
+            )
+            .all()
+        )
+    targets = {row.block_id: row for row in target_rows}
+    alignments = {row.block_id: row for row in alignment_rows}
+    for candidate in candidates:
+        pointer = targets.get(candidate.id)
+        alignment_pointer = alignments.get(candidate.id)
+        if pointer is None and alignment_pointer is None:
+            continue
+        if pointer is None or alignment_pointer is None:
+            raise BlockContractError("segment-context-active-pair")
+        return candidate, pointer, alignment_pointer
+    return None
+
+
 def context_before_block(
     source_plan_record: SourcePlanRecord,
     *,
@@ -419,42 +474,15 @@ def context_before_block(
         raise BlockContractError("segment-context-before-block")
     payload = _base_payload(source_plan_record, plan, before_block)
     candidates = _predecessor_candidates(plan, before_block)
-    if not candidates:
+    # The nearest translated block is usually close. If not, one look at all of them.
+    nearby = tuple(islice(candidates, _PREDECESSORS_AT_ONCE))
+    if not nearby:
         return _unavailable(payload, "no_relevant_predecessor")
-
-    candidate_ids = tuple(block.id for block in candidates)
-    active_session = db.session
-    with active_session.no_autoflush:
-        target_rows = (
-            active_session.query(TranslationTargetBlockActive)
-            .populate_existing()
-            .filter(
-                TranslationTargetBlockActive.source_plan_id == source_plan_record.id,
-                TranslationTargetBlockActive.block_id.in_(candidate_ids),
-            )
-            .all()
+    selected_pair = _nearest_active_pair(source_plan_record, nearby)
+    if selected_pair is None and (others := tuple(candidates)):
+        selected_pair = _nearest_active_pair(
+            source_plan_record, others, whole_plan=True
         )
-        alignment_rows = (
-            active_session.query(TranslationTargetAlignmentActive)
-            .populate_existing()
-            .filter(
-                TranslationTargetAlignmentActive.source_plan_id == source_plan_record.id,
-                TranslationTargetAlignmentActive.block_id.in_(candidate_ids),
-            )
-            .all()
-        )
-    targets = {row.block_id: row for row in target_rows}
-    alignments = {row.block_id: row for row in alignment_rows}
-    selected_pair: tuple[TranslationBlock, TranslationTargetBlockActive, TranslationTargetAlignmentActive] | None = None
-    for candidate in reversed(candidates):
-        pointer = targets.get(candidate.id)
-        alignment_pointer = alignments.get(candidate.id)
-        if pointer is None and alignment_pointer is None:
-            continue
-        if pointer is None or alignment_pointer is None:
-            raise BlockContractError("segment-context-active-pair")
-        selected_pair = (candidate, pointer, alignment_pointer)
-        break
     if selected_pair is None:
         return _unavailable(payload, "no_translated_relevant_predecessor")
 

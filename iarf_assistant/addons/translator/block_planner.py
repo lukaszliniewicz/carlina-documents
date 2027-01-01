@@ -11,10 +11,11 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from html import unescape
-from itertools import pairwise
+from itertools import groupby, pairwise
 
 from carlina.core.semantic_html import (
     SAFE_LANGUAGE_RE,
@@ -943,6 +944,64 @@ def _build_projection(
     return "".join(pieces), tuple(result)
 
 
+def _direct_run_parts(
+    namespace: uuid.UUID,
+    runs: list[tuple[str, _Node, list[_Text]]],
+    html: str,
+    candidate_ids: set[int],
+    *,
+    narrow_span: bool,
+) -> Iterator[tuple[list[SourceSlot], tuple[ProtectedInlineToken, ...]]]:
+    """Find the line breaks and the inline tokens of every run of direct prose.
+
+    A void element belongs to the run that it stands in. Any other element belongs
+    to each run that has a text inside it. The elements of a parent are read once for
+    all its runs, because one parent can hold a whole book.
+    """
+
+    for _parent_id, group in groupby(runs, key=lambda item: id(item[1])):
+        siblings = list(group)
+        parent = siblings[0][1]
+        begins = [run[0].start for _, _, run in siblings]
+        ends = [run[-1].end for _, _, run in siblings]
+        texts = [
+            (text.start, text.end, index)
+            for index, (_, _, run) in enumerate(siblings)
+            for text in run
+        ]
+        text_starts = [start for start, _, _ in texts]
+        text_ends = [end for _, end, _ in texts]
+        breaks: list[list[SourceSlot]] = [[] for _ in siblings]
+        tokens: list[list[ProtectedInlineToken]] = [[] for _ in siblings]
+
+        def around(start: int, end: int) -> list[int]:
+            index = bisect_right(begins, start) - 1
+            return [index] if index >= 0 and end <= ends[index] else []
+
+        for slot in _break_slots(namespace, parent, html, narrow_span=narrow_span):
+            for index in around(slot.raw_start, slot.raw_end):
+                breaks[index].append(slot)
+        found = _inline_tokens(namespace, parent, html, parent, candidate_ids)
+        bounds: dict[str, tuple[int, int]] = {}
+        for token in found:
+            start, end = bounds.get(token.element_id, (token.raw_start, token.raw_end))
+            bounds[token.element_id] = (
+                min(start, token.raw_start),
+                max(end, token.raw_end),
+            )
+        for token in found:
+            start, end = bounds[token.element_id]
+            enclosed = texts[
+                bisect_left(text_starts, start) : bisect_right(text_ends, end)
+            ]
+            owners = {index for _, _, index in enclosed}
+            if token.kind == "void":
+                owners.update(around(token.raw_start, token.raw_end))
+            for index in owners:
+                tokens[index].append(token)
+        yield from zip(breaks, map(tuple, tokens), strict=True)
+
+
 def _break_slots(
     namespace: uuid.UUID, node: _Node, html: str, *, narrow_span: bool = False
 ) -> list[SourceSlot]:
@@ -1711,49 +1770,28 @@ def _legacy_text_blocks(
                         block_id=block_id,
                     )
                 )
-    for key, parent, run in direct_runs:
+    # Only a slot of its own text can make a run a block.
+    written_runs = [
+        (key, parent, run)
+        for key, parent, run in direct_runs
+        if any(slot.disposition == "translatable" for slot in direct_slots[key])
+    ]
+    run_parts = _direct_run_parts(
+        namespace,
+        written_runs,
+        html,
+        candidate_ids,
+        narrow_span=planner_version == BLOCK_PLANNER_V3,
+    )
+    for (key, parent, run), (breaks, tokens) in zip(
+        written_runs, run_parts, strict=True
+    ):
         first, last = run[0], run[-1]
-        slots = direct_slots[key] + [
-            slot
-            for slot in _break_slots(
-                namespace, parent, html,
-                narrow_span=planner_version == BLOCK_PLANNER_V3,
-            )
-            if first.start <= slot.raw_start and slot.raw_end <= last.end
-        ]
-        if not slots or not any(slot.disposition == "translatable" for slot in slots):
-            continue
+        slots = direct_slots[key] + breaks
         projection, projected_slots = _build_projection(slots, html)
         if not projection:
             continue
         block_id = str(uuid.uuid5(namespace, f"block:direct:{key}:{first.start}"))
-        all_tokens = _inline_tokens(
-            namespace, parent, html, parent, candidate_ids
-        )
-        run_spans = [(text.start, text.end) for text in run]
-        element_bounds: dict[str, tuple[int, int]] = {}
-        for token in all_tokens:
-            start, end = element_bounds.get(
-                token.element_id, (token.raw_start, token.raw_end)
-            )
-            element_bounds[token.element_id] = (
-                min(start, token.raw_start),
-                max(end, token.raw_end),
-            )
-        tokens = tuple(
-            token
-            for token in all_tokens
-            if (
-                token.kind == "void"
-                and first.start <= token.raw_start
-                and token.raw_end <= last.end
-            )
-            or any(
-                token_start <= text_start and text_end <= token_end
-                for text_start, text_end in run_spans
-                for token_start, token_end in [element_bounds[token.element_id]]
-            )
-        )
         source_start = min([first.start, *(token.raw_start for token in tokens)])
         source_end = max([last.end, *(token.raw_end for token in tokens)])
         direct_role = (

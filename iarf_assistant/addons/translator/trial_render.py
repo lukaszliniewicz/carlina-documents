@@ -18,7 +18,6 @@ from .block_contract import (
     TranslationSourcePlan,
 )
 from .compact_markup import source_candidate
-from .source_indexes import shared_source_indexes
 from .target_contract import TargetBlockCandidate, structural_fingerprint
 from .target_rendering import (
     overlapping_blocks,
@@ -114,13 +113,12 @@ def block_problem(
 def source_as_translation(plan: TranslationSourcePlan) -> str:
     """Assemble the document of a translation that changes no word."""
 
-    with shared_source_indexes(plan):
-        candidates: Mapping[str, TargetBlockCandidate] = {
-            block.id: _echo(plan, block) for block in plan.blocks
-        }
-        return render_target_document(
-            plan, _TRIAL_ID, candidates, target_language=_LANGUAGE
-        )
+    candidates: Mapping[str, TargetBlockCandidate] = {
+        block.id: _echo(plan, block) for block in plan.blocks
+    }
+    return render_target_document(
+        plan, _TRIAL_ID, candidates, target_language=_LANGUAGE
+    )
 
 
 def _declares_mark(tag: Tag) -> bool:
@@ -151,18 +149,17 @@ def _has_empty_note(document: str) -> bool:
 def export_problem(plan: TranslationSourcePlan) -> ExportProblem | None:
     """Return what would stop the export of this document, or ``None``."""
 
-    with shared_source_indexes(plan):
-        try:
-            if _has_empty_note(source_as_translation(plan)):
-                return ExportProblem("target-document-note-empty")
-        except _RENDER_ERRORS as error:
-            if getattr(error, "code", None) == "target-document-block-overlap":
-                return _problem(error, overlapping_blocks(plan))
-            for block in plan.blocks:
-                problem = block_problem(plan, block)
-                if problem is not None:
-                    return problem
-            return _problem(error, ())
+    try:
+        if _has_empty_note(source_as_translation(plan)):
+            return ExportProblem("target-document-note-empty")
+    except _RENDER_ERRORS as error:
+        if getattr(error, "code", None) == "target-document-block-overlap":
+            return _problem(error, overlapping_blocks(plan))
+        for block in plan.blocks:
+            problem = block_problem(plan, block)
+            if problem is not None:
+                return problem
+        return _problem(error, ())
     return None
 
 

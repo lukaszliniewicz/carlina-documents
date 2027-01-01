@@ -12,7 +12,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
@@ -1014,6 +1014,10 @@ class TranslationSourcePlan:
     coverage: CoverageWitness
     plan_hash: str
     contract_version: str = SOURCE_PLAN_CONTRACT_VERSION
+    # Lookups derived from the plan; see ``source_indexes``.
+    indexes: dict[str, object] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if self.contract_version != SOURCE_PLAN_CONTRACT_VERSION:

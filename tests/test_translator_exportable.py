@@ -312,7 +312,6 @@ def test_a_large_book_builds_each_index_once(monkeypatch):
     monkeypatch.setattr(source_indexes, "source_index", count)
     plan = _plan("".join(f"<p>Text {number}.</p>" for number in range(40)))
     candidates = _candidates(plan)
-    built.clear()
     target_rendering.render_target_document(
         plan, "plan-1", candidates, target_language="fr"
     )

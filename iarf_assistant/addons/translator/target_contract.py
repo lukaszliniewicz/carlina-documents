@@ -260,14 +260,12 @@ def structural_fingerprint(plan: TranslationSourcePlan, block: TranslationBlock)
     Source strings are represented by their existing hashes; neither candidate
     DTOs nor finding objects need to carry source text.
 
-    Validation is indexed: the same-plan invocation-local ``block-map-v1``
-    narrows membership to one ID lookup plus one dataclass equality check,
-    preserving the exact ``block in plan.blocks`` accept/reject semantics.
-    Digests are memoized lazily per block ID inside the same-plan
-    invocation-local scope only. No fingerprint is precomputed for blocks that
-    are never requested, warm entries never mask same-ID altered content
-    (equality is checked before any memo hit), and nothing is retained beyond
-    the outer assembly invocation or shared across plans.
+    Validation is indexed: the block map of the plan narrows membership to one
+    ID lookup plus one dataclass equality check, preserving the exact
+    ``block in plan.blocks`` accept/reject semantics. Digests are kept with the
+    plan, per block ID. No fingerprint is precomputed for blocks that are never
+    requested, and warm entries never mask same-ID altered content (equality is
+    checked before any memo hit).
     """
 
     from .source_indexes import source_index

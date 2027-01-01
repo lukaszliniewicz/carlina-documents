@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
 from content_storage_support import bind_content_policy
 from flask import Flask
 
@@ -132,6 +133,32 @@ def test_context_returns_only_the_last_three_complete_groups(app):
         "revision_record_hash",
         "active_pointer_version",
     }
+
+
+def test_a_distant_translation_is_found_with_few_questions_to_the_database(app):
+    paragraphs = "".join(f"<p>Paragraph number {n} of the book.</p>" for n in range(200))
+    project, plan, record, _operation = _state(f"<html><body>{paragraphs}</body></html>")
+    asked: list[str] = []
+
+    def ask():
+        asked.clear()
+        return context_before_block(
+            record, plan=plan, before_block_id=plan.blocks[-1].id
+        )
+
+    def note(_connection, _cursor, statement, *_rest):
+        asked.append(statement)
+
+    event.listen(db.engine, "before_cursor_execute", note)
+    try:
+        assert ask()["reason"] == "no_translated_relevant_predecessor"
+        assert len(asked) <= 6
+        _seed_target_for_slot(project, plan, record, plan.blocks[2], "Akapit drugi.")
+        found = ask()
+    finally:
+        event.remove(db.engine, "before_cursor_execute", note)
+    assert found["available"] is True
+    assert found["predecessor"]["block_id"] == plan.blocks[2].id
 
 
 def test_context_skips_navigation_roles_and_keeps_merged_groups_whole(app):

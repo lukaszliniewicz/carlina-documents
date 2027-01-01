@@ -312,6 +312,15 @@ def test_the_whole_of_a_very_long_book_can_be_read_back() -> None:
     with pytest.raises(numbered.FindingsError, match="analysis-answer-too-long"):
         numbered.read_findings(findings, numbers)
 
+    shown = {"parts": [{"part": 1, "blocks": [1, len(blocks)]}]}
+    request = {
+        "source": "translator_block_analysis",
+        "messages": [{"role": "user", "content": json.dumps(shown)}],
+    }
+    answer = {"content": json.dumps(findings), "finish_reason": "stop"}
+    checked = preflight.preflight_completion(request, answer)
+    assert checked["validation_errors"] == []
+
     transport, response_format = analysis._reduce_transport(PHASE)
     packet = {
         "input": {
@@ -348,6 +357,24 @@ def test_many_parts_are_put_together_without_a_model() -> None:
     (term,) = whole.glossary_proposals
     assert term["target_term"] == "idea"
     assert len(term["source_block_ids"]) == 20
+
+
+def test_many_short_paragraphs_leave_no_part_out() -> None:
+    parts = [
+        "\n\n".join(f"Partie {index}, {item}." for item in range(150))
+        for index in range(14)
+    ]
+    summary = numbered._first_paragraphs("\n\n".join(parts))
+    assert len(summary.encode()) <= 16_384
+    assert all(f"Partie {index}," in summary for index in range(14))
+
+    uneven = [
+        "\n\n".join([f"Partie {index}. " + "x" * 200, "y"] * 18) for index in range(5)
+    ]
+    summary = numbered._first_paragraphs("\n\n".join([*uneven, "Enfin."]))
+    assert len(summary.encode()) <= 16_384
+    assert summary.endswith("Enfin.")
+    assert all(f"Partie {index}." in summary for index in range(5))
 
 
 def test_a_term_with_two_meanings_keeps_both() -> None:

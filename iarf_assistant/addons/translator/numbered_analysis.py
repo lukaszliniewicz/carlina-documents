@@ -548,19 +548,24 @@ def _first(items: Sequence[Any], budget: int) -> list[Any]:
 
 
 def _first_paragraphs(summary: str) -> str:
-    """Give every part of a long summary the same room."""
+    """Give every part of a long summary the same room, or leave some out evenly."""
 
     if _bytes(summary) <= _ARTIFACT_SUMMARY_BYTES:
         return summary
     parts = summary.split("\n\n")
-    room = max(_ARTIFACT_SUMMARY_BYTES // len(parts) - 8, 1)
-    short = "\n\n".join(
+    room = max(_ARTIFACT_SUMMARY_BYTES // len(parts) - 8, 200)
+    short_parts = [
         part
         if _bytes(part) <= room
         else part.encode("utf-8")[: room - 4].decode("utf-8", "ignore") + "\u2026"
         for part in parts
+    ]
+    # Paragraphs differ in length, so what a step leaves is measured.
+    return next(
+        short
+        for step in range(1, len(parts) + 1)
+        if _bytes(short := "\n\n".join(short_parts[::step])) <= _ARTIFACT_SUMMARY_BYTES
     )
-    return short.encode("utf-8")[:_ARTIFACT_SUMMARY_BYTES].decode("utf-8", "ignore")
 
 
 # --- Parts of a book ---

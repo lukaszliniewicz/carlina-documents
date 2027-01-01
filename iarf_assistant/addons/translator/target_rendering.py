@@ -52,7 +52,6 @@ from .block_planner import (
     _source_offsets,
     _Text,
 )
-from .source_indexes import shared_source_indexes
 from .source_language import primary_language
 from .source_plan_corrections import corrected_exclusions
 from .target_contract import (
@@ -1692,10 +1691,9 @@ def render_target_document(
 ) -> str:
     """Reconstruct one complete target document from exactly one result per block."""
 
-    with shared_source_indexes(plan):
-        return _render_target_document(
-            plan, plan_id, candidates, target_language=target_language, notes=notes
-        )
+    return _render_target_document(
+        plan, plan_id, candidates, target_language=target_language, notes=notes
+    )
 
 
 def _render_target_document(

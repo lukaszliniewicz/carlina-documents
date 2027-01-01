@@ -173,8 +173,8 @@ def _dossier_links_map(record: Any) -> dict[str, set[str]]:
 def _rejected_suggestion_keys(record: Any) -> set[tuple[str, str, str, str | None]]:
     """Exact keys of rejected external dossier suggestions, never approvals.
 
-    A term with several renderings is one proposal. It gets a key of its own once
-    every suggestion of the dossier for that term is rejected.
+    A term with several renderings is one proposal. It gets a key of its own for the
+    rendering that it puts first.
     """
     rows = db.session.scalars(
         select(TranslationGlossarySuggestion)
@@ -191,11 +191,12 @@ def _rejected_suggestion_keys(record: Any) -> set[tuple[str, str, str, str | Non
         source = row.source_term.strip() if isinstance(row.source_term, str) else row.source_term
         target = row.target_term.strip() if isinstance(row.target_term, str) else row.target_term
         notes = row.notes if row.notes else None
-        term = (dossier_id, normalized_term(source), SEVERAL_RENDERINGS, None)
+        first = (dossier_id, normalized_term(source), normalized_term(target),
+                 SEVERAL_RENDERINGS)
         if row.state == "rejected":
-            keys |= {(dossier_id, source, target, notes), term}
+            keys |= {(dossier_id, source, target, notes), first}
         else:
-            live.add(term)
+            live.add(first)
     return keys - live
 
 
@@ -212,7 +213,8 @@ def _is_hidden_link(revision: Any, record: Any, link_map: dict[str, set[str]],
     notes = payload.notes if payload.notes else None
     key = (payload.source_term, payload.target_term, notes)
     if notes and notes.startswith(SEVERAL_RENDERINGS):
-        key = (normalized_term(payload.source_term), SEVERAL_RENDERINGS, None)
+        key = (normalized_term(payload.source_term), normalized_term(payload.target_term),
+               SEVERAL_RENDERINGS)
     return all((dossier_id, *key) in rejected_keys for dossier_id in dossier_ids)
 
 

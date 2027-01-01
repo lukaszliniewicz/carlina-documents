@@ -77,7 +77,7 @@ from .scholarly_review import (
     reader_note_summaries,
 )
 from .shared_glossary import SharedGlossaryError, carry_binding
-from .source_indexes import plan_block, shared_source_indexes
+from .source_indexes import plan_block
 from .source_plan_carry import (
     CARRY_RECEIPT_CONTRACT,
     PlanCarryMap,
@@ -135,13 +135,12 @@ def _require_exportable(
     can be the way to repair it. The problem that remains is returned.
     """
 
-    with shared_source_indexes(predecessor, result.plan):
-        merged = plan_block(result.plan, result.result_block_id)
-        problem = block_problem(result.plan, merged) if merged is not None else None
-        if problem is None:
-            problem = export_problem(result.plan)
-            if problem is None or export_problem(predecessor) is not None:
-                return problem
+    merged = plan_block(result.plan, result.result_block_id)
+    problem = block_problem(result.plan, merged) if merged is not None else None
+    if problem is None:
+        problem = export_problem(result.plan)
+        if problem is None or export_problem(predecessor) is not None:
+            return problem
     raise SourcePlanCorrectionError("correction-unexportable", problem.message)
 
 
@@ -1302,10 +1301,9 @@ def _lock_after_snapshot_reads(
 
     if _snapshot_reads_available():
         ensure_database_transaction()
-        with shared_source_indexes(predecessor):
-            state = _load_predecessor_state(
-                project, predecessor_record, predecessor, block_map
-            )
+        state = _load_predecessor_state(
+            project, predecessor_record, predecessor, block_map
+        )
         try:
             pointer = require_active_source_plan(
                 project.id, expected_source_plan_id, lock=True
@@ -1521,24 +1519,21 @@ def correct_active_source_plan(
         note_export_problem(project, remaining_problem)
         note_text_left_out(project, left_out)
         successor = rehydrate_source_plan(successor_record)
-        # Block lookups and structural fingerprints are indexed once per plan
-        # for the whole carry instead of once per carried record.
-        with shared_source_indexes(predecessor, successor):
-            reused, carried = _carry_plan_state(
-                project,
-                predecessor_record=predecessor_record,
-                successor_record=successor_record,
-                predecessor=predecessor,
-                successor=successor,
-                carry=build_plan_carry_map(
-                    predecessor,
-                    successor,
-                    result.block_map,
-                    predecessor_plan_id=predecessor_record.id,
-                    successor_plan_id=successor_record.id,
-                ),
-                prefetched=prefetched,
-            )
+        reused, carried = _carry_plan_state(
+            project,
+            predecessor_record=predecessor_record,
+            successor_record=successor_record,
+            predecessor=predecessor,
+            successor=successor,
+            carry=build_plan_carry_map(
+                predecessor,
+                successor,
+                result.block_map,
+                predecessor_plan_id=predecessor_record.id,
+                successor_plan_id=successor_record.id,
+            ),
+            prefetched=prefetched,
+        )
         # The early reads' rows need not outlive the carry.
         prefetched = None
         next_version = pointer.version + 1

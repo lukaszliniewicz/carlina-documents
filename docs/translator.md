@@ -441,6 +441,10 @@ restart, and wherever a translation, a correction or an export begins
 terms are also read completely once per process, but not again when a run or an
 export begins. Targets and alignments are still verified on every read.
 
+Lookups that follow from the plan alone (`source_indexes.py`: blocks by ID, notes and
+their references, the sentences of the book) are built at their first use and stay
+with the plan object. The sentences of a book of 6,000 blocks take about 30 MB.
+
 The server reparses every save through the same allowlist and restores the full
 source-bound candidate before validation. A manual edit creates a new target
 revision. Focused sentence edits keep the chosen partition under

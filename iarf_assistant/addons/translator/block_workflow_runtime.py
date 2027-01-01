@@ -422,19 +422,21 @@ def _analysis_scopes_for_operation(
                 token_counter=token_counter,
             ),
         )
-    legacy = build_analysis_scopes(plan)
-    if (
-        "scope_planner_contract" not in phase
-        and discovered
-        and discovered == legacy[: len(discovered)]
-    ):
+    if [block_id for scope in discovered for block_id in scope.block_ids] == [
+        block.id for block in plan.blocks
+    ]:
+        # Every part was asked for already, so nothing is left to divide.
+        return discovered
+    if "scope_planner_contract" not in phase and discovered:
         # Operations begun before whole-document/token-aware admission must
         # retain their exact historical scope plan.  Do this before current
         # model admission so recovery never depends on changed token metadata.
         # A frozen planner contract proves the token-aware plan was used, so
         # a first scope that both plans share must not switch partitions on
         # resume (every passive poll is such a resume).
-        return legacy
+        legacy = build_analysis_scopes(plan)
+        if discovered == legacy[: len(discovered)]:
+            return legacy
 
     def admitted(scope: Any) -> bool:
         return _analysis_packet_fits(

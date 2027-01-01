@@ -50,7 +50,7 @@ from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
 from .rehydration_cache import TranslationRehydrationCache
-from .source_indexes import plan_block, shared_source_indexes
+from .source_indexes import plan_block
 from .target_contract import (
     TARGET_BLOCK_RESULT_CONTRACT_VERSION,
     TargetBlockCandidate,
@@ -1451,58 +1451,57 @@ def _active_target_candidates_with_plan(
             raise BlockContractError("target-active-alignment-pointer")
 
         result: dict[str, TargetBlockCandidate] = {}
-        with shared_source_indexes(plan):
-            for block in plan.blocks:
-                block_id = block.id
-                pointer = pointer_by_block.get(block_id)
-                if (
-                    pointer is None
-                    or pointer.source_plan_id != canonical_record.id
-                    or pointer.version < 1
-                ):
-                    raise BlockContractError("target-active-pointer")
-                revision = revisions_by_id.get(pointer.revision_id)
-                if (
-                    revision is None
-                    or revision.id != pointer.revision_id
-                    or revision.source_plan_id != canonical_record.id
-                    or revision.block_id != block_id
-                ):
-                    raise BlockContractError("target-active-pointer")
-                alignment_pointer = alignment_pointers.get(block_id)
-                if (
-                    alignment_pointer is None
-                    or alignment_pointer.version != pointer.version
-                    or alignment_pointer.revision_id != pointer.revision_id
-                ):
-                    raise BlockContractError("target-active-alignment-pointer")
-                alignment = alignments_by_id.get(alignment_pointer.alignment_revision_id)
-                if alignment is None or alignment.revision_id != revision.id:
-                    raise BlockContractError("target-active-alignment-pointer")
-                verify_active_pair(
-                    pointer,
-                    alignment_pointer,
-                    session=active_session,
-                    revision=revision,
-                    alignment=alignment,
-                )
-                from .alignment_persistence import rehydrate_alignment_revision
+        for block in plan.blocks:
+            block_id = block.id
+            pointer = pointer_by_block.get(block_id)
+            if (
+                pointer is None
+                or pointer.source_plan_id != canonical_record.id
+                or pointer.version < 1
+            ):
+                raise BlockContractError("target-active-pointer")
+            revision = revisions_by_id.get(pointer.revision_id)
+            if (
+                revision is None
+                or revision.id != pointer.revision_id
+                or revision.source_plan_id != canonical_record.id
+                or revision.block_id != block_id
+            ):
+                raise BlockContractError("target-active-pointer")
+            alignment_pointer = alignment_pointers.get(block_id)
+            if (
+                alignment_pointer is None
+                or alignment_pointer.version != pointer.version
+                or alignment_pointer.revision_id != pointer.revision_id
+            ):
+                raise BlockContractError("target-active-alignment-pointer")
+            alignment = alignments_by_id.get(alignment_pointer.alignment_revision_id)
+            if alignment is None or alignment.revision_id != revision.id:
+                raise BlockContractError("target-active-alignment-pointer")
+            verify_active_pair(
+                pointer,
+                alignment_pointer,
+                session=active_session,
+                revision=revision,
+                alignment=alignment,
+            )
+            from .alignment_persistence import rehydrate_alignment_revision
 
-                candidate = rehydrate_target_revision(
-                    revision,
-                    canonical_record,
-                    session=active_session,
-                    verified_plan=plan,
-                    verification_cache=verification_cache,
-                )
-                rehydrate_alignment_revision(
-                    alignment,
-                    canonical_record,
-                    session=active_session,
-                    verified_plan=plan,
-                    verification_cache=verification_cache,
-                )
-                result[block_id] = candidate
+            candidate = rehydrate_target_revision(
+                revision,
+                canonical_record,
+                session=active_session,
+                verified_plan=plan,
+                verification_cache=verification_cache,
+            )
+            rehydrate_alignment_revision(
+                alignment,
+                canonical_record,
+                session=active_session,
+                verified_plan=plan,
+                verification_cache=verification_cache,
+            )
+            result[block_id] = candidate
         return plan, result
 
 
@@ -1644,10 +1643,9 @@ def render_persisted_target_document(source_plan: TranslationSourcePlanRecord) -
     plan, candidates = _active_target_candidates_with_plan(
         source_plan, verification_cache
     )
-    with shared_source_indexes(plan):
-        return _render_active_targets(
-            source_plan, plan, candidates, verification_cache
-        )
+    return _render_active_targets(
+        source_plan, plan, candidates, verification_cache
+    )
 
 
 def _render_active_targets(

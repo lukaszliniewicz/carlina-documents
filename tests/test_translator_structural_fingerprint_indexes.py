@@ -1,4 +1,4 @@
-"""Indexed structural-fingerprint validation and lazy scoped memo.
+"""Indexed structural-fingerprint validation and its memo.
 
 Synthetic source only. Proves the optimisation retains exact digest and
 ``target-fingerprint-block`` rejection semantics while avoiding the linear
@@ -121,7 +121,6 @@ def test_parity_matches_independent_payload_and_equal_clone_accepts():
     assert structural_fingerprint(plan, clone) == structural_fingerprint(
         plan, canonical
     )
-    assert source_indexes._scope.get() is None
 
 
 def test_same_id_altered_content_rejects_even_when_warm():
@@ -130,31 +129,17 @@ def test_same_id_altered_content_rejects_even_when_warm():
     )
     canonical = plan.blocks[0]
 
-    @source_indexes.reuse_source_indexes
-    def _warm(*, plan):
-        return structural_fingerprint(plan, canonical)
-
-    expected = _warm(plan=plan)
+    expected = structural_fingerprint(plan, canonical)
     assert expected == _independent_digest(plan, canonical)
 
     # Same ID, one altered structural field. Still a valid DTO, but not owned.
     altered = replace(canonical, locator=f"{canonical.locator}-mutated")
-
-    @source_indexes.reuse_source_indexes
-    def _warm_then_altered(*, plan):
-        assert structural_fingerprint(plan, canonical) == expected
-        with pytest.raises(BlockContractError) as excinfo:
-            structural_fingerprint(plan, altered)
-        assert excinfo.value.code == "target-fingerprint-block"
-
-    _warm_then_altered(plan=plan)
 
     with pytest.raises(BlockContractError) as excinfo:
         structural_fingerprint(plan, altered)
     assert excinfo.value.code == "target-fingerprint-block"
     # The warm canonical entry still validates afterwards.
     assert structural_fingerprint(plan, canonical) == expected
-    assert source_indexes._scope.get() is None
 
 
 def test_unknown_and_cross_plan_rejected():
@@ -177,7 +162,6 @@ def test_unknown_and_cross_plan_rejected():
         with pytest.raises(BlockContractError) as excinfo:
             structural_fingerprint(plan, invalid)  # type: ignore[arg-type]
         assert excinfo.value.code == "target-fingerprint-block"
-    assert source_indexes._scope.get() is None
 
 
 def test_lazy_memo_computes_single_block_only_and_reuses(monkeypatch):
@@ -195,18 +179,12 @@ def test_lazy_memo_computes_single_block_only_and_reuses(monkeypatch):
 
     monkeypatch.setattr(target_contract, "canonical_json", _counting)
 
-    @source_indexes.reuse_source_indexes
-    def _scoped(*, plan):
-        calls["canonical_json"] = 0
-        first = structural_fingerprint(plan, plan.blocks[0])
-        after_first = calls["canonical_json"]
-        second = structural_fingerprint(plan, plan.blocks[0])
-        after_second = calls["canonical_json"]
-        third = structural_fingerprint(plan, plan.blocks[1])
-        after_third = calls["canonical_json"]
-        return first, second, third, after_first, after_second, after_third
-
-    first, second, third, after_first, after_second, after_third = _scoped(plan=plan)
+    first = structural_fingerprint(plan, plan.blocks[0])
+    after_first = calls["canonical_json"]
+    second = structural_fingerprint(plan, plan.blocks[0])
+    after_second = calls["canonical_json"]
+    third = structural_fingerprint(plan, plan.blocks[1])
+    after_third = calls["canonical_json"]
     assert first == second
     assert first == _independent_digest(plan, plan.blocks[0])
     assert third == _independent_digest(plan, plan.blocks[1])
@@ -215,16 +193,15 @@ def test_lazy_memo_computes_single_block_only_and_reuses(monkeypatch):
     assert after_first == 1
     assert after_second == 1
     assert after_third == 2
-    assert source_indexes._scope.get() is None
 
 
-def test_nested_scopes_isolate_and_release(monkeypatch):
+def test_indexes_stay_with_one_plan_object(monkeypatch):
     plan = _synthetic_plan(
         "<html><body><p>Alpha synthetic.</p><p>Beta synthetic.</p></body></html>"
     )
     twin = replace(plan)
     assert twin is not plan
-    assert twin.blocks == plan.blocks
+    assert twin == plan
 
     builds = {"canonical_json": 0}
     original = target_contract.canonical_json
@@ -234,66 +211,20 @@ def test_nested_scopes_isolate_and_release(monkeypatch):
         return original(value)
 
     monkeypatch.setattr(target_contract, "canonical_json", _counting)
-
-    @source_indexes.reuse_source_indexes
-    def _inner_same(*, plan):
-        return structural_fingerprint(plan, plan.blocks[0])
-
-    @source_indexes.reuse_source_indexes
-    def _inner_twin(*, plan):
-        return structural_fingerprint(plan, plan.blocks[0])
-
-    @source_indexes.reuse_source_indexes
-    def _outer(*, plan):
-        builds["canonical_json"] = 0
-        first = structural_fingerprint(plan, plan.blocks[0])
-        assert builds["canonical_json"] == 1
-        # Same plan object nested: scope is shared, memo hits, no rebuild.
-        assert _inner_same(plan=plan) == first
-        assert builds["canonical_json"] == 1
-        # Distinct plan object nested: separate scope, rebuilds once, same digest.
-        assert _inner_twin(plan=twin) == first
-        assert builds["canonical_json"] == 2
-        # Outer scope still intact after the nested twin scope exits.
-        assert structural_fingerprint(plan, plan.blocks[0]) == first
-        assert builds["canonical_json"] == 2
-        return first
-
-    assert _outer(plan=plan) == _independent_digest(plan, plan.blocks[0])
-    assert source_indexes._scope.get() is None
-
-    @source_indexes.reuse_source_indexes
-    def _failing(*, plan):
-        structural_fingerprint(plan, plan.blocks[0])
-        raise RuntimeError("stop-synthetic-assembly")
-
-    with pytest.raises(RuntimeError, match="stop-synthetic-assembly"):
-        _failing(plan=plan)
-    assert source_indexes._scope.get() is None
-
-
-def test_unscoped_calls_do_not_retain_global_cache(monkeypatch):
-    plan = _synthetic_plan(
-        "<html><body><p>Alpha synthetic.</p><p>Beta synthetic.</p></body></html>"
-    )
-    assert source_indexes._scope.get() is None
-    calls = {"canonical_json": 0}
-    original = target_contract.canonical_json
-
-    def _counting(value):
-        calls["canonical_json"] += 1
-        return original(value)
-
-    monkeypatch.setattr(target_contract, "canonical_json", _counting)
     first = structural_fingerprint(plan, plan.blocks[0])
-    assert calls["canonical_json"] == 1
-    assert source_indexes._scope.get() is None
-    second = structural_fingerprint(plan, plan.blocks[0])
-    assert first == second
-    # Without an outer invocation-local scope there is intentionally no
-    # cross-call global memo: the second call rebuilds once.
-    assert calls["canonical_json"] == 2
-    assert source_indexes._scope.get() is None
+    assert structural_fingerprint(plan, plan.blocks[0]) == first
+    assert builds["canonical_json"] == 1
+    # An equal plan that was read anew has indexes of its own.
+    assert structural_fingerprint(twin, twin.blocks[0]) == first
+    assert builds["canonical_json"] == 2
+
+    assert source_indexes.plan_block(plan, plan.blocks[1].id) is plan.blocks[1]
+    assert source_indexes.plan_block(twin, plan.blocks[1].id) is twin.blocks[1]
+    assert source_indexes.plan_block(plan, "unknown") is None
+    assert source_indexes.plan_block(plan, None) is None
+    assert set(plan.indexes) == set(twin.indexes)
+    assert "indexes" not in plan.to_dict()
+    assert "indexes" not in repr(plan)
 
 
 def test_membership_scales_without_tuple_eq_scans(monkeypatch):
@@ -314,19 +245,14 @@ def test_membership_scales_without_tuple_eq_scans(monkeypatch):
 
     monkeypatch.setattr(TranslationBlock, "__eq__", _counting_eq)
 
-    @source_indexes.reuse_source_indexes
-    def _passes(*, plan):
-        for _ in range(3):
-            for block in plan.blocks:
-                structural_fingerprint(plan, block)
-
     calls["eq"] = 0
-    _passes(plan=plan)
+    for _ in range(3):
+        for block in plan.blocks:
+            structural_fingerprint(plan, block)
     # Canonical plan objects hit the `is` fast path: zero dataclass scans.
     # The original `block in plan.blocks` tuple scan would need O(passes *
     # blocks^2 / 2) comparisons here (thousands for 70 blocks x 3 passes).
     assert calls["eq"] == 0
-    assert source_indexes._scope.get() is None
 
     clone = replace(plan.blocks[0])
     assert clone is not plan.blocks[0]
@@ -337,50 +263,3 @@ def test_membership_scales_without_tuple_eq_scans(monkeypatch):
         plan, plan.blocks[0]
     )
     assert calls["eq"] == 2
-    assert source_indexes._scope.get() is None
-
-
-def test_shared_scope_serves_two_plans_and_releases(monkeypatch):
-    plan = _synthetic_plan("<html><body><p>Alpha.</p><p>Beta.</p></body></html>")
-    other = _synthetic_plan(
-        "<html><body><p>Gamma.</p><p>Delta.</p></body></html>",
-        project_id="synthetic-other",
-    )
-    builds = {"canonical_json": 0}
-    original = target_contract.canonical_json
-
-    def _counting(value):
-        builds["canonical_json"] += 1
-        return original(value)
-
-    monkeypatch.setattr(target_contract, "canonical_json", _counting)
-
-    @source_indexes.reuse_source_indexes
-    def _nested(*, plan):
-        return structural_fingerprint(plan, plan.blocks[0])
-
-    with source_indexes.shared_source_indexes(plan, other):
-        first = structural_fingerprint(plan, plan.blocks[0])
-        second = structural_fingerprint(other, other.blocks[1])
-        assert builds["canonical_json"] == 2
-        # Both plans keep their memo, and a keyword-plan call joins the
-        # shared scope instead of opening its own.
-        assert structural_fingerprint(plan, plan.blocks[0]) == first
-        assert structural_fingerprint(other, other.blocks[1]) == second
-        assert _nested(plan=plan) == first
-        assert builds["canonical_json"] == 2
-        assert source_indexes.plan_block(other, other.blocks[1].id) is other.blocks[1]
-        assert source_indexes.plan_block(other, plan.blocks[0].id) is None
-        assert source_indexes.plan_block(other, None) is None
-    assert first == _independent_digest(plan, plan.blocks[0])
-    assert source_indexes._shared_scopes.get() == ()
-    assert source_indexes._scope.get() is None
-    # Outside a scope nothing is retained and lookups still answer.
-    assert source_indexes.plan_block(plan, plan.blocks[1].id) is plan.blocks[1]
-    structural_fingerprint(plan, plan.blocks[0])
-    assert builds["canonical_json"] == 3
-
-    with pytest.raises(RuntimeError, match="stop-shared"):
-        with source_indexes.shared_source_indexes(plan):
-            raise RuntimeError("stop-shared")
-    assert source_indexes._shared_scopes.get() == ()
