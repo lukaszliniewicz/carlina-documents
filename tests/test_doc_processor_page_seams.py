@@ -44,7 +44,7 @@ def _joined_note(left: str, right: str) -> BeautifulSoup:
 
     html = concatenate_html_pages(
         [
-            page(1, f'<div class="footnote continues" id="fn1">{left}</div>'),
+            page(1, f'<div class="footnote continues" id="f1">{left}</div>'),
             page(2, f'<div class="footnote continued">{right}</div>'),
         ]
     )

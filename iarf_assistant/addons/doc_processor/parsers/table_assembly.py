@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
+from itertools import takewhile
 
 from bs4 import BeautifulSoup, Tag
 
@@ -26,6 +28,16 @@ _BLOCK_TAGS = frozenset(
         "table",
         "ul",
     }
+)
+
+# "Table 3 (continued)" repeats the caption "Table 3. Members by year".
+_CONTINUATION_NOTE = re.compile(
+    r"[\s.,;:(\[\u2013\u2014-]*"
+    r"(?:continued|continuation|cont(?:['\u2019]?d)?|ci\u0105g dalszy|c\. ?d|cd"
+    r"|doko\u0144czenie|fortsetzung|forts|suite|continuaci\u00f3n|continua\u00e7\u00e3o"
+    r"|segue|continua|\u7d9a\u304d|\u3064\u3065\u304d|\u7eed|\u7e8c)"
+    r"[\s.)\]]*\Z",
+    re.IGNORECASE,
 )
 
 
@@ -73,77 +85,201 @@ def merge_continued_table(
     row_continues: Callable[[Tag, Tag], bool],
     merge_row: Callable[[Tag, Tag], None],
 ) -> None:
-    """Merge one continued table into its predecessor without losing pagebreaks."""
+    """Merge one continued table into its predecessor without losing content.
 
-    target_container = first.find("tbody") or first
-    source_container = second.find("tbody") or second
+    Only a header or caption that says the same as the first one is dropped.
+    Any other stays as rows in front of the rows it belongs to, and every row
+    group and foot keeps its place.
+    """
+
     page_markers = list(second.find_all("span", class_="pagebreak"))
+    header, bodies, foot = _incoming_rows(first, second)
 
-    repeated_thead = second.find("thead")
-    removed_thead_marker_ids: set[int] = set()
-    if repeated_thead:
-        removed_thead_id = id(repeated_thead)
-        removed_thead_marker_ids = {
-            id(marker)
-            for marker in page_markers
-            if any(id(ancestor) == removed_thead_id for ancestor in marker.parents)
-        }
-        for marker in page_markers:
-            if id(marker) in removed_thead_marker_ids:
-                marker.extract()
-        repeated_thead.decompose()
+    target = _last_body(first)
+    last_row = _rows(target)[-1:]
+    split_row = next((rows[0] for rows in bodies[:1] if rows), None)
+    if split_row is not None and not (
+        last_row and row_continues(last_row[0], split_row)
+    ):
+        split_row = None
 
-    rows1 = target_container.find_all("tr", recursive=False)
-    rows2 = source_container.find_all("tr", recursive=False)
-
-    # Strip repeated header rows that weren't in a thead, using the original
-    # first-th text comparison exactly.
-    repeated_header_row = None
-    if rows2:
-        incoming_header = rows2[0].find("th")
-        existing_header = first.find("th")
-        if (
-            incoming_header
-            and existing_header
-            and existing_header.get_text().strip() == incoming_header.get_text().strip()
-        ):
-            repeated_header_row = rows2[0]
-
-    retained_rows = rows2[1:] if repeated_header_row is not None else rows2
-    retained_row_ids = {id(row) for row in retained_rows}
-    pending_markers = [
+    incoming = [*header, *(row for rows in bodies for row in rows), *foot]
+    if split_row is not None:
+        incoming.sort(key=lambda row: row is not split_row)
+    kept = {id(row) for row in incoming}
+    pending = [
         marker
         for marker in page_markers
-        if id(marker) in removed_thead_marker_ids
-        or not any(id(ancestor) in retained_row_ids for ancestor in marker.parents)
+        if not any(id(ancestor) in kept for ancestor in marker.parents)
     ]
+    for marker in pending:
+        marker.extract()
+    if pending:
+        _place_page_markers(first, incoming, pending)
 
-    # Detach all pending markers before removing the matching inline row.
-    for marker in pending_markers:
-        if id(marker) not in removed_thead_marker_ids:
-            marker.extract()
+    if split_row is not None and merge_split_row(
+        last_row[0], split_row, cell_continues=row_continues, join_cells=merge_row
+    ):
+        bodies[0].remove(split_row)
 
-    if repeated_header_row is not None:
-        repeated_header_row.decompose()
-        rows2 = rows2[1:]
-
-    if pending_markers:
-        _place_page_markers(first, rows2, pending_markers)
-
-    if rows1 and rows2:
-        last_r1 = rows1[-1]
-        first_r2 = rows2[0]
-        if row_continues(last_r1, first_r2) and merge_split_row(
-            last_r1,
-            first_r2,
-            cell_continues=row_continues,
-            join_cells=merge_row,
-        ):
-            rows2 = rows2[1:]
-
-    for row in rows2:
-        target_container.append(row)
+    _append_rows(first, target, header, bodies, foot)
     second.decompose()
+
+
+def _incoming_rows(
+    first: Tag, second: Tag
+) -> tuple[list[Tag], list[list[Tag]], list[Tag]]:
+    """Return the header rows, row groups and foot rows that ``second`` adds."""
+
+    known = _header_keys(first)
+    header = [
+        row
+        for head in second.find_all("thead", recursive=False)
+        for row in _rows(head)
+        if not _repeats_header(row, known)
+    ]
+    bodies: list[list[Tag]] = []
+    foot: list[Tag] = []
+    loose = False
+    for child in second.find_all(["tbody", "tfoot", "tr"], recursive=False):
+        if child.name == "tfoot":
+            foot.extend(_rows(child))
+        elif child.name == "tbody":
+            bodies.append(_rows(child))
+        elif loose:
+            bodies[-1].append(child)
+        else:
+            bodies.append([child])
+        loose = child.name == "tr"
+    if bodies:
+        while (
+            bodies[0]
+            and _is_header(bodies[0][0])
+            and _repeats_header(bodies[0][0], known)
+        ):
+            bodies[0].pop(0)
+
+    caption = second.find("caption", recursive=False)
+    if caption is not None and not _repeats_caption(
+        caption, first.find("caption", recursive=False)
+    ):
+        header.insert(0, _caption_row(first, second, caption))
+    return header, bodies, foot
+
+
+def _append_rows(
+    first: Tag, target: Tag, header: list[Tag], bodies: list[list[Tag]], foot: list[Tag]
+) -> None:
+    bodies = [rows for rows in bodies if rows]
+    first_foot = first.find("tfoot", recursive=False)
+    if header and not _has_rows(first):
+        _append_group(first, "thead", header)
+        header = []
+    if first_foot is not None and (header or bodies):
+        # A foot closes the table, so one from an earlier page becomes a group.
+        first_foot.name = "tbody"
+        first.append(first_foot.extract())
+        first_foot = None
+    elif bodies and not header and _rows(target):
+        for row in bodies.pop(0):
+            target.append(row)
+    if header:
+        bodies = [[*header, *(bodies[0] if bodies else [])], *bodies[1:]]
+    for rows in bodies:
+        _append_group(first, "tbody", rows)
+    if foot and first_foot is not None:
+        for row in foot:
+            first_foot.append(row)
+    elif foot:
+        _append_group(first, "tfoot", foot)
+
+
+def _append_group(table: Tag, name: str, rows: list[Tag]) -> None:
+    """Add a row group; loose rows get one too, as HTML does not mix the two."""
+
+    loose = table.find_all("tr", recursive=False)
+    if loose and name == "tbody":
+        wrapper = _new_tag(table, "tbody")
+        loose[0].insert_before(wrapper)
+        for row in loose:
+            wrapper.append(row)
+    group = _new_tag(table, name)
+    table.append(group)
+    for row in rows:
+        group.append(row)
+
+
+def _last_body(table: Tag) -> Tag:
+    bodies = table.find_all("tbody", recursive=False)
+    return bodies[-1] if bodies else table
+
+
+def _has_rows(table: Tag) -> bool:
+    groups = table.find_all(["thead", "tbody", "tfoot"], recursive=False)
+    return any(_rows(group) for group in (table, *groups))
+
+
+def _rows(group: Tag) -> list[Tag]:
+    return list(group.find_all("tr", recursive=False))
+
+
+def _is_header(row: Tag) -> bool:
+    cells = _direct_cells(row)
+    return bool(cells) and all(cell.name == "th" for cell in cells)
+
+
+def _row_key(row: Tag) -> tuple[str, ...]:
+    return tuple(_plain_text(cell) for cell in _direct_cells(row))
+
+
+def _header_keys(table: Tag) -> set[tuple[str, ...]]:
+    """Return the text of every header row, also where nothing marks a header."""
+
+    keys = {
+        _row_key(row)
+        for head in table.find_all("thead", recursive=False)
+        for row in _rows(head)
+    }
+    for group in (table, *table.find_all("tbody", recursive=False)):
+        keys.update(_row_key(row) for row in takewhile(_is_header, _rows(group)))
+    return keys
+
+
+def _repeats_header(row: Tag, known: set[tuple[str, ...]]) -> bool:
+    return _row_key(row) in known and row.find("img") is None
+
+
+def _repeats_caption(caption: Tag, first: Tag | None) -> bool:
+    text = _CONTINUATION_NOTE.sub("", _plain_text(caption))
+    if first is None:
+        return not text
+    printed = _plain_text(first)
+    return printed.startswith(text) and not printed[len(text) :][:1].isalnum()
+
+
+def _caption_row(first: Tag, second: Tag, caption: Tag) -> Tag:
+    """Turn a caption of its own into a row, because a table has one caption."""
+
+    columns = max(
+        (
+            sum(_span(cell) for cell in _direct_cells(row))
+            for table in (first, second)
+            for row in table.find_all("tr")
+            if row.find_parent("table") is table
+        ),
+        default=1,
+    )
+    row, cell = _new_tag(first, "tr"), _new_tag(first, "th")
+    if columns > 1:
+        cell["colspan"] = str(columns)
+    for child in list(caption.contents):
+        cell.append(child)
+    row.append(cell)
+    return row
+
+
+def _plain_text(tag: Tag) -> str:
+    return " ".join(tag.get_text().split())
 
 
 def _direct_cells(row: Tag) -> list[Tag]:
@@ -203,7 +339,7 @@ def _append_cell_block(previous: Tag, incoming: Tag) -> None:
     """Add new content to the same column without joining it to earlier text."""
 
     if not _block_children(previous) and _has_content(previous):
-        wrapper = _new_paragraph(previous)
+        wrapper = _new_tag(previous, "p")
         for child in list(previous.contents):
             wrapper.append(child.extract())
         previous.append(wrapper)
@@ -211,20 +347,20 @@ def _append_cell_block(previous: Tag, incoming: Tag) -> None:
         for child in list(incoming.contents):
             previous.append(child.extract())
     else:
-        wrapper = _new_paragraph(previous)
+        wrapper = _new_tag(previous, "p")
         for child in list(incoming.contents):
             wrapper.append(child.extract())
         previous.append(wrapper)
     incoming.decompose()
 
 
-def _new_paragraph(tag: Tag) -> Tag:
+def _new_tag(tag: Tag, name: str) -> Tag:
     root = tag
     while root.parent is not None:
         root = root.parent
     if not isinstance(root, BeautifulSoup):
         raise TypeError("table-cell-without-document")
-    return root.new_tag("p")
+    return root.new_tag(name)
 
 
 def merge_split_row(

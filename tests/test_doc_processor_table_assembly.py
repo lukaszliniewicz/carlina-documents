@@ -133,7 +133,8 @@ def test_nested_continued_table_keeps_the_absorbed_boundary() -> None:
 
 def test_discarded_markers_keep_order_and_nested_markers_stay_put() -> None:
     soup = BeautifulSoup(
-        "<table id='first'><thead><tr><th>Record</th></tr></thead>"
+        "<table id='first'><caption>Repeated caption</caption>"
+        "<thead><tr><th>Record</th></tr></thead>"
         "<tbody><tr><td>Original record</td></tr></tbody></table>"
         "<table id='second'><caption><span class='pagebreak' id='doc-page-395'>"
         "</span>Repeated caption</caption><thead><tr><th>"
@@ -165,7 +166,7 @@ def test_discarded_markers_keep_order_and_nested_markers_stay_put() -> None:
     ]
     assert soup.find(id="second") is None
     assert len(first.find_all("thead")) == 1
-    assert len(first.find_all("caption")) == 0
+    assert len(first.find_all("caption")) == 1
     assert nested_marker.parent is nested_parent
     assert isinstance(nested_parent, Tag)
     assert nested_parent.contents[0] == "Nested before"
@@ -176,7 +177,7 @@ def test_discarded_markers_keep_order_and_nested_markers_stay_put() -> None:
     assert incoming.contents[2] == "Incoming record"
 
 
-def test_removed_nested_header_keeps_marker_and_its_outer_data_row() -> None:
+def test_nested_table_keeps_its_header_inside_its_outer_data_row() -> None:
     output = concatenate_html_pages(
         [
             "<main_content><table class='continues'><thead><tr><th>Record</th>"
@@ -198,13 +199,15 @@ def test_removed_nested_header_keeps_marker_and_its_outer_data_row() -> None:
     rows = tbody.find_all("tr", recursive=False)
     assert len(rows) == 2
     assert rows[0].get_text(strip=True) == "Original record"
-    assert rows[1].get_text(strip=True) == "Nested record"
-    assert len(table.find_all("thead")) == 1
+    assert rows[1].get_text(" ", strip=True) == "Record Nested record"
+    assert len(table.find_all("thead", recursive=False)) == 1
     cell = rows[1].find("td", recursive=False)
     assert isinstance(cell, Tag)
-    assert cell.contents[0] is soup.find(id="doc-page-396")
-    assert isinstance(cell.contents[1], Tag)
-    assert cell.contents[1].name == "table"
+    nested_table = cell.contents[0]
+    assert isinstance(nested_table, Tag)
+    assert nested_table.name == "table"
+    assert nested_table.th is not None
+    assert nested_table.th.contents[0] is soup.find(id="doc-page-396")
 
 
 def test_split_table_row_keeps_boundary_between_original_and_continued_text() -> None:
@@ -251,7 +254,7 @@ def test_header_only_continuation_keeps_marker_order_without_inventing_rows() ->
 
 
 @pytest.mark.parametrize("caption", [False, True])
-def test_empty_table_retains_header_only_boundary_before_later_rows(
+def test_empty_table_takes_over_a_header_before_later_rows(
     caption: bool,
 ) -> None:
     decoration = "<caption>Synthetic records</caption>" if caption else ""
@@ -267,12 +270,13 @@ def test_empty_table_retains_header_only_boundary_before_later_rows(
 
     _assert_page_markers(soup, [394, 395, 396])
     assert len(soup.find_all("table")) == 1
-    assert len(soup.select("table tr")) == 1
+    assert len(soup.select("table > thead > tr")) == 1
+    assert len(soup.select("table > tbody > tr")) == 1
     assert len(soup.select("table td")) == 2
     assert len(soup.find_all("caption")) == int(caption)
     marker = soup.find(id="doc-page-395")
     assert isinstance(marker, Tag)
-    assert marker.parent is (soup.caption if caption else soup.main)
+    assert marker.parent is soup.th
     _assert_row_boundary(soup, 396)
 
 

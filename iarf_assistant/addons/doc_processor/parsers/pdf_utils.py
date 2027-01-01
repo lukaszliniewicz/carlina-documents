@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from .pdf_rendering import get_optimal_scale_factor as get_optimal_scale_factor
 from .table_assembly import merge_continued_table, merge_split_row
 from .assembly_report import AssemblyReport, collecting, set_boundary
+from .page_content import arrange_notes, join_note_fragments, split_page_roots
 from .page_seam import join_container, join_text, serialize_nodes
 from carlina.core.language import SENTENCE_FINAL_PUNCTUATION
 from ..image_crops import process_extracted_images as _process_extracted_images
@@ -69,17 +70,7 @@ def normalize_extracted_page_html(content: str, toc_handling: str = "omit") -> s
             if value.startswith(("javascript:", "vbscript:")):
                 del tag.attrs[attr_name]
 
-    main_sections = soup.find_all("main_content")
-    footnote_sections = soup.find_all("footnotes")
-    if main_sections:
-        main_html = "".join(section.decode_contents() for section in main_sections)
-    else:
-        excluded_ids = {id(section) for section in footnote_sections}
-        body = soup.body or soup
-        main_html = serialize_nodes(
-            [child for child in body.contents if id(child) not in excluded_ids]
-        )
-    footnotes_html = "".join(section.decode_contents() for section in footnote_sections)
+    main_html, footnotes_html = split_page_roots(soup)
 
     main_soup = BeautifulSoup(main_html, "html.parser")
     footnote_soup = BeautifulSoup(footnotes_html, "html.parser")
@@ -553,12 +544,17 @@ def _display_footnote_label(value: str) -> str:
     return label.translate(_SUPERSCRIPT_TRANSLATION).strip()
 
 
+# What can follow "f" or "fm" as a printed label: 12, 12a, a, iv, * or a label in
+# another script. "fn1" and "foot1" are names and say nothing about the label.
+_LABEL_IN_ID = re.compile(r"\d+[A-Za-z]?|[A-Za-z]|[ivxlc]+|[*†‡§#]+|[^\x00-\x7f].*")
+
+
 def _footnote_label_from_id(raw_id: str) -> str:
     raw_id = str(raw_id or "").strip()
-    if raw_id.startswith("fm"):
-        return _normalize_footnote_label(raw_id[2:])
-    if raw_id.startswith("f"):
-        return _normalize_footnote_label(raw_id[1:])
+    for prefix in ("fm", "f"):
+        if raw_id.startswith(prefix):
+            label = _normalize_footnote_label(raw_id[len(prefix) :])
+            return label if _LABEL_IN_ID.fullmatch(label) else ""
     return ""
 
 
@@ -648,6 +644,18 @@ def _same_valid_footnote_scope(previous: Tag, following: Tag) -> bool:
     return not previous_declared or previous_scope == following_scope
 
 
+def _different_notes(previous: Tag, following: Tag) -> bool:
+    """Say whether two notes declare different labels."""
+    labels = [
+        _normalize_footnote_label(
+            str(tag.get("data-label") or tag.get("data-footnote-label") or "")
+        )
+        for tag in (previous, following)
+        if "footnote" in _tag_classes(tag)
+    ]
+    return len(labels) == 2 and all(labels) and labels[0] != labels[1]
+
+
 def _capture_inherited_footnote_scope(tag: Tag) -> None:
     """Materialize the nearest source scope before page wrappers are removed."""
     declared, _valid, scope = _footnote_scope_state(tag)
@@ -707,12 +715,10 @@ def _resolve_label_entries(
 
 
 def _is_conventional_footnote_target_id(target_id: str) -> bool:
-    if not target_id.startswith("f") or len(target_id) < 2:
+    if not target_id.startswith("f"):
         return False
     label = _normalize_footnote_label(target_id[1:])
-    return 1 <= len(label) <= 8 and all(
-        character.isalnum() or character in "*†‡§#" for character in label
-    )
+    return len(label) <= 8 and bool(_LABEL_IN_ID.fullmatch(label))
 
 
 def _explicit_footnote_target(marker: Tag) -> tuple[bool, str | None, bool]:
@@ -1499,6 +1505,7 @@ def _concatenate_html_pages(
                 # A requested merge still cannot cross a footnote numbering scope.
                 can_merge = (
                     _same_valid_footnote_scope(last_t1, first_t2)
+                    and not _different_notes(last_t1, first_t2)
                     and decision != "separate"
                     and not (
                         is_structural_boundary_block(last_t1)
@@ -1540,17 +1547,17 @@ def _concatenate_html_pages(
                     merged_boundary = True
 
                 # Containers only merge with explicit continuation evidence.
-                blockquote_pair = (
-                    last_t1.name == "blockquote" and first_t2.name == "blockquote"
-                )
-                is_container = is_merge_container(last_t1)
+                # Without it, only a paragraph can tell by its text that it goes
+                # on: two notes, figures or code blocks look the same as one.
                 should_merge = (
                     has_class_signal
                     or force_text_merge
                     or (
-                        not blockquote_pair
-                        and not is_container
-                        and text_heuristic_match(last_t1, first_t2, force_text_merge)
+                        section_name == "main_content"
+                        and last_t1.name == first_t2.name == "p"
+                        and not _has_class(last_t1, "footnote")
+                        and not _has_class(first_t2, "footnote")
+                        and text_heuristic_match(last_t1, first_t2)
                     )
                 )
                 if (
@@ -1593,15 +1600,12 @@ def _concatenate_html_pages(
         normalize_toc_lists(soup_main)
     else:
         remove_source_toc_blocks(soup_main)
+    join_note_fragments(
+        soup_footnotes, continues=has_boundary_continuation, merge=merge_nodes
+    )
     normalize_footnote_links(soup_main, soup_footnotes, preserve_note_labels=preserve_note_labels)
 
-    footnote_items = list(soup_footnotes.find_all(class_="footnote"))
-    footnotes_html = ""
-    if footnote_items:
-        notes_list = soup_footnotes.new_tag("ol", **{"class": "endnotes-list"})
-        for footnote in footnote_items:
-            notes_list.append(footnote.extract())
-        footnotes_html = str(notes_list)
+    footnotes_html = arrange_notes(soup_footnotes)
     # The source may be Polish, Arabic, multilingual, or may not display an
     # endnote heading at all.  Do not fabricate an English "Notes" heading;
     # the semantic section role is sufficient for exporters and assistive

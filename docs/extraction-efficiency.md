@@ -37,7 +37,10 @@ so a split word is whole again; before a capital or a digit it stays, as in
 "1939-1945". Notes, quotations and description lists join by the same rules, and
 a second half in another language or direction keeps its `lang` and `dir`. The
 join moves the accepted nodes and never parses their text again, so a `<` in a
-formula or in code stays text. Boundary review names
+formula or in code stays text. Without a continuation mark only two paragraphs
+can be joined, when the first does not end a sentence and the second starts with
+a small letter. Figures, code, asides, definition lists and notes need the mark,
+and two notes that declare different labels are never joined. Boundary review names
 a space found inside such text as `space_inside_unspaced_text`, and
 `carlina_document_repair_boundaries` can remove it with `remove_space`.
 
@@ -215,12 +218,24 @@ identify the two physical pages and the section without exposing extracted text.
 Packet preflight and worker validation run this same join within the batch and
 against an explicitly supplied adjacent preceding-page boundary.
 
+A header row or caption of a continued table is dropped only when all of its text
+is the same as on the first page, apart from a note such as "(continued)" in the
+caption. Any other header or caption stays as rows in front of the rows it
+belongs to. Row groups keep their order, and a foot that is no longer the last
+part of the table becomes an ordinary group. When the first page has no rows yet,
+the table takes over the header of the next page.
+
+Blocks that a page writes outside `<main_content>` and `<footnotes>` are kept in
+place; bare text there is a remark about the answer and is not. Headings and
+loose text among the notes stay between the note lists, and a heading that the
+next page of the same notes repeats is kept once. A continued paragraph joins the
+note before it.
+
 Continued tables keep physical page markers when repeated headers, captions or
 column decorations are discarded. Relocated markers come before the incoming row
 text, including a split row. Markers inside retained rows stay in place unless
-their header is removed. A header-only fragment appends its boundary to the last
-existing cell, or to an existing caption when there are no cells. With neither,
-the marker stays before the empty table. Assembly does not invent rows or
+their header is removed. A fragment that only repeats the header appends its
+boundary to the last existing cell. Assembly does not invent rows or
 captions. Page-scoped review and EPUB page-list links use these same markers.
 This assembly repair does not rewrite completed documents or immutable Translator
 source plans.

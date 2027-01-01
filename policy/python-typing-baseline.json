@@ -2314,30 +2314,6 @@
           "endColumn": 22,
           "lineCount": 1
         }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 52,
-          "endColumn": 78,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 52,
-          "endColumn": 78,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 52,
-          "endColumn": 78,
-          "lineCount": 1
-        }
       }
     ],
     "./iarf_assistant/addons/doc_processor/parsers/txt_parser.py": [
