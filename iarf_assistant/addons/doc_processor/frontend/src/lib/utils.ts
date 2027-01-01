@@ -102,11 +102,9 @@ export function readByAgent(settings: ProcessedDocument["settings"]): boolean {
     String(settings?.parsing_model || "").startsWith("carlina.passive.");
 }
 
+/** The models that were called; a document can have chosen models and need none. */
 export function formatModelsUsed(settings: ProcessedDocument["settings"]): string {
-  const parsingModel = settings?.parsing_model ? String(settings.parsing_model) : "";
-  const metadataModel = settings?.metadata_model ? String(settings.metadata_model) : "";
-  const models = [parsingModel, metadataModel].filter(Boolean);
-  return Array.from(new Set(models)).join(", ");
+  return Array.from(new Set(Object.values(settings?.models_used || {}).flat())).join(", ");
 }
 
 export function isActiveDocumentStatus(status: string | undefined | null): boolean {

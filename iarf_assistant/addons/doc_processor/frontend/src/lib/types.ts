@@ -170,6 +170,7 @@ export type DocumentSettings = {
   progress?: number;
   progress_msg?: string;
   metrics?: DocumentMetrics;
+  models_used?: Record<string, string[]>;
 };
 
 export type ProcessedDocument = {

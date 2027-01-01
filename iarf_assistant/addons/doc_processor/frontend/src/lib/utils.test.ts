@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelOption, ProcessedDocument, ProjectRunDocument } from "./types";
-import { documentInRun, readByAgent, runStartedMessage, selectDefaultModels, skippedNote } from "./utils";
+import { documentInRun, formatModelsUsed, readByAgent, runStartedMessage, selectDefaultModels, skippedNote } from "./utils";
 
 const model = (id: string, overrides: Partial<ModelOption> = {}): ModelOption => ({ id, name: id, ...overrides });
 
@@ -62,6 +62,14 @@ describe("documents in a project run", () => {
     expect(runStartedMessage([{ id: "book", filename: "book.pdf", reason }])).toBe(
       "Project run started. book.pdf skipped: an agent is working on this document."
     );
+  });
+});
+
+describe("formatModelsUsed", () => {
+  it("names the models that were called, not the chosen ones", () => {
+    const chosen = { parsing_model: "chosen-model", metadata_model: "chosen-model" };
+    expect(formatModelsUsed(chosen)).toBe("");
+    expect(formatModelsUsed({ ...chosen, models_used: { extraction: ["a", "b"], metadata: ["a"] } })).toBe("a, b");
   });
 });
 
