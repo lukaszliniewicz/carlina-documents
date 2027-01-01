@@ -6,10 +6,8 @@ import hashlib
 import html
 import logging
 import sqlite3
-import threading
 import unicodedata
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, cast
@@ -109,6 +107,7 @@ from .target_persistence import (
 )
 from .target_validation import validate_target_candidate
 from .text_left_out import text_left_out
+from .verified_cache import VerifiedCache
 from .working_glossary import LoadedGlossary, carry_glossary, load_glossary
 from .trial_render import ExportProblem, block_problem, export_problem
 
@@ -964,39 +963,14 @@ def carry_active_targets(
     )
 
 
-# Verified, immutable inputs of ``previous_translations``, which runs on every
-# workspace page and review fetch that shows an untranslated merged block.
-# A creating receipt is keyed by its plan and a digest of every stored column
-# of its row, so a hit returns refs verified from exactly those bytes and any
-# change to the row misses and verifies afresh. An earlier plan is keyed by
-# its row and plan hash; verification proved the plan it returns has that
-# hash, and the project snapshot it binds is immutable. A correction never
-# reads these caches: it verifies the receipt it carries forward.
-_PREVIOUS_REFS_CACHE_SIZE = 64
-_PREVIOUS_PLANS_CACHE_SIZE = 4
-_previous_refs_cache: OrderedDict[
+# What ``previous_translations`` reads from the receipt that created a plan; it
+# runs on every workspace page and review fetch that shows an untranslated
+# merged block. The key has a digest of every stored column of the receipt, so a
+# hit answers for exactly the bytes that were verified. A correction never reads
+# this: it verifies the receipt it carries forward.
+_previous_refs_cache: VerifiedCache[
     tuple[str, str, str, str | None], dict[str, list[dict[str, str]]]
-] = OrderedDict()
-_previous_plans_cache: OrderedDict[
-    tuple[str, str, str], TranslationSourcePlanValue
-] = OrderedDict()
-_previous_cache_lock = threading.Lock()
-
-
-def _cached(cache: OrderedDict[Any, Any], key: object) -> Any | None:
-    with _previous_cache_lock:
-        value = cache.get(key)
-        if value is not None:
-            cache.move_to_end(key)
-        return value
-
-
-def _remember(cache: OrderedDict[Any, Any], key: object, value: object, size: int) -> None:
-    with _previous_cache_lock:
-        cache[key] = value
-        cache.move_to_end(key)
-        while len(cache) > size:
-            cache.popitem(last=False)
+] = VerifiedCache(64)
 
 
 def _stored_receipt_columns() -> tuple[list[str], list[Any]]:
@@ -1074,9 +1048,8 @@ def _creating_correction_refs(
         cached = (
             None
             if stored is None
-            else _cached(
-                _previous_refs_cache,
-                (project_id, source_plan_id, correction_id, stored),
+            else _previous_refs_cache.get(
+                (project_id, source_plan_id, correction_id, stored)
             )
         )
         if cached is not None:
@@ -1092,11 +1065,8 @@ def _creating_correction_refs(
     refs = _previous_translation_refs(row)
     # Keyed by the bytes just verified, which may differ from those looked up.
     if reuse_verified and digest is not None:
-        _remember(
-            _previous_refs_cache,
-            (project_id, source_plan_id, correction_id, digest),
-            _copied_refs(refs),
-            _PREVIOUS_REFS_CACHE_SIZE,
+        _previous_refs_cache.put(
+            (project_id, source_plan_id, correction_id, digest), _copied_refs(refs)
         )
     return refs
 
@@ -1105,29 +1075,6 @@ def _copied_refs(
     refs: Mapping[str, list[dict[str, str]]],
 ) -> dict[str, list[dict[str, str]]]:
     return {block_id: [dict(part) for part in parts] for block_id, parts in refs.items()}
-
-
-def _verified_earlier_plan(
-    project_id: str, record: TranslationSourcePlanRecord
-) -> TranslationSourcePlanValue:
-    """A rehydrated earlier plan, verified once per record and plan hash.
-
-    Once cached, the plan's block and anchor rows are not read again, so a
-    row changed later goes unnoticed here for the life of the process: the
-    cache keeps returning the plan as first verified. Rereading those rows is
-    the cost the cache exists to avoid, and skipping it is sound because plan
-    rows are immutable by contract.
-    Corrections never use this cache, and rehydrating the plan directly or in
-    a new process still fails closed on a changed row.
-    """
-
-    key = (project_id, str(record.id), str(record.plan_hash))
-    cached = _cached(_previous_plans_cache, key)
-    if cached is not None:
-        return cast(TranslationSourcePlanValue, cached)
-    plan = rehydrate_source_plan(record)
-    _remember(_previous_plans_cache, key, plan, _PREVIOUS_PLANS_CACHE_SIZE)
-    return plan
 
 
 def _previous_translation_refs(
@@ -1232,7 +1179,7 @@ def previous_translations(
                     plans[revision.source_plan_id] = (
                         None
                         if record is None or record.project_id != project_id
-                        else (record, _verified_earlier_plan(project_id, record))
+                        else (record, rehydrate_source_plan(record))
                     )
                 except BlockContractError:
                     plans[revision.source_plan_id] = None
@@ -1550,7 +1497,7 @@ def correct_active_source_plan(
         )
         if predecessor_record is None:
             raise BlockContractError("source-plan-active-missing")
-        predecessor = rehydrate_source_plan(predecessor_record)
+        predecessor = rehydrate_source_plan(predecessor_record, fresh=True)
         result = build_successor_plan(
             predecessor,
             block_id=block_id,

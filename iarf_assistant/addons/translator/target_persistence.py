@@ -1372,8 +1372,9 @@ def lock_target_dependency_scope(source_plan_id: str) -> None:
 
 def _active_target_candidates_with_plan(
     source_plan: TranslationSourcePlanRecord,
+    verification_cache: TranslationRehydrationCache,
 ) -> tuple[TranslationSourcePlan, dict[str, TargetBlockCandidate]]:
-    """Load a fresh verified plan and its active target projection."""
+    """Load a verified plan and the targets in use, read anew from the database."""
 
     active_session = db.session
     with active_session.no_autoflush:
@@ -1449,7 +1450,6 @@ def _active_target_candidates_with_plan(
         if set(alignments_by_id) != alignment_ids:
             raise BlockContractError("target-active-alignment-pointer")
 
-        verification_cache = TranslationRehydrationCache()
         result: dict[str, TargetBlockCandidate] = {}
         with shared_source_indexes(plan):
             for block in plan.blocks:
@@ -1511,7 +1511,9 @@ def active_target_candidates(
 ) -> dict[str, TargetBlockCandidate]:
     """Load one verified active result per canonical source block, or fail."""
 
-    _plan, candidates = _active_target_candidates_with_plan(source_plan)
+    _plan, candidates = _active_target_candidates_with_plan(
+        source_plan, TranslationRehydrationCache()
+    )
     return candidates
 
 
@@ -1638,15 +1640,21 @@ def _reader_note_rows_for_render(
 
 
 def render_persisted_target_document(source_plan: TranslationSourcePlanRecord) -> str:
-    plan, candidates = _active_target_candidates_with_plan(source_plan)
+    verification_cache = TranslationRehydrationCache()
+    plan, candidates = _active_target_candidates_with_plan(
+        source_plan, verification_cache
+    )
     with shared_source_indexes(plan):
-        return _render_active_targets(source_plan, plan, candidates)
+        return _render_active_targets(
+            source_plan, plan, candidates, verification_cache
+        )
 
 
 def _render_active_targets(
     source_plan: TranslationSourcePlanRecord,
     plan: TranslationSourcePlan,
     candidates: Mapping[str, TargetBlockCandidate],
+    verification_cache: TranslationRehydrationCache,
 ) -> str:
     project = source_plan.project
     if project is None:
@@ -1685,7 +1693,6 @@ def _render_active_targets(
         if row.get("state") == "active":
             reader_by_block.setdefault(row["block_id"], []).append(row)
 
-    verification_cache = TranslationRehydrationCache()
     notes_by_block: dict[
         str, tuple[BlockNoteCandidate | ReaderNoteCandidate | Mapping[str, object], ...]
     ] = {}

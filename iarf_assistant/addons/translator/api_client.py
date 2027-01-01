@@ -3115,7 +3115,7 @@ class TranslatorClient:
         source_plan = db.session.get(TranslationSourcePlan, pointer.source_plan_id)
         if source_plan is None or source_plan.project_id != project.id:
             raise RequestConflict("The active document-block source plan is invalid.")
-        hydrated_source_plan = rehydrate_source_plan(source_plan)
+        hydrated_source_plan = rehydrate_source_plan(source_plan, fresh=True)
         blocks = hydrated_source_plan.blocks
         actor = scholarly_review.ReviewActor("owner", self.user_id)
         request = None

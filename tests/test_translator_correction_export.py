@@ -218,9 +218,7 @@ def test_an_exclusion_that_was_stored_with_its_wrapper_exports(
         earlier.setattr(
             _corrections,
             "_new_exclusion_span",
-            lambda block, owner: _corrections._exclusion_span(
-                block, owner.snapshot.output_html
-            ),
+            lambda block, _blocks, source: _corrections._exclusion_span(block, source),
         )
         plan = _correct(plan, _number(plan, text))
     assert _corrections.rebuild_corrected_plan(plan).plan_hash == plan.plan_hash

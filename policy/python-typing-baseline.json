@@ -7118,30 +7118,6 @@
       {
         "code": "reportArgumentType",
         "range": {
-          "startColumn": 23,
-          "endColumn": 46,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 31,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 38,
-          "endColumn": 40,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
           "startColumn": 37,
           "endColumn": 60,
           "lineCount": 1
@@ -7152,14 +7128,6 @@
         "range": {
           "startColumn": 17,
           "endColumn": 50,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportGeneralTypeIssues",
-        "range": {
-          "startColumn": 21,
-          "endColumn": 44,
           "lineCount": 1
         }
       },

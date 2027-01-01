@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from typing import cast
 
 from .block_contract import (
     BASE_BLOCK_PLANNER_VERSIONS,
@@ -218,56 +220,68 @@ def _step_fingerprint(corrections: list[dict[str, object]]) -> str:
     return sha256_text(canonical_json(corrections))
 
 
-def _derived_id(namespace: str, *parts: object) -> str:
+@lru_cache(maxsize=8)
+def _parsed_namespace(namespace: str) -> uuid.UUID:
     try:
-        parsed = uuid.UUID(namespace)
+        return uuid.UUID(namespace)
     except (TypeError, ValueError, AttributeError) as exc:
         raise BlockContractError("correction-namespace") from exc
-    return str(uuid.uuid5(parsed, ":".join(str(part) for part in parts)))
 
 
-def _rekey_anchors(
-    block: TranslationBlock,
-    *,
-    new_block_id: str,
-    step_hash: str,
-    namespace: str,
-) -> tuple[SourceAnchor, ...]:
-    return tuple(
-        replace(
-            anchor,
-            id=_derived_id(
-                namespace,
-                "correction",
-                step_hash,
-                "anchor",
-                new_block_id,
-                anchor.id,
+def _derived_id(namespace: str, *parts: object) -> str:
+    name = ":".join(str(part) for part in parts)
+    return str(uuid.uuid5(_parsed_namespace(namespace), name))
+
+
+@dataclass(slots=True, eq=False)
+class _Moving:
+    """A block on its way through corrections.
+
+    Each correction gives every block and anchor a new id. Building them anew
+    each time would take most of a replay, so only the ids move.
+    """
+
+    block: TranslationBlock
+    id: str
+    anchor_ids: list[str]
+    merged_into: _Moving | None = None
+    excluded_for: str | None = None
+
+    @classmethod
+    def begin(cls, block: TranslationBlock) -> _Moving:
+        return cls(block, block.id, [anchor.id for anchor in block.anchors])
+
+    def rekey(self, *, step_hash: str, namespace: str) -> None:
+        self.id = _derived_id(namespace, "correction", step_hash, "block", self.id)
+        self.anchor_ids = [
+            _derived_id(
+                namespace, "correction", step_hash, "anchor", self.id, anchor_id
+            )
+            for anchor_id in self.anchor_ids
+        ]
+
+    def settle(self, order: int) -> TranslationBlock:
+        """Build the block with its present ids and place."""
+
+        return replace(
+            self.block,
+            id=self.id,
+            order=order,
+            anchors=tuple(
+                replace(anchor, id=anchor_id)
+                for anchor, anchor_id in zip(
+                    self.block.anchors, self.anchor_ids, strict=True
+                )
             ),
         )
-        for anchor in block.anchors
-    )
 
+    def outcome(self) -> _Moving:
+        """Follow the merges to the block that holds this text now."""
 
-def _rekey_block(
-    block: TranslationBlock,
-    *,
-    order: int,
-    step_hash: str,
-    namespace: str,
-) -> TranslationBlock:
-    block_id = _derived_id(namespace, "correction", step_hash, "block", block.id)
-    return replace(
-        block,
-        id=block_id,
-        order=order,
-        anchors=_rekey_anchors(
-            block,
-            new_block_id=block_id,
-            step_hash=step_hash,
-            namespace=namespace,
-        ),
-    )
+        current = self
+        while current.merged_into is not None:
+            current = current.merged_into
+        return current
 
 
 def _outer_wrapper_pairs(
@@ -491,7 +505,7 @@ def _exclusion_span(block: TranslationBlock, source: str) -> tuple[int, int]:
 
 
 def _new_exclusion_span(
-    block: TranslationBlock, plan: TranslationSourcePlan
+    block: TranslationBlock, blocks: Iterable[TranslationBlock], source: str
 ) -> tuple[int, int]:
     """Expand a new exclusion to its wrapper, unless something needs the wrapper.
 
@@ -499,14 +513,13 @@ def _new_exclusion_span(
     wrapper is a block of its own. Stored exclusions keep the span they have.
     """
 
-    source = plan.snapshot.output_html
     start, end = _exclusion_span(block, source)
     opening = re.match(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)[^<>]*>", source[start:end])
     if (start, end) == (block.source_start, block.source_end) or opening is None:
         return start, end
     if opening.group(1).lower() in _KEPT_WRAPPERS or any(
         start <= other.source_start and other.source_end <= block.source_start
-        for other in plan.blocks
+        for other in blocks
     ):
         return block.source_start, block.source_end
     return start, end
@@ -616,136 +629,158 @@ def _merge_blocks(
 
 
 def _apply_step(
-    current: TranslationSourcePlan,
-    entry: dict[str, object],
+    blocks: list[_Moving],
+    entry: Mapping[str, object],
     *,
-    settings: dict[str, object],
-) -> CorrectionPlanResult:
-    blocks = list(current.blocks)
-    by_id = {block.id: block for block in blocks}
-    selected = by_id.get(str(entry["block_id"]))
-    if selected is None:
-        raise BlockContractError("correction-block-owner")
+    step_hash: str,
+    source: str,
+    namespace: str,
+) -> list[_Moving]:
+    """Return the blocks that one correction leaves, under their new ids."""
+
     action = str(entry["action"])
-    selected_index = blocks.index(selected)
-    adjacent: TranslationBlock | None = None
-    if action == "merge_previous":
-        if selected_index == 0:
+    index = next(
+        (place for place, item in enumerate(blocks) if item.id == entry["block_id"]),
+        None,
+    )
+    if index is None:
+        raise BlockContractError("correction-block-owner")
+    if action == "exclude":
+        merged, left = None, index
+        for item in _excluded(blocks, blocks[index].block, entry, source=source):
+            item.excluded_for = str(entry["reason_code"])
+    else:
+        left = index - 1 if action == "merge_previous" else index
+        if not 0 <= left < len(blocks) - 1:
             raise BlockContractError("correction-adjacent-missing")
-        adjacent = blocks[selected_index - 1]
-    elif action == "merge_next":
-        if selected_index + 1 >= len(blocks):
-            raise BlockContractError("correction-adjacent-missing")
-        adjacent = blocks[selected_index + 1]
-    if adjacent is not None and adjacent.id != entry["adjacent_block_id"]:
-        raise BlockContractError("correction-adjacent-owner")
-    source = current.snapshot.output_html
-    if action == "exclude" and not any(
+        pair = blocks[left], blocks[left + 1]
+        adjacent = pair[0] if action == "merge_previous" else pair[1]
+        if adjacent.id != entry["adjacent_block_id"]:
+            raise BlockContractError("correction-adjacent-owner")
+        merged = _Moving.begin(
+            _merge_blocks(
+                pair[0].settle(left + 1),
+                pair[1].settle(left + 2),
+                source=source,
+                order=left + 1,
+                step_hash=step_hash,
+                namespace=namespace,
+            )
+        )
+        for item in pair:
+            item.merged_into = merged
+    remaining: list[_Moving] = []
+    for place, item in enumerate(blocks):
+        if item.merged_into is None and item.excluded_for is None:
+            item.rekey(step_hash=step_hash, namespace=namespace)
+            remaining.append(item)
+        elif merged is not None and place == left:
+            remaining.append(merged)
+    return remaining
+
+
+def _excluded(
+    blocks: list[_Moving],
+    selected: TranslationBlock,
+    entry: Mapping[str, object],
+    *,
+    source: str,
+) -> list[_Moving]:
+    """Return an excluded block with everything inside it."""
+
+    if not any(
         (entry["source_start"], entry["source_end"]) == (start, end)
         and entry["source_hash"] == sha256_text(source[start:end])
         for start, end in (
             _exclusion_span(selected, source),
-            _new_exclusion_span(selected, current),
+            _new_exclusion_span(selected, (item.block for item in blocks), source),
         )
     ):
         raise BlockContractError("correction-exclude-source")
-
-    corrections = list(settings["corrections"])
-    step_hash = _step_fingerprint(corrections)
-    if action == "exclude" and any(
-        block.id != selected.id
-        and block.source_start <= selected.source_start
-        and selected.source_end <= block.source_end
-        for block in blocks
+    if any(
+        item.block is not selected
+        and item.block.source_start <= selected.source_start
+        and selected.source_end <= item.block.source_end
+        for item in blocks
     ):
         raise BlockContractError("correction-exclude-overlap")
-    removed_ids = (
-        {
-            block.id
-            for block in blocks
-            if selected.source_start <= block.source_start
-            and block.source_end <= selected.source_end
-        }
-        if action == "exclude"
-        else {selected.id}
-    )
-    merge_left: TranslationBlock | None = None
-    merge_right: TranslationBlock | None = None
-    if adjacent is not None:
-        removed_ids.add(adjacent.id)
-        merge_left, merge_right = sorted(
-            (selected, adjacent), key=lambda block: block.order
-        )
+    return [
+        item
+        for item in blocks
+        if selected.source_start <= item.block.source_start
+        and item.block.source_end <= selected.source_end
+    ]
 
-    transformed: list[TranslationBlock] = []
-    block_map: dict[str, str | None] = {}
-    merged_id: str | None = None
-    for block in blocks:
-        if block.id in removed_ids:
-            if merge_left is not None and block.id == merge_left.id:
-                merged = _merge_blocks(
-                    merge_left,
-                    merge_right,
-                    source=current.snapshot.output_html,
-                    order=len(transformed) + 1,
-                    step_hash=step_hash,
-                    namespace=current.namespace,
-                )
-                transformed.append(merged)
-                merged_id = merged.id
-                block_map[merge_left.id] = merged.id
-                block_map[merge_right.id] = merged.id
-            elif merge_left is None:
-                block_map[block.id] = None
-            continue
-        copied = _rekey_block(
-            block,
-            order=len(transformed) + 1,
-            step_hash=step_hash,
-            namespace=current.namespace,
-        )
-        transformed.append(copied)
-        block_map[block.id] = copied.id
 
-    coverage_entries: list[CoverageEntry] = []
-    for coverage in current.coverage.entries:
-        if coverage.block_id is None:
-            coverage_entries.append(coverage)
+def _correct(
+    plan: TranslationSourcePlan, settings: dict[str, object], *, applied: int
+) -> CorrectionPlanResult:
+    """Apply the corrections that a plan does not have yet, and build the result.
+
+    Only the last plan is built: its hash covers all steps before it.
+    """
+
+    corrections = cast(list[dict[str, object]], settings["corrections"])
+    source = plan.snapshot.output_html
+    begun = {block.id: _Moving.begin(block) for block in plan.blocks}
+    remaining = list(begun.values())
+    for count in range(applied + 1, len(corrections) + 1):
+        remaining = _apply_step(
+            remaining,
+            corrections[count - 1],
+            step_hash=_step_fingerprint(corrections[:count]),
+            source=source,
+            namespace=plan.namespace,
+        )
+    coverage: list[CoverageEntry] = []
+    for entry in plan.coverage.entries:
+        if entry.block_id is None:
+            coverage.append(entry)
             continue
-        mapped = block_map.get(coverage.block_id)
-        if coverage.block_id in removed_ids and action == "exclude":
-            coverage_entries.append(
+        moving = begun.get(entry.block_id)
+        if moving is None:
+            raise BlockContractError("correction-coverage-owner")
+        outcome = moving.outcome()
+        if outcome.excluded_for is None:
+            coverage.append(replace(entry, block_id=outcome.id))
+        else:
+            coverage.append(
                 replace(
-                    coverage,
+                    entry,
                     disposition="excluded-with-reason",
-                    policy_code=str(entry["reason_code"]),
+                    policy_code=outcome.excluded_for,
                     block_id=None,
                 )
             )
-        elif mapped is None:
-            raise BlockContractError("correction-coverage-owner")
-        else:
-            coverage_entries.append(replace(coverage, block_id=mapped))
-
-    settings_fingerprint = sha256_text(canonical_json(settings))
-    plan = TranslationSourcePlan.create(
-        snapshot=current.snapshot,
-        source_attestation=current.source_attestation,
-        project_id=current.project_id,
-        planner_version=CORRECTED_BLOCK_PLANNER_VERSION,
-        source_language=current.source_language,
-        language_profile=current.language_profile,
-        planner_settings=settings,
-        settings_fingerprint=settings_fingerprint,
-        namespace=current.namespace,
-        blocks=tuple(transformed),
-        coverage=CoverageWitness.create(tuple(coverage_entries)),
-    )
+    affected = {
+        block_id: item.outcome()
+        for block_id, item in begun.items()
+        if item.merged_into is not None or item.excluded_for is not None
+    }
     return CorrectionPlanResult(
-        plan=plan,
-        block_map=block_map,
-        affected_block_ids=tuple(sorted(removed_ids)),
-        result_block_id=merged_id,
+        plan=TranslationSourcePlan.create(
+            snapshot=plan.snapshot,
+            source_attestation=plan.source_attestation,
+            project_id=plan.project_id,
+            planner_version=CORRECTED_BLOCK_PLANNER_VERSION,
+            source_language=plan.source_language,
+            language_profile=plan.language_profile,
+            planner_settings=settings,
+            settings_fingerprint=sha256_text(canonical_json(settings)),
+            namespace=plan.namespace,
+            blocks=tuple(
+                item.settle(order) for order, item in enumerate(remaining, 1)
+            ),
+            coverage=CoverageWitness.create(tuple(coverage)),
+        ),
+        block_map={
+            block_id: None if item.outcome().excluded_for else item.outcome().id
+            for block_id, item in begun.items()
+        },
+        affected_block_ids=tuple(sorted(affected)),
+        result_block_id=next(
+            (item.id for item in affected.values() if item.excluded_for is None), None
+        ),
     )
 
 
@@ -790,7 +825,9 @@ def build_successor_plan(
     if adjacent is not None:
         left, right = sorted((selected, adjacent), key=lambda block: block.order)
         _require_mergeable(left, right, current.snapshot.output_html)
-    exclusion_start, exclusion_end = _new_exclusion_span(selected, current)
+    exclusion_start, exclusion_end = _new_exclusion_span(
+        selected, current.blocks, current.snapshot.output_html
+    )
     entry = {
         "action": action,
         "block_id": selected.id,
@@ -811,7 +848,7 @@ def build_successor_plan(
     settings = _base_settings(current)
     settings["corrections"] = [*list(settings["corrections"]), normalized_entry]
     normalized_settings = normalize_correction_settings(settings)
-    return _apply_step(current, normalized_entry, settings=normalized_settings)
+    return _correct(current, normalized_settings, applied=len(settings["corrections"]) - 1)
 
 
 def rebuild_corrected_plan(expected: TranslationSourcePlan) -> TranslationSourcePlan:
@@ -820,7 +857,7 @@ def rebuild_corrected_plan(expected: TranslationSourcePlan) -> TranslationSource
     settings = normalize_correction_settings(expected.planner_settings)
     from .block_planner import plan_document_blocks
 
-    current = plan_document_blocks(
+    base = plan_document_blocks(
         expected.snapshot,
         project_id=expected.project_id,
         source_attestation=expected.source_attestation,
@@ -829,18 +866,9 @@ def rebuild_corrected_plan(expected: TranslationSourcePlan) -> TranslationSource
         settings=settings["base_planner_settings"],
         planner_version=str(settings["base_planner_version"]),
     )
-    if current.plan_hash != settings["base_plan_hash"]:
+    if base.plan_hash != settings["base_plan_hash"]:
         raise BlockContractError("correction-base-hash")
-    prefix: list[dict[str, object]] = []
-    for raw_entry in settings["corrections"]:
-        entry = _normalize_entry(raw_entry)
-        prefix.append(entry)
-        step_settings = {
-            **settings,
-            "corrections": list(prefix),
-        }
-        current = _apply_step(current, entry, settings=step_settings).plan
-    return current
+    return _correct(base, settings, applied=0).plan
 
 
 def corrected_exclusion_spans(

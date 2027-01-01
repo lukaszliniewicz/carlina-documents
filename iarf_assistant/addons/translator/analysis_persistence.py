@@ -20,13 +20,19 @@ from .analysis_census import (
     coverage_occurrence_id_candidates,
 )
 from .analysis_contract import (
+    ANALYSIS_CENSUS_PROFILE,
+    ANALYSIS_CENSUS_VERSION,
     ARTIFACT_SCHEMA_VERSION,
     ContextArtifactPayload,
     private_witness,
     private_witness_candidates,
 )
 from .block_contract import BlockContractError, canonical_json, sha256_text
-from .block_persistence import _ensure_database_transaction, rehydrate_source_plan
+from .block_persistence import (
+    _ensure_database_transaction,
+    rehydrate_source_plan,
+    verify_source_plan_binding,
+)
 from .integrity_receipts import make_receipt, verify_receipt
 from .models import (
     TranslationContextArtifact,
@@ -37,15 +43,18 @@ from .models import (
 from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
+from .verified_cache import VerifiedCache
+
+
+# The record hash of each census whose occurrences this process has verified.
+_verified_censuses: VerifiedCache[tuple[str, str], str] = VerifiedCache(64)
 
 
 def _record(plan: TranslationSourcePlanRecord | None) -> TranslationSourcePlanRecord:
     state = inspect(plan) if isinstance(plan, TranslationSourcePlanRecord) else None
     if state is None or not state.persistent:
         raise BlockContractError("analysis-source-plan")
-    record = cast(TranslationSourcePlanRecord, plan)
-    rehydrate_source_plan(record)
-    return record
+    return verify_source_plan_binding(cast(TranslationSourcePlanRecord, plan))
 
 
 def _hash(row: Any) -> str:
@@ -142,10 +151,41 @@ def _coverage_hash_candidates(
     return result
 
 
+def _census_key(census: TranslationSemanticCensus) -> tuple[str, str]:
+    return str(db.engine.url), str(census.id)
+
+
+def _verified_census(
+    record: TranslationSourcePlanRecord,
+) -> TranslationSemanticCensus | None:
+    """Find a stored census whose occurrences this process has verified."""
+
+    rows = TranslationSemanticCensus.query.filter_by(
+        project_id=record.project_id,
+        source_plan_id=record.id,
+        source_plan_hash=record.plan_hash,
+        profile_id=ANALYSIS_CENSUS_PROFILE,
+        profile_version=ANALYSIS_CENSUS_VERSION,
+    )
+    for row in rows:
+        if _verified_censuses.get(_census_key(row)) == row.record_hash == _hash(row):
+            return row
+    return None
+
+
 def persist_semantic_census(
     source_plan: TranslationSourcePlanRecord, census: SemanticCensus | None = None
 ) -> TranslationSemanticCensus:
+    """Return the stored census of a plan, and store it if there is none yet.
+
+    A process verifies the stored occurrences once. After that, the record with
+    its hashes answers for them.
+    """
+
     record = _record(source_plan)
+    known = _verified_census(record) if census is None else None
+    if known is not None:
+        return known
     plan = rehydrate_source_plan(record)
     expected = build_semantic_census(plan)
     if census is not None and census != expected:
@@ -302,6 +342,7 @@ def rehydrate_semantic_census(
             or census.census_hash != expected.census_hash
         ):
             raise BlockContractError("semantic-census-witness")
+        _verified_censuses.put(_census_key(census), census.record_hash)
         return expected
     except BlockContractError:
         raise
@@ -464,7 +505,6 @@ def persist_context_artifact_revision(
     artifact: TranslationContextArtifact | None = None,
 ) -> TranslationContextArtifactRevision:
     record = _record(source_plan)
-    plan = rehydrate_source_plan(record)
     payload = _canonical_payload(payload)
     profile_id = _artifact_profile_identity(profile_id)
     profile_version = _artifact_profile_identity(profile_version)
@@ -533,7 +573,7 @@ def persist_context_artifact_revision(
             schema_version=ARTIFACT_SCHEMA_VERSION,
             profile_id=profile_id,
             profile_version=profile_version,
-            source_plan_hash=plan.plan_hash,
+            source_plan_hash=record.plan_hash,
             record_hash="0" * 64,
             model_json=model_value,
             prompt_json=prompt_value,
@@ -574,7 +614,7 @@ def rehydrate_context_artifact_revision(
             or artifact.owner_user_id != record.project.user_id
             or revision.project_id != record.project_id
             or revision.source_plan_id != record.id
-            or revision.source_plan_hash != rehydrate_source_plan(record).plan_hash
+            or revision.source_plan_hash != record.plan_hash
             or not _artifact_valid(revision)
         ):
             raise BlockContractError("analysis-artifact-record")

@@ -2679,7 +2679,7 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
     source_plan = db.session.get(TranslationSourcePlan, operation.source_plan_id)
     if source_plan is None:
         raise ValueError("The pinned block source plan is unavailable.")
-    plan = rehydrate_source_plan(source_plan)
+    plan = rehydrate_source_plan(source_plan, fresh=True)
     if (
         source_plan.project_id != project.id
         or source_plan.plan_hash != operation.source_plan_hash

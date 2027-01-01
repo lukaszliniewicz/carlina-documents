@@ -24,7 +24,6 @@ from .analysis_attempts import (
     rehydrate_analysis_attempt_events,
     validate_research_attempt_packet,
 )
-from .analysis_census import build_semantic_census
 from .analysis_execution import terminalize_stale_prepared_analysis_attempt
 from .analysis_persistence import persist_semantic_census
 from .analysis_scope_contract import SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS
@@ -1588,13 +1587,8 @@ def run_document_block_workflow(
     if not callable(token_counter):
         token_counter = None
 
-    # Census reuse is valid only through the persistence boundary: an
-    # unchanged census row is returned solely after full source rehydrate
-    # plus occurrence-sequence verification against the live plan identity
-    # (plan id/hash, profile id/version, census hash). A matching plan
-    # hash alone never skips the rebuild or the verification.
     _census_started = perf_counter()
-    census = persist_semantic_census(source_plan, build_semantic_census(plan))
+    census = persist_semantic_census(source_plan)
     db.session.commit()
     _observe_phase(
         operation,

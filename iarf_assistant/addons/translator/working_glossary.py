@@ -487,6 +487,9 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
         except BlockContractError as exc:
             failures.add(exc.code, index)
             resolved.append(None)
+    # Verify the glossary before others have to wait. Under the lock it is read
+    # again, and only what has been added meanwhile still has to be verified.
+    _current_lemma_map(record)
     # The entries are also compared with the glossary before any is refused.
     require_active_source_plan(project.id, source_plan_id, lock=True)
     saved: list[dict[str, Any]] = []

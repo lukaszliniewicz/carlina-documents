@@ -597,12 +597,14 @@ def test_project_projection_reports_source_corrections_after_capture(app, monkey
             "review_revision": "a" * 64,
             "review_schema": schema,
             "source_pdf_sha256": "f" * 64,
+            "local_path": "/private/path/book.pdf",
         },
     )
     # Only allow-listed provenance is persisted with the plan.
     assert record.source_provenance == {
         "review_revision": "a" * 64,
         "review_schema": schema,
+        "source_pdf_sha256": "f" * 64,
     }
     current = {"review_revision": "a" * 64}
     calls = []

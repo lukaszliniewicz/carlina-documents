@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import unicodedata
 import uuid
@@ -47,7 +48,11 @@ from .models import (
 from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
+from .verified_cache import VerifiedCache
 
+_verified_proposals: VerifiedCache[
+    tuple[str, str, int, str, str], GlossaryPayload
+] = VerifiedCache(8_000)
 _GLOSSARY_LOCK_SUBJECT = "translator.glossary-lock.v1"
 _APPROVAL_RECEIPT_PURPOSE = "translator-glossary-approval-receipt-v1"
 
@@ -1033,6 +1038,27 @@ def rehydrate_glossary_revision(
             source_plan
             or db.session.get(TranslationSourcePlanRecord, revision.source_plan_id)
         )
+        # A revision's receipt binds its whole row and the revision before it. The
+        # approval of a locked one is a record of its own, so that is read each time.
+        key = (
+            str(db.engine.url),
+            record.id,
+            record.project.user_id,
+            revision.id,
+            revision.record_hash,
+        )
+        known = (
+            _verified_proposals.get(key)
+            if revision.revision_state == "proposal"
+            else None
+        )
+        if (
+            known is not None
+            and revision.project_id == record.project_id
+            and revision.source_plan_id == record.id
+            and _revision_valid(revision)
+        ):
+            return copy.deepcopy(known)
         concept = db.session.get(TranslationGlossaryConcept, revision.concept_id)
         if (
             concept is None
@@ -1157,6 +1183,8 @@ def rehydrate_glossary_revision(
             or revision.author_type == "human"
         ):
             raise BlockContractError("glossary-revision-authority")
+        if revision.revision_state == "proposal":
+            _verified_proposals.put(key, copy.deepcopy(payload))
         return payload
     except BlockContractError:
         raise

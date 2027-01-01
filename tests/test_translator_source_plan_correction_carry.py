@@ -1054,8 +1054,11 @@ def test_previous_translations_verify_a_receipt_and_an_earlier_plan_once(
         "i potem czeka.",
     ]
     calls: list[str] = []
-    for name in ("_verify_correction", "rehydrate_source_plan"):
-        original = getattr(_corrections, name)
+    for module, name in (
+        (_corrections, "_verify_correction"),
+        (_block_persistence, "_rehydrate"),
+    ):
+        original = getattr(module, name)
 
         def counted(
             *args: Any, _original: Any = original, _name: str = name, **kw: Any
@@ -1063,7 +1066,7 @@ def test_previous_translations_verify_a_receipt_and_an_earlier_plan_once(
             calls.append(_name)
             return _original(*args, **kw)
 
-        monkeypatch.setattr(_corrections, name, counted)
+        monkeypatch.setattr(module, name, counted)
     assert read() == first
     assert calls == []
 
@@ -1795,8 +1798,7 @@ def _row_counts() -> dict[str, int]:
 
 def _cache_keys_naming(value: str) -> list[str]:
     caches = (
-        _corrections._previous_refs_cache,
-        _corrections._previous_plans_cache,
+        _corrections._previous_refs_cache.keys(),
         import_module(f"{_TRANSLATOR}.qa_diagnostics")._QA_BLOCK_CACHE,
     )
     return [repr(key) for cache in caches for key in cache if value in repr(key)]

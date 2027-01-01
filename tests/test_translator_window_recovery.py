@@ -682,6 +682,7 @@ def test_dependency_fence_verifies_source_once_not_once_per_active_target(app, m
         return original(source)
 
     monkeypatch.setattr(_persistence, "_rehydrate", counted)
+    _persistence.verified_source_plans.clear()
     _window_execution._verify_dependency_fence(db.session, following.id, record.id, window)
     assert reads == [record.id]
     reads.clear()

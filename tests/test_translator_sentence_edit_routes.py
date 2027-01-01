@@ -8,6 +8,7 @@ import pytest
 from content_storage_support import bind_content_policy
 from flask import Flask
 from flask_login import LoginManager
+from sqlalchemy import update
 
 from iarf_assistant.addons.translator import routes
 from iarf_assistant.addons.translator.block_workspace_api import (
@@ -268,3 +269,25 @@ def test_real_manual_api_rejects_candidate_and_restore_sentence_conflicts(app):
             restore_parent_alignment=True,
             sentence_edit=edit,
         )
+
+
+def test_a_start_in_the_browser_reads_the_whole_book(app):
+    project, _plan, _record, _block = _sentence_project()
+    client = app.test_client()
+    _owner_session(client, project.user_id)
+    models = import_module(f"{routes.__package__}.models")
+    # The process has read the book. Afterwards one of its rows is damaged.
+    db.session.execute(
+        update(models.TranslationSourceAnchor)
+        .values(source_hash="0" * 64)
+        .execution_options(synchronize_session=False)
+    )
+    db.session.commit()
+
+    response = client.post(
+        f"/addons/translator/api/projects/{project.id}/translate_all", json={}
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == "source-plan-corrupt"
+    assert db.session.query(models.TranslationOperation).count() == 0

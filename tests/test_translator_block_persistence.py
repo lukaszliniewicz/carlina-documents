@@ -546,7 +546,7 @@ def test_warm_identity_cache_does_not_bypass_persisted_boundary_checks(app):
 
     original_snapshot = project.source_snapshot
     project.source_snapshot = "<html><body><p>Tampered.</p></body></html>"
-    with pytest.raises(BlockContractError, match="persisted-project-source-hash"):
+    with pytest.raises(BlockContractError, match="persisted-project-source-pin"):
         rehydrate_source_plan(record)
     project.source_snapshot = original_snapshot
 

@@ -4144,7 +4144,7 @@ def trigger_translation(project_id):
                 "Ask the project owner to run them."
             )
         try:
-            workspace_plan = load_block_source_plan(g.project)
+            workspace_plan = load_block_source_plan(g.project, fresh=True)
             options = _block_translation_request_options(workspace_plan.plan)
             settings = _translation_operation_settings(g.project, options)
             _validate_block_model_settings(settings, user_id=current_user.id)
@@ -5579,7 +5579,7 @@ def execute_retranslation_request(project_id: str, request_id: str):
         request_row = scholarly_review.retranslation_request_record(
             g.project, request_id, actor=g.review_actor
         )
-        source_plan = load_block_source_plan(g.project).record
+        source_plan = load_block_source_plan(g.project, fresh=True).record
         if request_row.source_plan_id == source_plan.id:
             operation = started_operation(g.project, request_row)
             if operation is not None and operation.state in {

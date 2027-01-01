@@ -302,7 +302,7 @@ def test_rehydrate_after_warm_rejects_tampered_source(app):
 
 
 def test_rehydrate_after_warm_rejects_altered_block_field(app):
-    """Same-ID block rows with altered persisted fields fail verification."""
+    """Same-ID block rows with altered persisted fields fail where a run begins."""
     _project, plan, record, _o = _state(
         "<html><body><p>Alpha.</p><p>Beta.</p></body></html>")
     assert rehydrate_source_plan(record).plan_hash == plan.plan_hash
@@ -311,7 +311,7 @@ def test_rehydrate_after_warm_rejects_altered_block_field(app):
     db.session.flush()
     db.session.expire_all()
     with pytest.raises(BlockContractError):
-        rehydrate_source_plan(record)
+        rehydrate_source_plan(record, fresh=True)
 
 
 def _runtime_state(num_paras: int = 3):

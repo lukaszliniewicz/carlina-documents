@@ -430,14 +430,15 @@ labels appear once per card, and arrow-key navigation works without a repeated
 instruction row. Saving a note or review applies the API's returned entity
 projection directly, keeping its version without reloading the page.
 
-Workspace reads still decrypt and validate the persisted source rows, project
-ownership, source pins, counts and hashes. The final pure source-identity
-reconstruction reuses successful validations within the current process, keyed
-by a digest of the complete plan DTO. This bounded cache stores only 128 digests
-and never caches failures or document content. Unchanged plans avoid repeated
-parsing and sentence segmentation. A new or changed plan, an evicted entry, or
-the first read after a process restart still performs the full reconstruction.
-The cache does not affect target and alignment validation.
+A process reads the blocks and anchors of a source plan once, verifies them
+completely and then keeps the immutable plan in memory (`verified_source_plans`, up
+to 8,000 blocks for all books together, about 60 MB). Every later use verifies the
+plan's own row, its project, owner, source pins, counts and hashes, which takes
+about 0.1 ms instead of seconds. A row of a block that is damaged while a process
+runs is therefore noticed at the next full reading: in another process, after a
+restart, and wherever a translation, a correction or an export begins
+(`rehydrate_source_plan(…, fresh=True)`). The semantic census and proposed glossary
+terms follow the same rule. Targets and alignments are still verified on every read.
 
 The server reparses every save through the same allowlist and restores the full
 source-bound candidate before validation. A manual edit creates a new target

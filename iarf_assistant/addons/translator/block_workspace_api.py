@@ -195,8 +195,11 @@ def is_document_block_engine(project: Any) -> bool:
         return False
 
 
-def load_block_source_plan(project: Any) -> WorkspacePlan:
-    """Load the explicitly active verified plan for a block-engine surface."""
+def load_block_source_plan(project: Any, *, fresh: bool = False) -> WorkspacePlan:
+    """Load the explicitly active verified plan for a block-engine surface.
+
+    A run starts from a ``fresh`` one, whose every row is read and verified.
+    """
 
     require_document_block_engine(project)
     pointer = active_source_plan_pointer(project.id)
@@ -206,7 +209,7 @@ def load_block_source_plan(project: Any) -> WorkspacePlan:
     if record is None:
         raise BlockWorkspaceIntegrityError("source-plan-active-missing")
     try:
-        plan = rehydrate_source_plan(record)
+        plan = rehydrate_source_plan(record, fresh=fresh)
     except Exception as exc:
         raise BlockWorkspaceIntegrityError("source-plan-corrupt") from exc
     if (

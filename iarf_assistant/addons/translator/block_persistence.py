@@ -21,6 +21,7 @@ from typing import Any
 
 from sqlalchemy import inspect, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from carlina.core.semantic_export import (
     SemanticExportContractError,
@@ -44,6 +45,7 @@ from .block_contract import (
     SourceSlot,
     TranslationBlock,
     TranslationSourcePlan,
+    _plain_value,
     canonical_json,
     sha256_text,
 )
@@ -62,6 +64,7 @@ from .models import (
 )
 from .text_left_out import TEXT_LEFT_OUT_SETTING, TextLeftOut, text_left_out
 from .trial_render import EXPORT_PROBLEM_SETTING, ExportProblem, export_problem
+from .verified_cache import VerifiedCache
 
 _PROVENANCE_FIELDS: dict[str, int] = {
     "knowledge_source_id": 128,
@@ -72,8 +75,9 @@ _PROVENANCE_FIELDS: dict[str, int] = {
     # whether its source document was corrected later (source_drift.py).
     "review_revision": 64,
     "review_schema": 128,
+    "source_pdf_sha256": 64,
 }
-_PROVENANCE_BYTES = 768
+_PROVENANCE_BYTES = 1024
 _LOCATOR_KEYS = {"dom", "source_start", "source_end"}
 _SLOTS_KEYS = {"contract_version", "slots", "wire"}
 _INLINE_KEYS = {"contract_version", "tokens"}
@@ -85,6 +89,15 @@ _SOURCE_IDENTITY_CACHE_LOCK = threading.Lock()
 _SNAPSHOT_DIGEST_CACHE_MAX_SIZE = 4
 _SNAPSHOT_DIGEST_CACHE: OrderedDict[int, tuple[str, str]] = OrderedDict()
 _SNAPSHOT_DIGEST_CACHE_LOCK = threading.Lock()
+# Plans whose rows this process has read back and verified, by database, record
+# and plan hash. A thousand blocks take about 8 MB. A plan without blocks still
+# holds its source.
+verified_source_plans: VerifiedCache[
+    tuple[str, str, str], TranslationSourcePlan
+] = VerifiedCache(
+    8_000,
+    weigh=lambda plan: len(plan.blocks) + len(plan.snapshot.output_html) // 8_000 + 1,
+)
 
 
 def _snapshot_digest(snapshot: str) -> str:
@@ -502,23 +515,47 @@ def _validate_record_scalar(record: TranslationSourcePlanRecord, plan: Translati
     if record.source_attestation != plan.source_attestation.to_dict():
         raise BlockContractError("persisted-plan-attestation")
     if record.planner_settings is None or canonical_json(record.planner_settings) != canonical_json(
-        plan.to_dict()["planner_settings"]
+        _plain_value(plan.planner_settings)
     ):
         raise BlockContractError("persisted-plan-settings")
     if _safe_provenance(snapshot.provenance) != (record.source_provenance or {}):
         raise BlockContractError("persisted-plan-provenance")
+    metadata = _plain_value(snapshot.metadata)
     expected_metadata = (
         {
-            _WRAPPED_METADATA_KEY: snapshot.to_dict()["metadata"],
-            _RESOURCE_METADATA_KEY: snapshot.to_dict()["resources"],
+            _WRAPPED_METADATA_KEY: metadata,
+            _RESOURCE_METADATA_KEY: [item.to_dict() for item in snapshot.resources],
         }
         if snapshot.resources
-        else snapshot.to_dict()["metadata"]
+        else metadata
     )
     if canonical_json(record.source_metadata or {}) != canonical_json(
         expected_metadata
     ):
         raise BlockContractError("persisted-plan-metadata")
+
+
+def _validate_record_row(
+    record: TranslationSourcePlanRecord, plan: TranslationSourcePlan
+) -> None:
+    """Compare the plan's own row with a plan that was verified before."""
+
+    _validate_record_scalar(record, plan)
+    witness = record.coverage_witness
+    if (
+        not isinstance(witness, Mapping)
+        or witness.get("content_hash") != plan.coverage.content_hash
+    ):
+        raise BlockContractError("persisted-plan-coverage")
+    updated_at = record.source_updated_at
+    if _iso_utc(
+        record.snapshot_captured_at, "persisted-captured-at"
+    ) != plan.snapshot.captured_at or plan.snapshot.source_updated_at != (
+        None
+        if updated_at is None
+        else _iso_utc(updated_at, "persisted-source-updated-at")
+    ):
+        raise BlockContractError("persisted-plan-scalar")
 
 
 def _rehydrate(record: TranslationSourcePlanRecord) -> TranslationSourcePlan:
@@ -662,13 +699,49 @@ ensure_database_transaction = _ensure_database_transaction
 """Public name for callers in the strict lane; behaviour is identical."""
 
 
-def rehydrate_source_plan(record: TranslationSourcePlanRecord) -> TranslationSourcePlan:
-    """Load and validate an immutable source plan without exposing source text in errors."""
+def _read_rows_anew(record: TranslationSourcePlanRecord) -> None:
+    """Replace the blocks and anchors that this session may have loaded before."""
+
+    for name, model in (
+        ("blocks", TranslationBlockRecord),
+        ("anchors", TranslationSourceAnchor),
+    ):
+        rows = (
+            db.session.query(model)
+            .filter_by(source_plan_id=record.id)
+            .order_by(model.order_index)
+            .populate_existing()
+            .all()
+        )
+        set_committed_value(record, name, rows)
+
+
+def rehydrate_source_plan(
+    record: TranslationSourcePlanRecord, *, fresh: bool = False
+) -> TranslationSourcePlan:
+    """Load an immutable source plan that was verified against its rows.
+
+    Errors never expose source text. Verifying a whole book takes seconds and
+    its rows never change, so a process does it once for each plan. The plan's
+    own row and its project are verified every time. With ``fresh``, blocks and
+    anchors are read and verified again as well: where a run, a correction or
+    an export begins.
+    """
 
     try:
         if not isinstance(record, TranslationSourcePlanRecord):
             raise BlockContractError("persisted-plan-type")
-        return _rehydrate(record)
+        key = (str(db.engine.url), str(record.id), str(record.plan_hash))
+        known = None if fresh else verified_source_plans.get(key)
+        if known is not None:
+            verify_source_plan_binding(record)
+            _validate_record_row(record, known)
+            return known
+        if fresh:
+            _read_rows_anew(record)
+        plan = _rehydrate(record)
+        verified_source_plans.put(key, plan)
+        return plan
     except BlockContractError:
         raise
     except Exception as exc:  # encrypted corruption and malformed JSON are bounded

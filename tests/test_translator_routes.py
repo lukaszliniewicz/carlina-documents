@@ -2477,7 +2477,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                     "research_choice": request_row.research_choice, "dossier_revision_id": request_row.dossier_revision_id,
                     "rationale": request_row.rationale, "state": request_row.state, "version": request_row.version,
                 }),
-                patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=source_plan)),
+                patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=source_plan)) as load_plan,
                 patch.object(retranslation, "_read_for_writing"),
                 patch.object(retranslation, "retranslation_dossier_pin", return_value=dossier_pin),
                 patch.object(routes, "_validate_block_model_settings") as validate,
@@ -2497,6 +2497,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
 
         self.assertEqual(response, ("operation-response", 202))
         self.assertEqual(captured["idempotency_key"], "retranslate-request-1")
+        self.assertEqual(load_plan.call_args.kwargs, {"fresh": True})
         self.assertEqual(captured["source_plan_id"], "plan-1")
         self.assertEqual(captured["source_plan_hash"], "b" * 64)
         self.assertEqual(captured["request_payload"]["retranslation"], {
