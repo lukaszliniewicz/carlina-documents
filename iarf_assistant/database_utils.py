@@ -6,9 +6,10 @@ import random
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
 
+from sqlalchemy import insert, inspect
 from sqlalchemy.exc import OperationalError
 
 from carlina.product_identity import product_environment_value
@@ -93,6 +94,61 @@ def _configured_retry_seconds() -> float:
         return max(0.1, float(raw))
     except (TypeError, ValueError):
         return DEFAULT_WRITE_RETRY_SECONDS
+
+
+def take_writer(session) -> bool:
+    """Become SQLite's writer before anything is flushed; false if it is busy.
+
+    A flush that meets a locked database makes the session discard every change
+    that it holds. Nothing has happened yet when this fails.
+    """
+    connection = session.connection()
+    if connection.dialect.name != "sqlite":
+        return True
+    proxied = connection.connection
+    if getattr(proxied, "driver_connection", proxied).in_transaction:
+        return True
+    try:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as error:
+        if is_database_locked(error):
+            return False
+        raise
+    return True
+
+
+def prepare_insert(session, rows: Sequence[Any]) -> Callable[[], None]:
+    """Encode new model rows of one table, and return what writes them.
+
+    Serialising and encrypting a few thousand rows takes seconds, and writing them
+    a fraction of one. Calling this before a transaction begins keeps the single
+    writer of SQLite free in the meantime. The rows are not added to the session.
+    """
+    if not rows:
+        return lambda: None
+    dialect = session.get_bind().dialect
+    mapper = inspect(type(rows[0]))
+    fields = []
+    for column in mapper.local_table.columns:
+        attribute = mapper.get_property_by_column(column).key
+        # A type that stores ordinary text or JSON encodes it here, not on writing.
+        encode = column.type.dialect_impl(dialect).bind_processor(dialect)
+        fields.append((attribute, column.default, encode))
+    encoded = []
+    for row in rows:
+        values = []
+        for attribute, default, encode in fields:
+            value = getattr(row, attribute)
+            if value is None and default is not None:
+                value = default.arg(None) if default.is_callable else default.arg
+            values.append(value if value is None or encode is None else encode(value))
+        encoded.append(tuple(values))
+    statement = str(insert(mapper.local_table).compile(dialect=dialect))
+
+    def write() -> None:
+        session.connection().exec_driver_sql(statement, encoded)
+
+    return write
 
 
 def _unit_of_work_counts(session) -> dict[str, int]:

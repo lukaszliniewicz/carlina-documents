@@ -8,7 +8,11 @@ from typing import Any
 
 import pytest
 from sqlalchemy import update
-from test_translator_block_workflow_e2e import _PASSIVE_EXECUTOR_PROFILE, _state
+from test_translator_block_workflow_e2e import (
+    _PASSIVE_EXECUTOR_PROFILE,
+    _candidate,
+    _state,
+)
 from translator_work_support import (
     Work,
     counted,
@@ -16,12 +20,15 @@ from translator_work_support import (
     measure,
     opened_application,
     operations,
+    translate_rest,
     workspace,
 )
 from translator_work_support import app as app
 
 _translator = workspace.__package__
 api_client = import_module(f"{_translator}.api_client")
+continuation = import_module(f"{_translator}.block_continuation")
+database_utils = import_module(f"{_translator.split('.')[0]}.database_utils")
 corrections = import_module(f"{_translator}.source_plan_correction_persistence")
 glossary = import_module(f"{_translator}.glossary_persistence")
 persistence = import_module(f"{_translator}.block_persistence")
@@ -48,9 +55,67 @@ def test_a_book_is_verified_once_and_its_length_adds_no_statements() -> None:
         "the finished document": 0,
     }
     assert all(work.plan_checks_while_writing == 0 for work in long.values())
-    assert {name: work.statements for name, work in short.items()} == {
-        name: work.statements for name, work in long.items()
-    }
+    for per_step in ("statements", "texts_while_writing"):
+        assert {name: getattr(work, per_step) for name, work in short.items()} == {
+            name: getattr(work, per_step) for name, work in long.items()
+        }
+    # An edit reads its own block, and nothing else of the book.
+    assert short["an edit"].texts == long["an edit"].texts
+
+
+def test_prepared_rows_are_what_the_session_would_store(app: Any) -> None:
+    _user, _project, record, _operation, _plan = _state(passive=True)
+    model = models.TranslationSourceAnchor
+    columns = [column.name for column in model.__table__.columns]
+    stored = list(db.session.query(model).order_by(model.order_index))
+    values = [{name: getattr(row, name) for name in columns} for row in stored]
+    db.session.query(model).delete()
+    db.session.commit()
+
+    missing = {"created_at": None}
+    write = database_utils.prepare_insert(
+        db.session, [model(**{**value, **missing}) for value in values]
+    )
+    assert not db.session.new and db.session.query(model).count() == 0
+    write()
+    db.session.commit()
+    again = list(db.session.query(model).order_by(model.order_index))
+    for row, value in zip(again, values, strict=True):
+        assert row.created_at is not None
+        assert {
+            name: getattr(row, name) for name in columns if name not in missing
+        } == {name: kept for name, kept in value.items() if name not in missing}
+    assert persistence.rehydrate_source_plan(record, fresh=True)
+
+
+def test_an_edit_before_a_run_begins_is_frozen_with_it(app: Any) -> None:
+    user, project, record, operation, plan = _state(passive=True)
+    operations.finish_operation(operation, "failed", message="Ended.")
+    db.session.commit()
+    translate_rest(project, record, plan)
+    frozen = continuation.freeze_protected_targets(record)
+    before = frozen()
+    assert frozen() is before
+    assert len(before["targets"]) == len(plan.blocks)
+
+    block = plan.blocks[1]
+    workspace.persist_manual_candidate(
+        project,
+        block.id,
+        _candidate(plan, record, block, "Nowe zdanie. I drugie."),
+        1,
+        author_user_id=user.id,
+    )
+    after = frozen()
+    changed = [
+        new["block_id"]
+        for old, new in zip(before["targets"], after["targets"], strict=True)
+        if old != new
+    ]
+    assert changed == [block.id]
+    assert continuation.verify_protected_targets(record, after)
+    with pytest.raises(contract.BlockContractError, match="block-continuation-drift"):
+        continuation.verify_protected_targets(record, before)
 
 
 def _damage(model: Any, **values: Any) -> None:

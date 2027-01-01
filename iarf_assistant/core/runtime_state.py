@@ -15,7 +15,7 @@ from iarf_assistant.core.agent_events import make_agent_event
 from iarf_assistant.core.execution_scope import ExecutionScope
 from iarf_assistant.core.runs.projections import runtime_checkpoint_summary
 from carlina.core.utc import as_utc, utc_now_db
-from iarf_assistant.database_utils import run_transaction_with_retry
+from iarf_assistant.database_utils import run_transaction_with_retry, take_writer
 from ..extensions import db
 from ..models import (
     RuntimeApprovalRequest,
@@ -569,7 +569,7 @@ def upsert_runtime_job(
     *,
     job_id: str,
     source_type: str,
-    status: str,
+    status: str | None,
     source_id: str | None = None,
     source_addon_id: str | None = None,
     owner_user_id: int | None = None,
@@ -639,59 +639,92 @@ def mirror_task_queue_status(
     input_payload: dict[str, Any] | None = None,
     owner_user_id: int | None = None,
 ) -> RuntimeJob | None:
+    """Show a queue status with the runtime jobs, and commit the session.
+
+    Whoever reports a status may have unsaved changes of their own in it. They are
+    saved with the status, and they never get lost over it: while the database is
+    busy they stay as they are, and a status that cannot be shown is left out. Only
+    changes that the database refuses, now or before, are discarded, so that the
+    session can be used again.
+    """
+
     if not has_app_context():
         return None
-
     try:
-        existing = db.session.get(RuntimeJob, job_id)
-        if existing is not None and (
-            existing.source_type != "task_queue"
-            or existing.source_id != addon_id
-            or existing.source_addon_id != addon_id
-        ):
-            raise ValueError("Runtime job source is immutable.")
-
-        log_source_ids = ["jobs.runtime", f"job.{addon_id}"]
-        status = status_data.get("status")
-        metadata = {
-            "source_status": status,
-            "queue_addon_id": addon_id,
-        }
-        for key in (
-            "heartbeat_at",
-            "last_heartbeat_at",
-            "service_status",
-            "service_job_id",
-            "service_stage",
-            "service_progress",
-            "service_heartbeat_at",
-            "service_updated_at",
-            "service_protocol_version",
-            "progress_source",
-        ):
-            if key in status_data:
-                metadata[key] = status_data.get(key)
-        result_payload = status_data.get("result") if isinstance(status_data.get("result"), dict) else None
-        return upsert_runtime_job(
-            job_id=job_id,
-            source_type="task_queue",
-            source_id=addon_id,
-            source_addon_id=addon_id,
-            owner_user_id=owner_user_id,
-            task_name=task_name or status_data.get("task_name"),
-            status=status,
-            progress=status_data.get("progress"),
-            message=status_data.get("message"),
-            error=status_data.get("error"),
-            input_payload=input_payload,
-            result_payload=result_payload,
-            metadata=metadata,
-            log_source_ids=log_source_ids,
-        )
-    except Exception as exc:
-        db.session.rollback()
-        logging.debug("Skipped runtime job mirror for task queue '%s': %s", addon_id, exc)
+        if not db.session.is_active:
+            db.session.rollback()
+        free = take_writer(db.session)
+    except Exception as exc:  # noqa: BLE001 - the queue keeps the status itself.
+        free = False
+        logging.debug("No database for task queue '%s': %s", addon_id, exc)
+    if not free:
         return None
+
+    record = None
+    try:
+        savepoint = db.session.begin_nested()
+    except Exception:
+        db.session.rollback()
+        logging.exception("Changes of a job of '%s' cannot be stored.", addon_id)
+        return None
+    try:
+        with savepoint:
+            existing = db.session.get(RuntimeJob, job_id)
+            if existing is not None and (
+                existing.source_type != "task_queue"
+                or existing.source_id != addon_id
+                or existing.source_addon_id != addon_id
+            ):
+                raise ValueError("Runtime job source is immutable.")
+
+            log_source_ids = ["jobs.runtime", f"job.{addon_id}"]
+            status = status_data.get("status")
+            metadata = {
+                "source_status": status,
+                "queue_addon_id": addon_id,
+            }
+            for key in (
+                "heartbeat_at",
+                "last_heartbeat_at",
+                "service_status",
+                "service_job_id",
+                "service_stage",
+                "service_progress",
+                "service_heartbeat_at",
+                "service_updated_at",
+                "service_protocol_version",
+                "progress_source",
+            ):
+                if key in status_data:
+                    metadata[key] = status_data.get(key)
+            result_payload = status_data.get("result") if isinstance(status_data.get("result"), dict) else None
+            record = upsert_runtime_job(
+                job_id=job_id,
+                source_type="task_queue",
+                source_id=addon_id,
+                source_addon_id=addon_id,
+                owner_user_id=owner_user_id,
+                task_name=task_name or status_data.get("task_name"),
+                status=status,
+                progress=status_data.get("progress"),
+                message=status_data.get("message"),
+                error=status_data.get("error"),
+                input_payload=input_payload,
+                result_payload=result_payload,
+                metadata=metadata,
+                log_source_ids=log_source_ids,
+                commit=False,
+            )
+    except Exception as exc:  # noqa: BLE001 - the queue keeps the status itself.
+        record = None
+        logging.debug("Skipped runtime job mirror for task queue '%s': %s", addon_id, exc)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logging.exception("Changes of a job of '%s' cannot be stored.", addon_id)
+        return None
+    return record
 
 
 def create_artifact(

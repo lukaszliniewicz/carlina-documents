@@ -22,7 +22,7 @@ from flask import Blueprint, Response, g, jsonify, request
 from flask_login import current_user
 from sqlalchemy.exc import SQLAlchemyError
 
-from ...database_utils import run_transaction_with_retry
+from ...database_utils import run_transaction_with_retry, take_writer
 from ...extensions import db
 from . import (
     document_review,
@@ -163,6 +163,23 @@ def _grant_label(project: Any, actor: Any) -> str | None:
     return label[:128] if isinstance(label, str) and "\x00" not in label else None
 
 
+def _store_link_use() -> None:
+    """Store the use of a link before the request begins with its own work.
+
+    While the database is busy it is left out: the next request notes it again.
+    """
+
+    if not db.session.dirty:
+        return
+    try:
+        if take_writer(db.session):
+            db.session.commit()
+            return
+    except SQLAlchemyError:
+        logger.warning("The use of a shared link could not be stored", exc_info=True)
+    db.session.rollback()
+
+
 def _resolve_request_actor(project: Any) -> tuple[Any, str, str, bool, str] | None:
     """Resolve the packet's ordered owner/grant/session/legacy auth chain."""
 
@@ -181,6 +198,7 @@ def _resolve_request_actor(project: Any) -> tuple[Any, str, str, bool, str] | No
     if raw_grant:
         try:
             actor = scholarly_review.resolve_share_grant(project, raw_grant)
+            _store_link_use()
             label = _grant_label(project, actor)
             if label is not None:
                 return actor, actor.role, label, True, "grant_header"
@@ -195,6 +213,7 @@ def _resolve_request_actor(project: Any) -> tuple[Any, str, str, bool, str] | No
     if raw_session:
         try:
             actor = scholarly_review.resolve_session(project, raw_session)
+            _store_link_use()
             label = _grant_label(project, actor)
             if label is not None:
                 return actor, actor.role, label, True, raw_session

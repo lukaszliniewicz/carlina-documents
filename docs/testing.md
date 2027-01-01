@@ -100,9 +100,10 @@ private location. An incomplete or timed-out run is not a pass.
 ### How much work, not how long
 
 `tests/test_translator_work_counts.py` limits what one packet, page or edit of the
-Translator may do: how often the whole book is verified, and that the number of
-database statements does not grow with its length. These counts are the same on a
-busy machine. For times on larger books, run the helper itself:
+Translator may do: how often the whole book is verified, and that neither the
+number of database statements nor the texts encoded while others cannot write grow
+with its length. These counts are the same on a busy machine. For times on larger
+books, run the helper itself:
 
 ```bash
 pixi run python tests/translator_work_support.py 150 1500

@@ -26,7 +26,7 @@ from iarf_assistant.addons.translator.block_persistence import (
 )
 from iarf_assistant.addons.translator.block_planner import plan_document_blocks
 from iarf_assistant.addons.translator.block_workspace_api import (
-    BlockWorkspaceIntegrityError,
+    DatabaseBusyError,
     load_block_source_plan,
     persist_manual_candidate,
 )
@@ -169,6 +169,8 @@ def _candidate(workspace, block, *, suffix: str = "") -> dict[str, object]:
 
 
 def _activate_target(project, block, *, expected_version: int = 0, suffix: str = ""):
+    # An edit is a request of its own; what came before it has been saved.
+    db.session.commit()
     workspace = load_block_source_plan(project)
     current_block = next(item for item in workspace.plan.blocks if item.id == block.id)
     return persist_manual_candidate(
@@ -395,7 +397,10 @@ def test_export_snapshot_lock_fences_active_targets_without_committing(app):
         review_coverage.lock_export_review_snapshot(project, stale_snapshot)
 
 
-def test_export_snapshot_lock_blocks_independent_target_writer_until_rollback(app):
+def test_export_snapshot_lock_blocks_independent_target_writer_until_rollback(
+    app, monkeypatch
+):
+    monkeypatch.setenv("CARLINA_DB_WRITE_RETRY_SECONDS", "0.2")
     project, _record, blocks, _owner = _project_and_plan("CoverageExportRace")
     block = blocks[0]
     _activate_target(project, block)
@@ -427,7 +432,7 @@ def test_export_snapshot_lock_blocks_independent_target_writer_until_rollback(ap
                     suffix=" fenced writer",
                 )
                 return "committed", result
-            except BlockWorkspaceIntegrityError as exc:
+            except DatabaseBusyError as exc:
                 db.session.rollback()
                 return "failed", exc
             finally:
@@ -439,7 +444,7 @@ def test_export_snapshot_lock_blocks_independent_target_writer_until_rollback(ap
         assert first_attempt.wait(timeout=10)
         first_status, first_result = first.result(timeout=10)
         assert first_status == "failed"
-        assert isinstance(first_result, BlockWorkspaceIntegrityError)
+        assert isinstance(first_result, DatabaseBusyError)
         cause = first_result
         saw_sqlite_lock = False
         while cause is not None:

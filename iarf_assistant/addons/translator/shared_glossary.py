@@ -26,7 +26,11 @@ from .models import (
     TranslationSharedGlossaryRevision,
 )
 from .operations import find_active_operation
-from .working_glossary import propose_glossary, snapshot_current_glossary_entries
+from .working_glossary import (
+    current_lemma_map,
+    propose_glossary,
+    snapshot_current_glossary_entries,
+)
 
 CONTRACT = "translator-shared-glossary-v1"
 MAX_TERMS = 2000
@@ -643,13 +647,15 @@ def apply_import(owner_user_id: int, *, project_id: str, asset_id: str,
                 item.update(concept_id=local["concept_id"], expected_revision=local["revision"])
             to_write.append(item)
             queued.append(row["id"])
+        current = current_lemma_map(record)
         for index in range(0, len(to_write), 32):
             chunk = to_write[index:index + 32]
             inner_key = "shared:" + str(uuid.uuid5(uuid.NAMESPACE_URL,
                 f"{project.id}:{asset.id}:{idempotency_key}:{index // 32}"))
             try:
                 result = propose_glossary(project, source_plan_id=record.id, entries=chunk,
-                    idempotency_key=inner_key, provenance="shared-glossary-import")
+                    idempotency_key=inner_key, provenance="shared-glossary-import",
+                    current_map=current)
             except (BlockContractError, ValidationError) as exc:
                 raise SharedGlossaryError(str(exc)) from exc
             for term_id, item in zip(queued[index:index + 32], result["items"], strict=True):

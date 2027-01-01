@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
+from typing import cast
 
+from sqlalchemy import and_
+
+from ...extensions import db
 from .block_contract import BlockContractError
 from .block_persistence import rehydrate_source_plan
 from .models import (
@@ -218,130 +222,99 @@ def snapshot_protected_targets(source_plan: TranslationSourcePlan) -> dict[str, 
     )
 
 
+def _targets_in_use(source_plan: TranslationSourcePlan) -> dict[str, dict[str, object]]:
+    """Read which pairs are in use, without the texts that they stand for."""
+
+    target, pair, revision = (
+        TranslationTargetBlockActive,
+        TranslationTargetAlignmentActive,
+        TranslationTargetBlockRevision,
+    )
+    rows = (
+        db.session.query(
+            target.block_id,
+            target.revision_id,
+            revision.revision_record_hash,
+            target.version,
+            target.pair_receipt,
+        )
+        .join(
+            pair,
+            and_(
+                pair.source_plan_id == target.source_plan_id,
+                pair.block_id == target.block_id,
+                pair.revision_id == target.revision_id,
+                pair.version == target.version,
+            ),
+        )
+        .join(
+            revision,
+            and_(
+                revision.id == target.revision_id,
+                revision.source_plan_id == target.source_plan_id,
+                revision.block_id == target.block_id,
+            ),
+        )
+        .filter(target.source_plan_id == source_plan.id)
+    )
+    return {row.block_id: dict(row._mapping) for row in rows}
+
+
+def freeze_protected_targets(
+    source_plan: TranslationSourcePlan,
+) -> Callable[[], dict[str, object]]:
+    """Verify the targets in use, and return what hands them to a new operation.
+
+    Verifying a long translation takes seconds, so it happens before the operation
+    takes the writer. Only if somebody edited a block in between is it repeated.
+    """
+
+    frozen = snapshot_protected_targets(source_plan)
+
+    def confirmed() -> dict[str, object]:
+        if _by_block(frozen) == _targets_in_use(source_plan):
+            return frozen
+        return snapshot_protected_targets(source_plan)
+
+    return confirmed
+
+
+def _by_block(material: Mapping[str, object]) -> dict[str, dict[str, object]]:
+    targets = cast(list[dict[str, object]], material["targets"])
+    return {str(item["block_id"]): item for item in targets}
+
+
 def verify_protected_targets(
     source_plan: TranslationSourcePlan,
     value: object,
     *,
     to_replace: Collection[str] = (),
 ) -> frozenset[str]:
-    """Verify frozen pairs and return block IDs excluded from provider dispatch.
+    """Make sure the frozen pairs are still in use, and return their block IDs.
 
     The blocks ``to_replace`` are the ones that the operation translates again. A
     run that goes on after its first window finds its own work there.
+
+    Their texts were verified when they were frozen, and neither a revision nor its
+    receipt can change afterwards. Whatever uses a text verifies it again.
     """
 
     plan = rehydrate_source_plan(source_plan)
-    material = normalize_protected_targets(value)
-    plan_ids = {block.id for block in plan.blocks}
-    protected: set[str] = set()
-    raw_targets = material["targets"]
-    assert isinstance(raw_targets, list)
-    raw_targets = [item for item in raw_targets if item["block_id"] not in to_replace]
-    requested_revision_ids = [str(item["revision_id"]) for item in raw_targets]
-    pointers = (
-        {
-            row.block_id: row
-            for row in TranslationTargetBlockActive.query.populate_existing()
-            .filter(
-                TranslationTargetBlockActive.source_plan_id == source_plan.id,
-                TranslationTargetBlockActive.block_id.in_(
-                    [str(item["block_id"]) for item in raw_targets]
-                ),
-            )
-            .all()
-        }
-        if raw_targets
-        else {}
-    )
-    alignment_pointers = (
-        {
-            row.block_id: row
-            for row in TranslationTargetAlignmentActive.query.populate_existing()
-            .filter(
-                TranslationTargetAlignmentActive.source_plan_id == source_plan.id,
-                TranslationTargetAlignmentActive.block_id.in_(list(pointers)),
-            )
-            .all()
-        }
-        if pointers
-        else {}
-    )
-    revisions = (
-        {
-            row.id: row
-            for row in TranslationTargetBlockRevision.query.populate_existing()
-            .filter(TranslationTargetBlockRevision.id.in_(requested_revision_ids))
-            .all()
-        }
-        if requested_revision_ids
-        else {}
-    )
-    alignments = (
-        {
-            row.id: row
-            for row in TranslationAlignmentRevision.query.populate_existing()
-            .filter(
-                TranslationAlignmentRevision.id.in_(
-                    [
-                        pointer.alignment_revision_id
-                        for pointer in alignment_pointers.values()
-                    ]
-                )
-            )
-            .all()
-        }
-        if alignment_pointers
-        else {}
-    )
-    verification_cache = TranslationRehydrationCache()
-    for item in raw_targets:
-        assert isinstance(item, dict)
-        block_id = str(item["block_id"])
-        if block_id not in plan_ids:
-            raise _fail("block-continuation-owner")
-        pointer = pointers.get(block_id)
-        alignment_pointer = alignment_pointers.get(block_id)
-        revision = revisions.get(str(item["revision_id"]))
-        alignment = (
-            None
-            if alignment_pointer is None
-            else alignments.get(alignment_pointer.alignment_revision_id)
-        )
-        if (
-            pointer is None
-            or alignment_pointer is None
-            or revision is None
-            or alignment is None
-        ):
+    protected = _by_block(normalize_protected_targets(value))
+    if not {block.id for block in plan.blocks}.issuperset(protected):
+        raise _fail("block-continuation-owner")
+    protected = {key: item for key, item in protected.items() if key not in to_replace}
+    if protected:
+        in_use = _targets_in_use(source_plan)
+        if any(in_use.get(block_id) != item for block_id, item in protected.items()):
             raise _fail("block-continuation-drift")
-        verify_active_pair(
-            pointer,
-            alignment_pointer,
-            revision=revision,
-            alignment=alignment,
-        )
-        rehydrate_target_revision(
-            revision,
-            source_plan,
-            verified_plan=plan,
-            verification_cache=verification_cache,
-        )
-        if (
-            pointer.revision_id != item["revision_id"]
-            or pointer.version != item["version"]
-            or pointer.pair_receipt != item["pair_receipt"]
-            or revision.source_plan_id != source_plan.id
-            or revision.block_id != block_id
-            or revision.revision_record_hash != item["revision_record_hash"]
-        ):
-            raise _fail("block-continuation-drift")
-        protected.add(block_id)
     return frozenset(protected)
 
 
 __all__ = [
     "PROTECTED_TARGETS_CONTRACT_VERSION",
     "TRANSLATION_SCOPE_CONTRACT_VERSION",
+    "freeze_protected_targets",
     "normalize_protected_targets",
     "normalize_translation_scope",
     "snapshot_protected_targets",

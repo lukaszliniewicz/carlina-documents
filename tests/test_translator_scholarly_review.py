@@ -846,6 +846,8 @@ def test_target_note_revalidation_is_idempotent_by_target_revision(app):
 
 
 def _write_target(project, record, owner, text: str, version: int) -> None:
+    # An edit is a request of its own; what came before it has been saved.
+    db.session.commit()
     workspace = load_block_source_plan(project)
     block = workspace.plan.blocks[0]
     persist_manual_candidate(
@@ -1412,6 +1414,7 @@ def test_historical_approval_does_not_follow_a_new_active_target(app):
     assert approved["decision"] == "approved"
     assert approved["effective_decision"] == "approved"
     assert approved["target_revision_id"] == original_target_revision_id
+    db.session.commit()
 
     persist_manual_candidate(
         project,

@@ -40,12 +40,13 @@ from iarf_assistant.pages import render_frontend_shell
 
 from ...core.frontend_orchestration import get_runtime_core_frontend
 from ...core.model_readiness import ModelNotReadyError, require_model_ready
+from ...database_utils import DatabaseBusyError, take_writer
 from . import scholarly_review
 from .shared_glossary import SharedGlossaryError
 from .block_continuation import (
     TRANSLATION_SCOPE_CONTRACT_VERSION,
     normalize_translation_scope,
-    snapshot_protected_targets,
+    freeze_protected_targets,
 )
 from .block_contract import (
     DOCUMENT_BLOCK_ENGINE_CONTRACT,
@@ -2416,6 +2417,13 @@ def update_block_candidate(project_id, block_id):
             idempotency_key=idempotency_key,
             **({"sentence_edit": data["sentence_edit"]} if "sentence_edit" in data else {}),
         )
+    except DatabaseBusyError:
+        return jsonify(
+            {
+                "error": "The database is busy with another job. Save again in a moment.",
+                "code": "database_busy",
+            }
+        ), 503
     except BlockWorkspaceIntegrityError as exc:
         if exc.code == "target-active-conflict":
             try:
@@ -3475,13 +3483,13 @@ def delete_project(project_id):
     active_operation = reconcile_expired_active_operation(project.id, current_user.id)
     if active_operation is not None:
         request_cancellation(active_operation)
+        db.session.commit()
         if active_operation.queue_job_id:
             _translator_queue().request_cancel(
                 active_operation.queue_job_id,
                 requested_by=current_user.id,
                 reason="Project deletion requested.",
             )
-        db.session.commit()
         if active_operation.state in ACTIVE_OPERATION_STATES:
             return _operation_conflict_response(
                 active_operation,
@@ -4169,6 +4177,8 @@ def trigger_translation(project_id):
             if owner is None:
                 return jsonify({"error": "Project owner not found."}), 404
 
+            protected_targets = freeze_protected_targets(source_plan)
+
             def initialize_block_operation(
                 operation: TranslationOperation, created: bool
             ) -> None:
@@ -4180,7 +4190,7 @@ def trigger_translation(project_id):
                         settings=settings,
                         window_profile=window_profile.to_dict(),
                         research=research,
-                        protected_targets=snapshot_protected_targets(source_plan),
+                        protected_targets=protected_targets(),
                         translation_scope=options["scope"],
                         translation_reasoning=options["translation_reasoning"],
                         context_mode=effective_context_mode,
@@ -4603,9 +4613,7 @@ def upload_glossary(project_id):
         if len(rows_to_process) > MAX_GLOSSARY_CSV_ROWS:
             return jsonify({"error": "CSV must contain at most 10,000 rows."}), 413
 
-        added = 0
-        updated = 0
-        existing_count = GlossaryTerm.query.filter_by(project_id=g.project.id).count()
+        entries = []
         for row in rows_to_process:
             if len(row) < 2:
                 continue
@@ -4624,21 +4632,29 @@ def upload_glossary(project_id):
                 return jsonify(
                     {"error": "Glossary fields exceed their allowed length."}
                 ), 400
+            entries.append((source_term, target_term, notes))
 
-            existing = GlossaryTerm.query.filter(
-                db.func.lower(GlossaryTerm.source_term) == source_term.lower(),
-                GlossaryTerm.project_id == g.project.id,
-            ).first()
-
-            if existing:
-                existing.target_term = target_term
-                existing.context_notes = notes
-                existing.is_user_defined = True
-                existing.needs_review = False
-                existing.status = "approved"
-                updated += 1
-            else:
-                if existing_count + added >= MAX_PROJECT_GLOSSARY_TERMS:
+        # Compared under the lock, so that nobody changes the list in the meantime.
+        if not take_writer(db.session):
+            db.session.rollback()
+            return jsonify(
+                {
+                    "error": "The database is busy with another job. "
+                    "Upload the file again in a moment.",
+                    "code": "database_busy",
+                }
+            ), 503
+        saved = GlossaryTerm.query.filter_by(project_id=g.project.id).all()
+        existing_count = len(saved)
+        terms = {}
+        for term in saved:
+            terms.setdefault(term.source_term.lower(), term)
+        added = []
+        updated = 0
+        for source_term, target_term, notes in entries:
+            term = terms.get(source_term.lower())
+            if term is None:
+                if existing_count + len(added) >= MAX_PROJECT_GLOSSARY_TERMS:
                     db.session.rollback()
                     return jsonify(
                         {
@@ -4646,23 +4662,25 @@ def upload_glossary(project_id):
                             f"({MAX_PROJECT_GLOSSARY_TERMS:,} terms)."
                         }
                     ), 409
-                term = GlossaryTerm(
-                    project_id=g.project.id,
-                    source_term=source_term,
-                    target_term=target_term,
-                    context_notes=notes,
-                    is_user_defined=True,
-                    needs_review=False,
-                    status="approved",
-                )
-                db.session.add(term)
-                added += 1
+                term = GlossaryTerm()
+                term.project_id = g.project.id
+                term.source_term = source_term
+                terms[source_term.lower()] = term
+                added.append(term)
+            else:
+                updated += 1
+            term.target_term = target_term
+            term.context_notes = notes
+            term.is_user_defined = True
+            term.needs_review = False
+            term.status = "approved"
 
+        db.session.add_all(added)
         db.session.commit()
         return jsonify(
             {
                 "success": True,
-                "message": f"Glossary processed. Added {added}, Updated {updated}.",
+                "message": f"Glossary processed. Added {len(added)}, Updated {updated}.",
             }
         )
     except Exception:  # noqa: BLE001 - endpoint transaction boundary.
@@ -5617,6 +5635,8 @@ def execute_retranslation_request(project_id: str, request_id: str):
             )
         translation_scope = retranslation.scope
 
+        protected_targets = freeze_protected_targets(source_plan)
+
         def initialize_retranslation(
             operation: TranslationOperation, created: bool
         ) -> None:
@@ -5637,7 +5657,7 @@ def execute_retranslation_request(project_id: str, request_id: str):
                 settings=settings,
                 window_profile=window_profile.to_dict(),
                 research=research,
-                protected_targets=snapshot_protected_targets(source_plan),
+                protected_targets=protected_targets(),
                 translation_scope=translation_scope,
                 translation_reasoning=None,
                 research_dossier=retranslation.dossier,

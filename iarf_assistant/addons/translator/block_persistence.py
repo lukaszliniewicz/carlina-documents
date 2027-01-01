@@ -30,6 +30,7 @@ from carlina.core.semantic_export import (
 from carlina.core.utc import as_utc
 from iarf_assistant.extensions import db
 
+from ...database_utils import prepare_insert
 from .block_contract import (
     DOCUMENT_BLOCK_ENGINE_CONTRACT,
     LEGACY_ENGINE_CONTRACT,
@@ -939,26 +940,25 @@ def persist_source_plan(project: TranslationProject, plan: TranslationSourcePlan
     except NumberingSyncError as exc:
         raise BlockContractError(exc.code) from exc
     record = _make_plan_record(project, plan, captured_at, source_updated_at)
+    block_records = []
+    anchor_records = []
+    for block in plan.blocks:
+        block_record = _make_block_record(record, plan, block)
+        block_records.append(block_record)
+        anchor_records.extend(
+            _make_anchor_records(record, block_record, block, len(anchor_records))
+        )
+    write_blocks = prepare_insert(db.session, block_records)
+    write_anchors = prepare_insert(db.session, anchor_records)
     _ensure_database_transaction()
     try:
         with db.session.begin_nested():
             _pin_project(project, plan, captured_at)
             db.session.add(record)
             db.session.flush()
-            # Every block, then every anchor: one flush each instead of one
-            # per block. An anchor's key names its block, so blocks go first.
-            global_offset = 0
-            block_records = []
-            anchor_records = []
-            for block in plan.blocks:
-                block_record = _make_block_record(record, plan, block)
-                block_records.append(block_record)
-                anchor_records.extend(_make_anchor_records(record, block_record, block, global_offset))
-                global_offset += len(block.anchors)
-            db.session.add_all(block_records)
-            db.session.flush()
-            db.session.add_all(anchor_records)
-            db.session.flush()
+            # An anchor's key names its block, so the blocks go first.
+            write_blocks()
+            write_anchors()
             _ensure_initial_active_pointer(project, record)
     except IntegrityError as exc:
         existing = _existing_plan(project, plan)

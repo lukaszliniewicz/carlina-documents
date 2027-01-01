@@ -438,7 +438,8 @@ about 0.1 ms instead of seconds. A row of a block that is damaged while a proces
 runs is therefore noticed at the next full reading: in another process, after a
 restart, and wherever a translation, a correction or an export begins
 (`rehydrate_source_plan(…, fresh=True)`). The semantic census and proposed glossary
-terms follow the same rule. Targets and alignments are still verified on every read.
+terms are also read completely once per process, but not again when a run or an
+export begins. Targets and alignments are still verified on every read.
 
 The server reparses every save through the same allowlist and restores the full
 source-bound candidate before validation. A manual edit creates a new target
@@ -649,11 +650,35 @@ A receipt written since per-block state is carried also holds a `carried`
 section in its `change`. Older receipts have none, and they still verify and
 replay.
 
+### What holds the writer
+
+SQLite has one writer for the whole database, so every other write waits while
+somebody holds it. Work that grows with the book is therefore done first:
+
+- A new source plan, its blocks and anchors, and the semantic census are encoded
+  before the transaction begins and then written as plain rows (`prepare_insert`).
+- A run freezes the translations to keep before it takes the writer
+  (`freeze_protected_targets`). Under it only the pointers are compared, and the
+  freezing is repeated if somebody edited a block in between.
+- An edit takes the writer first, and then reads and verifies its own block only.
+  If the database stays busy, it answers 503 with `database_busy` and has stored
+  nothing.
+- An export writes its file under a temporary name. It then takes the writer,
+  checks that the exported texts are still in use, and publishes the file.
+- A glossary upload takes the writer and then compares its rows with the glossary,
+  which takes less than a second for 10,000 rows. If the database stays busy, it
+  also answers 503 with `database_busy`.
+- The use of a shared link is stored before the request does anything else, and only
+  every five minutes. While the database is busy it is left out, and the guest is
+  let in all the same.
+
+`tests/test_translator_work_counts.py` checks that the number of texts encoded or
+decoded under the writer does not grow with the book.
+
 ### Cost of a correction
 
-SQLite has one writer for the whole database, so every other write waits while a
-correction holds it, and a correction holds it briefly. The successor plan is
-built and verified before the writer is taken. Every connection requests WAL
+A correction holds the writer briefly. The successor plan is built and verified
+before the writer is taken. Every connection requests WAL
 mode, and when the correction's connection is actually in it, the predecessor's
 targets, glossary, reader notes and flags are then read and verified too, inside
 one deferred transaction, so they all come from one snapshot. Taking the

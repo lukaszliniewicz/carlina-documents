@@ -340,7 +340,7 @@ def _share_grant(
         created_at=utc_now_db(),
     )
     db.session.add(grant)
-    db.session.flush()
+    db.session.commit()
     return grant
 
 

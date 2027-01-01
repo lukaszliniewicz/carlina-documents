@@ -33,6 +33,8 @@ from test_translator_block_workflow_e2e import (
 )
 from test_translator_block_workflow_e2e import app as _app
 
+from carlina.content_codec import ContentCodec
+
 workspace = import_module(f"{_translator}.block_workspace_api")
 alignment = import_module(f"{_translator}.alignment_persistence")
 targets = import_module(f"{_translator}.target_persistence")
@@ -52,6 +54,10 @@ class Work:
     # while nobody else could write to the database.
     plan_checks: int = 0
     plan_checks_while_writing: int = 0
+    # How many texts were encoded or decoded for the database, and how many of
+    # them in that time.
+    texts: int = 0
+    texts_while_writing: int = 0
     seconds: float = 0.0
     writing: list[float] = field(default_factory=list)
 
@@ -59,7 +65,8 @@ class Work:
         return (
             f"{self.seconds:8.2f} s {self.statements:7} statements "
             f"{self.plan_checks:4} plan checks ({self.plan_checks_while_writing} "
-            f"while writing)  longest write {max(self.writing, default=0):6.2f} s"
+            f"while writing) {self.texts:7} texts ({self.texts_while_writing} while "
+            f"writing)  longest write {max(self.writing, default=0):6.2f} s"
         )
 
 
@@ -84,6 +91,14 @@ def counted() -> Iterator[Work]:
         if started is not None:
             work.writing.append(time.time() - started)
 
+    def counting(method: Any) -> Any:
+        def counted_text(codec: Any, *args: Any, **options: Any) -> Any:
+            work.texts += 1
+            work.texts_while_writing += bool(since)
+            return method(codec, *args, **options)
+
+        return counted_text
+
     def counted_check(record: Any) -> Any:
         work.plan_checks += 1
         work.plan_checks_while_writing += bool(since)
@@ -94,7 +109,15 @@ def counted() -> Iterator[Work]:
     event.listen(engine, "rollback", on_end)
     started = time.time()
     try:
-        with patch.object(_persistence, "_rehydrate", counted_check):
+        with (
+            patch.object(_persistence, "_rehydrate", counted_check),
+            patch.object(
+                ContentCodec, "encode_text", counting(ContentCodec.encode_text)
+            ),
+            patch.object(
+                ContentCodec, "decode_text", counting(ContentCodec.decode_text)
+            ),
+        ):
             yield work
     finally:
         work.seconds = time.time() - started

@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import io
+import sqlite3
+import threading
+from contextlib import closing
+from datetime import timedelta
 from importlib import import_module
+from types import SimpleNamespace
 
 import pytest
 from content_storage_support import bind_content_policy
 from flask import Flask
 from flask_login import LoginManager
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from iarf_assistant.addons.translator import routes
 from iarf_assistant.addons.translator.block_workspace_api import (
     BlockWorkspaceIntegrityError,
+    load_block_source_plan,
     persist_manual_candidate,
 )
 from iarf_assistant.core.encryption import EncryptionService, InstallationKeyStore
@@ -121,6 +128,262 @@ def test_sentence_edit_route_replaces_without_candidate_and_replays(app):
     assert replay.get_json() == payload
     assert len(record.target_revisions) == 2
     assert plan.plan_hash == record.plan_hash
+
+
+def test_an_edit_during_another_write_can_be_repeated(app, monkeypatch):
+    project, _plan, _record, block = _sentence_project("Sentence route busy")
+    client = app.test_client()
+    _owner_session(client, project.user_id)
+    monkeypatch.setenv("CARLINA_DB_WRITE_RETRY_SECONDS", "0.2")
+    db.session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+    db.session.rollback()
+    edit = {"action": "replace", "sentence_order": 2, "text": "Dwa!"}
+
+    with closing(sqlite3.connect(db.engine.url.database)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        busy = _put_sentence_edit(
+            client, project, block, edit, key="route-busy", version=1
+        )
+    assert busy.status_code == 503
+    assert busy.get_json()["code"] == "database_busy"
+
+    saved = _put_sentence_edit(
+        client, project, block, edit, key="route-busy", version=1
+    )
+    assert saved.status_code == 200
+    assert saved.get_json()["block"]["target"]["active_version"] == 2
+
+
+def _upload_glossary(client, project, text):
+    return client.post(
+        f"/addons/translator/api/projects/{project.id}/glossary/upload",
+        data={"file": (io.BytesIO(text.encode()), "terms.csv")},
+    )
+
+
+def test_a_glossary_upload_updates_terms_whatever_their_case(app, monkeypatch):
+    term_model = routes.GlossaryTerm
+    project, _plan, _record, _block = _sentence_project("Glossary upload")
+    client = app.test_client()
+    _owner_session(client, project.user_id)
+
+    first = _upload_glossary(client, project, "source,target\nÜber,over\nSelf,ja\n")
+    assert first.get_json()["message"] == "Glossary processed. Added 2, Updated 0."
+    second = _upload_glossary(
+        client, project, "über,nad,a note\nsoul,dusza\nSoul,duch\n,empty\n"
+    )
+    assert second.get_json()["message"] == "Glossary processed. Added 1, Updated 2."
+    assert {
+        (term.source_term, term.target_term, term.context_notes, term.status)
+        for term in term_model.query.filter_by(project_id=project.id)
+    } == {
+        ("Über", "nad", "a note", "approved"),
+        ("Self", "ja", "", "approved"),
+        ("soul", "duch", "", "approved"),
+    }
+
+    # A line that is refused, or one term too many, leaves the glossary as it was.
+    too_long = _upload_glossary(client, project, "Self,changed\n" + "x" * 300 + ",y\n")
+    assert too_long.status_code == 400
+    monkeypatch.setattr(routes, "MAX_PROJECT_GLOSSARY_TERMS", 3)
+    full = _upload_glossary(client, project, "Self,changed\nnew,nowy\n")
+    assert full.status_code == 409
+    db.session.expire_all()
+    terms = term_model.query.filter_by(project_id=project.id)
+    assert {term.target_term for term in terms} == {"nad", "ja", "duch"}
+
+
+def test_a_glossary_upload_knows_what_was_saved_just_before(app, monkeypatch):
+    project, _plan, _record, _block = _sentence_project("Glossary upload later")
+    client = app.test_client()
+    _owner_session(client, project.user_id)
+    _upload_glossary(client, project, "first,pierwszy\nsecond,drugi\n")
+    path = db.engine.url.database
+    take_writer = routes.take_writer
+
+    def late(session):
+        with closing(sqlite3.connect(path)) as other, other:
+            other.execute(
+                "UPDATE translation_glossary SET target_term = 'inny' "
+                "WHERE source_term = 'second'"
+            )
+        return take_writer(session)
+
+    monkeypatch.setattr(routes, "take_writer", late)
+    answer = _upload_glossary(client, project, "second,drugi\n")
+    assert answer.get_json()["message"] == "Glossary processed. Added 0, Updated 1."
+    db.session.expire_all()
+    terms = routes.GlossaryTerm.query.filter_by(project_id=project.id)
+    assert {term.target_term for term in terms} == {"pierwszy", "drugi"}
+
+    monkeypatch.setattr(routes, "take_writer", lambda _session: False)
+    busy = _upload_glossary(client, project, "third,trzeci\n")
+    assert busy.status_code == 503
+    assert busy.get_json()["code"] == "database_busy"
+    assert terms.count() == 2
+
+
+@pytest.mark.parametrize("same_request", [True, False])
+def test_an_edit_that_waited_still_belongs_to_the_version_it_names(
+    app, monkeypatch, same_request
+):
+    """Somebody merges the two sentences just before this edit gets its turn."""
+
+    project, _plan, _record, block = _sentence_project("Sentence route race")
+    here = SimpleNamespace(id=project.id, user_id=project.user_id)
+    there = SimpleNamespace(id=block.id)
+    merge = {"action": "merge_next", "sentence_order": 1}
+    edit = merge if same_request else {
+        "action": "replace", "sentence_order": 2, "text": "Dwa!"
+    }
+    workspace = import_module(load_block_source_plan.__module__)
+    begin = workspace._ensure_database_transaction
+    first = []
+
+    def somebody_else():
+        with app.app_context():
+            client = app.test_client()
+            _owner_session(client, here.user_id)
+            first.append(
+                _put_sentence_edit(client, here, there, merge, key="one", version=1)
+            )
+            db.session.remove()
+
+    def late():
+        if not first:
+            first.append(None)
+            thread = threading.Thread(target=somebody_else)
+            thread.start()
+            thread.join()
+        return begin()
+
+    monkeypatch.setattr(workspace, "_ensure_database_transaction", late)
+    client = app.test_client()
+    _owner_session(client, here.user_id)
+    answer = _put_sentence_edit(
+        client, here, there, edit, key="one" if same_request else "two", version=1
+    )
+    assert first[1].status_code == 200
+    if same_request:
+        assert answer.status_code == 200
+        assert answer.get_json() == first[1].get_json()
+    else:
+        assert answer.status_code == 409
+        assert answer.get_json()["code"] == "stale_active_version"
+        assert answer.get_json()["active_version"] == 2
+
+
+def test_the_use_of_a_link_is_noted_without_keeping_anybody_waiting(app):
+    project, _plan, _record, block = _sentence_project("Sentence route guest")
+    review = import_module(f"{routes.__package__}.scholarly_review")
+    http = import_module(f"{routes.__package__}.scholarly_http")
+    _grant, secret = review.issue_share_grant(
+        project,
+        actor=review.ReviewActor("owner", project.user_id),
+        role="reviewer",
+        label="Reader",
+    )
+    db.session.commit()
+    grants = db.session.query(type_of_grant := http.TranslationShareGrant)
+    headers = {"Idempotency-Key": "guest", http.SHARE_TOKEN_HEADER: secret}
+    client = app.test_client()
+    url = f"/addons/translator/api/projects/{project.id}"
+
+    # A busy database does not make the link look invalid.
+    db.session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+    db.session.rollback()
+    with closing(sqlite3.connect(db.engine.url.database)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert client.get(f"{url}/block-workspace", headers=headers).status_code == 200
+    assert grants.one().last_used_at is None
+    db.session.rollback()
+
+    edited = client.put(
+        f"{url}/blocks/{block.id}/candidate",
+        headers=headers,
+        json={
+            "sentence_edit": {"action": "replace", "sentence_order": 2, "text": "Dwa!"},
+            "expected_active_version": 1,
+        },
+    )
+    assert edited.status_code == 200
+    db.session.expire_all()
+    used = grants.one().last_used_at
+    assert used is not None
+    db.session.rollback()
+
+    written = []
+
+    def note(_connection, _cursor, statement, *_rest):
+        written.append(statement.split()[0].upper())
+
+    event.listen(db.engine, "before_cursor_execute", note)
+    try:
+        assert client.get(f"{url}/block-workspace", headers=headers).status_code == 200
+    finally:
+        event.remove(db.engine, "before_cursor_execute", note)
+    assert set(written) == {"SELECT"}
+
+    db.session.execute(
+        update(type_of_grant).values(last_used_at=used - timedelta(minutes=10))
+    )
+    db.session.commit()
+    assert client.get(f"{url}/block-workspace", headers=headers).status_code == 200
+    db.session.expire_all()
+    assert grants.one().last_used_at >= used
+
+
+def test_a_guest_who_edits_while_the_database_is_busy_can_try_again(app, monkeypatch):
+    project, _plan, _record, block = _sentence_project("Sentence route session")
+    review = import_module(f"{routes.__package__}.scholarly_review")
+    http = import_module(f"{routes.__package__}.scholarly_http")
+    _grant, secret = review.issue_share_grant(
+        project,
+        actor=review.ReviewActor("owner", project.user_id),
+        role="reviewer",
+        label="Reader",
+    )
+    _session, raw_session, raw_csrf = review.redeem_share_grant(project, secret)
+    db.session.commit()
+    sessions = db.session.query(review._model("TranslationShareSession"))
+    sessions.update({"last_used_at": None})
+    db.session.commit()
+    client = app.test_client()
+    client.set_cookie(http.review_session_cookie_name(project.id), raw_session)
+    api = f"/addons/translator/api/projects/{project.id}"
+    url = f"{api}/blocks/{block.id}/candidate"
+
+    def edit():
+        return client.put(
+            url,
+            headers={
+                "Idempotency-Key": "guest-session",
+                "Origin": "http://localhost",
+                http.CSRF_HEADER: raw_csrf,
+            },
+            json={
+                "sentence_edit": {
+                    "action": "replace",
+                    "sentence_order": 2,
+                    "text": "Dwa!",
+                },
+                "expected_active_version": 1,
+            },
+        )
+
+    monkeypatch.setenv("CARLINA_DB_WRITE_RETRY_SECONDS", "0.2")
+    db.session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+    db.session.rollback()
+    with closing(sqlite3.connect(db.engine.url.database)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert client.get(f"{api}/block-workspace").status_code == 200
+        busy = edit()
+    assert busy.status_code == 503
+    assert busy.get_json()["code"] == "database_busy"
+
+    assert edit().status_code == 200
+    db.session.expire_all()
+    assert sessions.one().last_used_at is not None
 
 
 def test_sentence_edit_route_split_then_merge_uses_unicode_offset(app):

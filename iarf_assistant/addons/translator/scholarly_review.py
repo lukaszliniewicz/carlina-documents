@@ -66,6 +66,7 @@ MAX_STANDING_DECISION_CHARS = 400
 MAX_STANDING_DECISIONS_TOTAL_CHARS = 8000
 _MAX_GRANT_LABEL = 128
 _MAX_SESSION_MINUTES = 30
+_LAST_USED_PRECISION = timedelta(minutes=5)
 _MAX_SESSION_DAYS = 1
 _GRANT_PREFIX = "trg_"
 _SESSION_PREFIX = "trs_"
@@ -491,6 +492,10 @@ def _block_map(blocks: Sequence[Any]) -> dict[str, Any]:
     return {str(block.id): block for block in blocks}
 
 
+def _block_order(blocks: Sequence[Any]) -> dict[str, int]:
+    return {str(block.id): index for index, block in enumerate(blocks)}
+
+
 def _context_blocks(value: Any) -> list[Any]:
     """Normalize an activation DTO block list or block-ID mapping."""
 
@@ -502,18 +507,27 @@ def _context_blocks(value: Any) -> list[Any]:
 
 
 def _normalize_block_ids(
-    value: Any, blocks: Sequence[Any], *, code: str = "scope-blocks"
+    value: Any,
+    blocks: Sequence[Any],
+    *,
+    code: str = "scope-blocks",
+    order: Mapping[str, int] | None = None,
 ) -> list[str]:
+    """Return known block ids in the order of the book.
+
+    A caller with many lists passes the ``_block_order`` that they share.
+    """
+
     if not isinstance(value, (list, tuple)) or len(value) > _MAX_SCOPE_BLOCKS:
         raise ScholarlyReviewError(code)
-    known = _block_map(blocks)
+    known = _block_order(blocks) if order is None else order
     supplied: set[str] = set()
     for block_id in value:
         block_id = _safe_id(block_id, code)
         if block_id not in known or block_id in supplied:
             raise ScholarlyReviewError(code)
         supplied.add(block_id)
-    return [str(block.id) for block in blocks if str(block.id) in supplied]
+    return sorted(supplied, key=known.__getitem__)
 
 
 def _normalize_scope(
@@ -763,9 +777,12 @@ def _normalize_dossier_payload(
     if set(payload) - keys:
         raise ScholarlyReviewError("dossier-payload-keys")
     block_map = _block_map(blocks)
+    order = _block_order(blocks)
 
     def ids(value: Any) -> list[str]:
-        normalized = _normalize_block_ids(value, blocks, code="dossier-source-blocks")
+        normalized = _normalize_block_ids(
+            value, blocks, code="dossier-source-blocks", order=order
+        )
         if not set(normalized).issubset(scope_ids):
             raise ScholarlyReviewError("dossier-scope-block")
         return normalized
@@ -1553,14 +1570,6 @@ def _materialize_dossier_annotations(
             f"{_NOTE_DOSSIER_SENTINEL}{revision.id}:{index}",
             *proposal["reference_ids"],
         ]
-        existing = _find_note_by_citation(
-            project.id,
-            source_plan.id,
-            proposal["block_id"],
-            citations[0],
-        )
-        if existing is not None:
-            continue
         actor = ReviewActor("owner", project.user_id)
         create_reader_note(
             project,
@@ -3382,6 +3391,18 @@ def revoke_share_grant(
     return _grant_projection(row)
 
 
+def _note_use(row: Any, now: datetime) -> None:
+    """Note when a link was used last, exact to a few minutes.
+
+    Every request of a guest comes through here. Writing each time would make all
+    of them, also those that only read, wait for SQLite's writer.
+    """
+
+    used = _db_datetime(_get(row, "last_used_at"))
+    if used is None or now - used > _LAST_USED_PRECISION:
+        _set_fields(row, {"last_used_at": now})
+
+
 def resolve_share_grant(project: Any, raw_secret: str) -> ReviewActor:
     grant_id, secret = _parse_secret(raw_secret, _GRANT_PREFIX, "grant-secret")
     row = db.session.get(_model("TranslationShareGrant"), grant_id)
@@ -3399,8 +3420,7 @@ def resolve_share_grant(project: Any, raw_secret: str) -> ReviewActor:
         )
     ):
         raise ScholarlyReviewError("grant-invalid")
-    _set_fields(row, {"last_used_at": now})
-    _flush()
+    _note_use(row, now)
     return ReviewActor(cast(str, _get(row, "role")), share_grant_id=str(row.id))
 
 
@@ -3466,7 +3486,6 @@ def _resolve_session_row(project: Any, raw_session: str) -> tuple[Any, Any]:
         if row is not None
         else None
     )
-    now = utc_now_db()
     if (
         row is None
         or grant is None
@@ -3484,13 +3503,12 @@ def _resolve_session_row(project: Any, raw_session: str) -> tuple[Any, Any]:
         )
     ):
         raise ScholarlyReviewError("session-invalid")
-    _set_fields(row, {"last_used_at": now})
-    _flush()
     return row, grant
 
 
 def resolve_session(project: Any, raw_session: str) -> ReviewActor:
-    _row, grant = _resolve_session_row(project, raw_session)
+    row, grant = _resolve_session_row(project, raw_session)
+    _note_use(row, utc_now_db())
     return ReviewActor(
         cast(str, _get(grant, "role")), share_grant_id=str(_get(grant, "id"))
     )

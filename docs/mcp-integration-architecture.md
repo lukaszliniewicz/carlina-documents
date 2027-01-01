@@ -462,7 +462,10 @@ for a few seconds, and the next delivery finds the same work item, answer or
 checkpoint. Handlers decide this with `is_store_conflict`. The worker loop keeps
 its process and its claim when a status cannot be written, and repeats the record
 of a finished job for up to a minute. A tool call answers `database_busy` and can
-be repeated unchanged.
+be repeated unchanged. A call that only reads does not need the writer: the time at
+which a key was last used is stored again only after five minutes. A queue status
+that cannot be shown with the runtime jobs is left out, and whoever reported it keeps
+their unsaved changes.
 
 A worker that crashes does not stop a run either. The web process looks at its
 worker pools every ten seconds (`supervise_workers`), replaces crashed workers and

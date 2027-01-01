@@ -908,14 +908,14 @@ def test_worker_stores_crop_sources_only_for_completed_semantic_output():
         output_markdown=None,
     )
 
-    worker._store_semantic_output(
-        doc, html, completed=False, image_crop_sources=crop_sources
-    )
+    def store(*, completed):
+        output = worker._semantic_output(doc, html, completed=completed)
+        worker._store_semantic_output(doc, output, image_crop_sources=crop_sources)
+
+    store(completed=False)
     assert doc.settings["image_crops"] == {"old": "metadata"}
 
-    worker._store_semantic_output(
-        doc, html, completed=True, image_crop_sources=crop_sources
-    )
+    store(completed=True)
     assert doc.settings["image_crops"] == crop_sources
 
 

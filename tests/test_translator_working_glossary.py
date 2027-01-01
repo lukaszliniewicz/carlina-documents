@@ -40,7 +40,9 @@ from iarf_assistant.addons.translator.window_persistence import (
 )
 from iarf_assistant.addons.translator.working_glossary import (
     build_glossary_slot,
+    current_lemma_map,
     glossary_slot_for_window,
+    propose_glossary,
 )
 from iarf_assistant.extensions import db
 
@@ -114,6 +116,35 @@ def test_edit_fence_historical_retry_and_form_extension(app):
     with pytest.raises(BlockContractError, match="glossary-revision-conflict"):
         _save(client, project, record, [edited], key="stale-edit")
     assert TranslationGlossaryRevision.query.count() == 2
+
+
+def test_a_repeated_batch_does_not_bring_an_old_headword_back(app):
+    project, _plan, record, _operation, client = _setup()
+    first = _save(client, project, record, [_term()])["items"][0]
+    renamed = _term(
+        source_term="Gemeinden",
+        concept_id=first["concept_id"],
+        expected_revision=first["revision"],
+    )
+    _save(client, project, record, [renamed], key="renamed")
+
+    current = current_lemma_map(record)
+
+    def propose(entry, key):
+        return propose_glossary(
+            project,
+            source_plan_id=record.id,
+            entries=[entry],
+            idempotency_key=key,
+            provenance="passive-executor",
+            current_map=current,
+        )
+
+    before = copy.deepcopy(current)
+    assert propose(_term(), "one")["items"][0]["concept_id"] == first["concept_id"]
+    assert current == before
+    with pytest.raises(BlockContractError, match="glossary-concept-exists"):
+        propose(_term(source_term="Gemeinden"), "another")
 
 
 def test_senses_do_not_merge_homonyms_or_generate_compound_variants(app):

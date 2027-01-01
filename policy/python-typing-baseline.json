@@ -6214,62 +6214,6 @@
         }
       },
       {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 30,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 31,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 31,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 33,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 35,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 32,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 26,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportArgumentType",
         "range": {
           "startColumn": 1,
@@ -16452,14 +16396,6 @@
         "range": {
           "startColumn": 12,
           "endColumn": 21,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 19,
-          "endColumn": 25,
           "lineCount": 1
         }
       },

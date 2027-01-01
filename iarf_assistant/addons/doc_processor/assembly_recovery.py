@@ -291,6 +291,24 @@ class AssemblyRecoveryService:
     def __init__(self, documents: DocProcessorMcpService):
         self.documents = documents
 
+    @staticmethod
+    def _has_newer_execution(execution: McpExecution) -> bool:
+        return db.session.query(McpExecution.id).filter(
+            McpExecution.owner_user_id == execution.owner_user_id,
+            McpExecution.addon_id == "doc_processor",
+            McpExecution.resource_kind == "document",
+            McpExecution.resource_id == execution.resource_id,
+            McpExecution.created_at > execution.created_at,
+            McpExecution.id != execution.id,
+        ).first() is not None
+
+    @staticmethod
+    def _work_versions(execution: McpExecution) -> set[tuple[str, int]]:
+        rows = db.session.query(McpWorkItem.id, McpWorkItem.version).filter_by(
+            execution_id=execution.id, dispatch_phase="page_extraction"
+        )
+        return {(item_id, version) for item_id, version in rows}
+
     def _snapshot(self, execution_id: str) -> _Snapshot:
         execution = db.session.get(McpExecution, str(execution_id), populate_existing=True)
         if execution is None or execution.owner_user_id != self.documents.owner_user_id:
@@ -308,15 +326,7 @@ class AssemblyRecoveryService:
         binding = settings.get("mcp_execution_id") or settings.get("mcp_last_execution_id")
         if binding != execution.id or settings.get("active_job_id"):
             raise _error("execution_conflict", "Document execution binding changed.")
-        newer = db.session.query(McpExecution.id).filter(
-            McpExecution.owner_user_id == execution.owner_user_id,
-            McpExecution.addon_id == "doc_processor",
-            McpExecution.resource_kind == "document",
-            McpExecution.resource_id == document.id,
-            McpExecution.created_at > execution.created_at,
-            McpExecution.id != execution.id,
-        ).first()
-        if newer is not None:
+        if self._has_newer_execution(execution):
             raise _error("execution_conflict", "A newer document execution exists.")
         contract = _contract(execution)
         if contract is None:
@@ -648,6 +658,7 @@ class AssemblyRecoveryService:
             candidate = self._candidate(snap, normalized, crop)
         candidate_html = candidate.document.html
         candidate_revision = _revision(candidate_html)
+        candidate_markdown = html_to_markdown_on_the_fly(candidate_html)
         try:
             with db.session.no_autoflush:
                 binding_key = ("mcp_execution_id" if
@@ -679,17 +690,21 @@ class AssemblyRecoveryService:
                                      if isinstance(reserved_document_result, CursorResult) else 0)
                 if reserved_execution != 1 or reserved_document != 1:
                     raise _error("revision_conflict", "Recovery source changed before apply.")
+                # Both rows are the ones that the snapshot verified. Parsing every
+                # page again would keep others waiting, so only the versions of the
+                # accepted work are compared.
                 db.session.expire_all()
-                locked = self._snapshot(execution_id)
-                if locked.revision != snap.revision or locked.work != snap.work:
+                execution, document = snap.execution, snap.document
+                if self._work_versions(execution) != {item[:2] for item in snap.work} or (
+                    self._has_newer_execution(execution)
+                ):
                     raise _error("revision_conflict", "Recovery evidence changed before apply.")
-                document = locked.document
                 new_execution_id = str(uuid.uuid5(
                     uuid.NAMESPACE_URL,
                     f"carlina:assembly-recovery:{self.documents.owner_user_id}:{execution_id}:{key_hash}",
                 ))
                 now = utc_now_db()
-                source_contract = _contract(locked.execution)
+                source_contract = _contract(execution)
                 if source_contract is None:
                     raise _error("recovery_unavailable", "Frozen source proof changed.")
                 recovered_execution = McpExecution()
@@ -706,13 +721,13 @@ class AssemblyRecoveryService:
                 recovered_execution.completed_at = now
                 recovered_execution.request_json = {
                     "contract": "assembly-recovery-v1", "recovered_from": execution_id,
-                    "batch_plan": locked.execution.request_json["batch_plan"],
+                    "batch_plan": execution.request_json["batch_plan"],
                     "source_proof": source_contract["source"],
                 }
                 db.session.add(recovered_execution)
                 audit = {"schema": "assembly-recovery-v1", "document_id": document.id,
                          "source_execution_id": execution_id, "new_execution_id": new_execution_id,
-                         "snapshot_revision": snap.revision, "work": locked.work,
+                         "snapshot_revision": snap.revision, "work": snap.work,
                          "repairs": [{"page_number": entry["page_number"],
                                       "original_sha256": _hash(snap.pages[entry["page_number"]]),
                                       "original_html": snap.pages[entry["page_number"]],
@@ -747,10 +762,10 @@ class AssemblyRecoveryService:
                 flag_modified(document, "settings")
                 document.status = "completed"
                 document.output_html = candidate_html
-                document.output_markdown = html_to_markdown_on_the_fly(candidate_html)
+                document.output_markdown = candidate_markdown
                 document.error_message = None
                 db.session.flush()
-                issues = locked.issues
+                issues = snap.issues
                 if settings.get("mcp_extraction_issues_policy") == "issues-v1":
                     issues = with_repair_issues(
                         issues, (*candidate.reference_repairs, *candidate.findings)

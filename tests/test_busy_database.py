@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from passive_run_support import passive_run
+from sqlalchemy import event
 from test_mcp_completion import (
     _pending_work_id,
     _resolve_in_project,
@@ -227,6 +228,102 @@ def test_the_packet_is_encoded_before_the_lock_is_taken(passive_app, monkeypatch
         spy(name)
     _pending_work_id(passive_app, _translation_window_packet(indexed=True))
     assert held and not held[0]
+
+
+def test_a_status_that_cannot_be_shown_discards_nothing(
+    passive_app, queue, monkeypatch
+):
+    monkeypatch.setattr(queue, "mirror_runtime", True)
+    _wait_briefly(monkeypatch)
+    execution = db.session.get(_models.McpExecution, passive_app)
+    execution.status = "suspended"
+    with _held_writer(_database_path()):
+        queue.set_status("job", {"status": "processing", "user_id": 1})
+    assert queue.get_status("job")["status"] == "processing"
+    assert execution in db.session.dirty and execution.status == "suspended"
+    assert _models.RuntimeJob.query.count() == 0
+
+    # Once the database is free, the status is shown and both are saved.
+    queue.set_status("job", {"status": "completed"})
+    assert not db.session.dirty
+    db.session.rollback()
+    assert execution.status == "suspended"
+    assert _models.RuntimeJob.query.one().status == "completed"
+
+
+def test_a_refused_status_leaves_the_other_changes_alone(
+    passive_app, queue, monkeypatch
+):
+    monkeypatch.setattr(queue, "mirror_runtime", True)
+    db.session.add(
+        _models.RuntimeJob(id="job", source_type="workflow", status="running")
+    )
+    db.session.commit()
+    execution = db.session.get(_models.McpExecution, passive_app)
+    execution.status = "suspended"
+    queue.set_status("job", {"status": "completed"})
+    db.session.rollback()
+    assert execution.status == "suspended"
+    assert _models.RuntimeJob.query.one().status == "running"
+
+
+def _run_two_jobs(queue, first):
+    """Let one worker take a job that goes wrong, and then another one."""
+
+    states = []
+
+    def second(_payload, _queue_, _job_id):
+        rows = db.session.query(_models.McpExecution)
+        states.extend(row.status for row in rows)
+
+    jobs = [queue.enqueue("first", {}), queue.enqueue("second", {})]
+    _work_off(queue, {"first": first, "second": second})
+    return [queue.get_status(job)["status"] for job in jobs], states
+
+
+@pytest.mark.parametrize("refused", ["by a busy database", "by a rule", "at the end"])
+def test_a_job_with_refused_changes_does_not_stop_the_next_one(
+    passive_app, queue, monkeypatch, refused
+):
+    monkeypatch.setattr(queue, "mirror_runtime", True)
+    path = db.engine.url.database
+    runs = []
+
+    def refuse(_connection):
+        event.remove(db.engine, "commit", refuse)
+        raise _locked()
+
+    def first(_payload, _queue_, _job_id):
+        runs.append(1)
+        db.session.get(_models.McpExecution, passive_app).status = "suspended"
+        if refused == "by a busy database":
+            db.session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+            with _held_writer(path):
+                db.session.commit()
+        elif refused == "by a rule":
+            db.session.add(_models.RuntimeJob(id=None, source_type=None))
+        else:
+            event.listen(db.engine, "commit", refuse)
+        raise ValueError("the job's own error")
+
+    ended, states = _run_two_jobs(queue, first)
+    assert ended == ["failed", "completed"]
+    assert runs == [1]
+    assert states and "suspended" not in states
+
+
+def test_progress_that_cannot_be_stored_leaves_the_run_alone(tmp_path):
+    with passive_run(tmp_path, pages=1, batches=[(1, 1)]) as run:
+        document = db.session.get(_documents.ProcessedDocument, "synthetic")
+        report = _documents._make_document_progress_callback(document, None, run.job_id)
+        db.session.connection().exec_driver_sql("PRAGMA busy_timeout=50")
+        db.session.rollback()
+        with _held_writer(db.engine.url.database):
+            report(40, "Page 1")
+        assert document.settings.get("progress_msg") != "Page 1"
+        report(60, "Page 2")
+        db.session.expire_all()
+        assert document.settings["progress_msg"] == "Page 2"
 
 
 def test_two_workers_create_one_item_for_one_request(passive_app):

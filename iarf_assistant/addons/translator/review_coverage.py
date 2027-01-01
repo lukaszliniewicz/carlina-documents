@@ -17,7 +17,8 @@ from carlina.core.utc import utc_now_db
 
 from ...extensions import db
 from . import scholarly_review
-from .block_persistence import _ensure_database_transaction
+from .block_contract import BlockContractError
+from .block_persistence import _ensure_database_transaction, require_active_source_plan
 from .block_workspace_api import (
     BlockWorkspaceIntegrityError,
     _rehydrate_workspace_objects,
@@ -845,43 +846,25 @@ def _freeze_coverage_witnesses(
     }
 
 
-def lock_export_review_snapshot(project: Any, snapshot: object) -> bool:
-    """Fence all snapshotted active targets until the caller commits or rolls back.
-
-    The caller owns the surrounding transaction and must hold it through export
-    publication and operation completion. This function never commits.
-    """
+def _exported_targets(project: Any, snapshot: object) -> dict[str, tuple[str, int]]:
+    """Return the revision and version of each block that an export holds."""
 
     if not isinstance(snapshot, Mapping) or snapshot.get("project_id") != str(
         getattr(project, "id", "")
     ):
         raise _error("review-coverage-export-snapshot")
-    _workspace, source_plan, blocks = scholarly_review._workspace(project)
-    if snapshot.get("source_plan_id") != str(source_plan.id):
-        raise _error("review-export-stale")
-    target_rows = snapshot.get("targets")
-    if not isinstance(target_rows, list):
+    rows = snapshot.get("targets")
+    if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         raise _error("review-coverage-export-snapshot")
-    targets_by_block: dict[str, Mapping[str, Any]] = {}
-    source_block_ids = {str(block.id) for block in blocks}
-    for target in target_rows:
-        if not isinstance(target, Mapping):
+    targets: dict[str, tuple[str, int]] = {}
+    for row in rows:
+        block_id, revision_id, version = (
+            row.get("block_id"),
+            row.get("target_revision_id"),
+            row.get("target_version"),
+        )
+        if not isinstance(block_id, str) or block_id in targets:
             raise _error("review-coverage-export-snapshot")
-        block_id = target.get("block_id")
-        if (
-            not isinstance(block_id, str)
-            or block_id in targets_by_block
-            or block_id not in source_block_ids
-        ):
-            raise _error("review-coverage-export-snapshot")
-        targets_by_block[block_id] = target
-    if set(targets_by_block) != {str(block.id) for block in blocks}:
-        raise _error("review-coverage-export-snapshot")
-
-    _ensure_database_transaction()
-    for block_id, target in targets_by_block.items():
-        revision_id = target.get("target_revision_id")
-        version = target.get("target_version")
         if revision_id is None and version is None:
             continue
         if (
@@ -892,22 +875,35 @@ def lock_export_review_snapshot(project: Any, snapshot: object) -> bool:
             or version < 1
         ):
             raise _error("review-coverage-export-snapshot")
-        rowcount = TranslationTargetBlockActive.query.filter_by(
-            source_plan_id=source_plan.id,
-            block_id=block_id,
-            revision_id=revision_id,
-            version=version,
-        ).update(
-            {
-                TranslationTargetBlockActive.version: TranslationTargetBlockActive.version,
-                TranslationTargetBlockActive.updated_at: TranslationTargetBlockActive.updated_at,
-            },
-            synchronize_session=False,
-        )
-        if rowcount != 1:
-            raise _error("review-export-stale")
+        targets[block_id] = (revision_id, version)
+    return targets
 
-    return validate_export_review_snapshot(project, snapshot)
+
+def lock_export_review_snapshot(project: Any, snapshot: Mapping[str, Any]) -> bool:
+    """Take the writer and make sure that the exported texts are still in use.
+
+    ``validate_export_review_snapshot`` has verified the snapshot before the export
+    was built. What it names never changes, so only the pointers are compared here,
+    while others wait. The caller owns the transaction and must hold it until the
+    export is published and its operation is completed.
+    """
+
+    exported = _exported_targets(project, snapshot)
+    source_plan_id = str(snapshot.get("source_plan_id"))
+    try:
+        require_active_source_plan(str(project.id), source_plan_id, lock=True)
+    except BlockContractError as exc:
+        raise _error("review-export-stale") from exc
+    in_use = db.session.query(
+        TranslationTargetBlockActive.block_id,
+        TranslationTargetBlockActive.revision_id,
+        TranslationTargetBlockActive.version,
+    ).filter_by(source_plan_id=source_plan_id)
+    if {block_id: (revision, version) for block_id, revision, version in in_use} != (
+        exported
+    ):
+        raise _error("review-export-stale")
+    return True
 
 
 __all__ = [

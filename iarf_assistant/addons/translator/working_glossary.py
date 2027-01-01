@@ -257,7 +257,10 @@ def _is_hidden_link(revision: Any, record: Any, link_map: dict[str, set[str]],
     )
 
 
-def _current_lemma_map(record: Any) -> dict[tuple[str, str], dict[str, str]]:
+LemmaMap = dict[tuple[str, str], dict[str, str]]
+
+
+def current_lemma_map(record: Any) -> LemmaMap:
     """Verified CURRENT concept map keyed by NFKC lemma and sense.
 
     Built per proposal batch from the owner- and source-plan-scoped current
@@ -456,8 +459,13 @@ def _observations(plan: Any, term: GlossaryTermInput) -> tuple[list[dict[str, An
 
 
 def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any],
-                     idempotency_key: str, provenance: str = "passive-executor") -> dict[str, Any]:
-    """Atomic batch append under the active-plan write fence; caller owns commit."""
+                     idempotency_key: str, provenance: str = "passive-executor",
+                     current_map: LemmaMap | None = None) -> dict[str, Any]:
+    """Atomic batch append under the active-plan write fence; caller owns commit.
+
+    A caller that holds the fence and adds several batches passes the map of
+    ``current_lemma_map``, which each batch then keeps up to date.
+    """
     if (not isinstance(idempotency_key, str) or not idempotency_key.strip()
             or len(idempotency_key) > 160 or not 1 <= len(entries) <= 32
             or not isinstance(provenance, str) or not provenance.strip() or len(provenance) > 1000):
@@ -489,7 +497,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             resolved.append(None)
     # Verify the glossary before others have to wait. Under the lock it is read
     # again, and only what has been added meanwhile still has to be verified.
-    _current_lemma_map(record)
+    if current_map is None:
+        current_lemma_map(record)
     # The entries are also compared with the glossary before any is refused.
     require_active_source_plan(project.id, source_plan_id, lock=True)
     saved: list[dict[str, Any]] = []
@@ -508,7 +517,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
     # on NFKC + casefold + whitespace lemma AND sense. A headword that was
     # corrected is free again, and the map also covers the earlier entries of
     # this batch. Stored hashes/profiles and historical receipts are unchanged.
-    current_map = _current_lemma_map(record)
+    if current_map is None:
+        current_map = current_lemma_map(record)
 
     with db.session.begin_nested():
         seen_concepts: set[str] = set()
@@ -528,12 +538,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
                 old = rehydrate_glossary_revision(existing, record)
                 if (old.usage or {}).get("request_fingerprint") not in accepted_fingerprints:
                     raise BlockContractError("glossary-idempotency-conflict")
+                # The map has this concept already, as it is now.
                 saved.append(_entry(existing, record))
-                _map_upsert(current_map, concept_id=existing.concept_id,
-                            lemma=_normalize_match(old.source_term),
-                            sense=_normalize_match(_sense(old)),
-                            authority="human_locked" if db.session.get(
-                                TranslationGlossaryActive, existing.concept_id) is not None else "model_advisory")
                 continue
             previous = None
             if term.concept_id is not None:

@@ -5154,6 +5154,7 @@ def control_project_run(run_id):
     if action == "pause":
         run.pause_requested = True
         run.status = "pausing"
+        db.session.commit()
         for entry in run.documents:
             if entry.job_id and entry.status in {
                 "scheduling",
@@ -5163,7 +5164,6 @@ def control_project_run(run_id):
                 queue.set_status(
                     entry.job_id, {"status": "pausing", "pause_requested": True}
                 )
-        db.session.commit()
         refreshed = refresh_project_run(run.id)
         return jsonify(refreshed.to_dict() if refreshed else run.to_dict())
 

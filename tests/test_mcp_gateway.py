@@ -21,7 +21,7 @@ from content_storage_support import bind_content_policy
 from flask import Flask
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
 from iarf_assistant.addons.doc_processor import mcp_review, semantic_document
@@ -286,6 +286,34 @@ def test_token_verifier_updates_usage_without_lock(token_verifier):
 
     assert access_token is not None
     assert _last_used_at(token_verifier) is not None
+
+
+def test_a_call_soon_after_another_one_does_not_wait_for_a_writer(token_verifier):
+    assert token_verifier.verifier._verify_sync(token_verifier.token) is not None
+    before = _last_used_at(token_verifier)
+    statements = []
+
+    def note(_connection, _cursor, statement, *_rest):
+        statements.append(statement.split()[0].upper())
+
+    with token_verifier.app.app_context():
+        engine = db.engine
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        with _sqlite_immediate_writer(token_verifier.db_path):
+            assert (
+                token_verifier.verifier._verify_sync(token_verifier.token) is not None
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert statements and set(statements) == {"SELECT"}
+    assert _last_used_at(token_verifier) == before
+
+    with token_verifier.app.app_context():
+        db.session.execute(text("UPDATE mcp_access_key SET last_used_at = '2026-01-01'"))
+        db.session.commit()
+    assert token_verifier.verifier._verify_sync(token_verifier.token) is not None
+    assert str(_last_used_at(token_verifier)) > "2026-12"
 
 
 def test_token_verifier_returns_valid_principal_when_usage_commit_is_busy(

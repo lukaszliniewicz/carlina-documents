@@ -11,7 +11,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from carlina.core.utc import utc_now_db
-from iarf_assistant.database_utils import is_database_locked
+from iarf_assistant.database_utils import is_database_locked, prepare_insert
 from iarf_assistant.extensions import db
 
 from .analysis_census import (
@@ -200,59 +200,57 @@ def persist_semantic_census(
     if existing is not None:
         rehydrate_semantic_census(existing, record)
         return existing
+    row = cast(Any, TranslationSemanticCensus)(
+        id=str(uuid.uuid4()),
+        project_id=record.project_id,
+        source_plan_id=record.id,
+        source_plan_hash=plan.plan_hash,
+        profile_id=census.profile_id,
+        profile_version=census.profile_version,
+        occurrence_count=len(census.occurrences),
+        census_hash=census.census_hash,
+        coverage_hash=census.coverage_hash,
+        record_hash="0" * 64,
+        created_at=utc_now_db(),
+    )
+    row.record_hash = _hash(row)
+    write_occurrences = prepare_insert(
+        db.session,
+        [
+            cast(Any, TranslationSemanticOccurrence)(
+                id=str(uuid.uuid4()),
+                census_id=row.id,
+                source_plan_id=record.id,
+                block_id=item.block_id,
+                anchor_id=item.anchor_id,
+                order_index=index,
+                occurrence_kind=item.occurrence_kind,
+                slot_id=item.slot_id,
+                slot_kind=item.slot_kind,
+                disposition=item.disposition,
+                start_offset=item.start_offset,
+                end_offset=item.end_offset,
+                structural_json=item.structural,
+                value_text=item.value,
+                value_hash=private_witness(
+                    item.value, purpose="translator-census-value-v1"
+                ),
+                occurrence_hash=private_witness(
+                    _occurrence_witness_material(item),
+                    purpose="translator-census-occurrence-v1",
+                ),
+            )
+            for index, item in enumerate(census.occurrences, 1)
+        ],
+    )
     _ensure_database_transaction()
-    anchors = {anchor.id for anchor in cast(Any, record.anchors)}
-    blocks = {block.id for block in cast(Any, record.blocks)}
     try:
         with db.session.begin_nested():
-            now = utc_now_db()
-            row = cast(Any, TranslationSemanticCensus)(
-                id=str(uuid.uuid4()),
-                project_id=record.project_id,
-                source_plan_id=record.id,
-                source_plan_hash=plan.plan_hash,
-                profile_id=census.profile_id,
-                profile_version=census.profile_version,
-                occurrence_count=len(census.occurrences),
-                census_hash=census.census_hash,
-                coverage_hash=census.coverage_hash,
-                record_hash="0" * 64,
-                created_at=now,
-            )
-            row.record_hash = _hash(row)
             db.session.add(row)
             db.session.flush()
-            for index, item in enumerate(census.occurrences, 1):
-                if (item.block_id is not None and item.block_id not in blocks) or (
-                    item.anchor_id is not None and item.anchor_id not in anchors
-                ):
-                    raise BlockContractError("semantic-census-occurrence-owner")
-                db.session.add(
-                    cast(Any, TranslationSemanticOccurrence)(
-                        id=str(uuid.uuid4()),
-                        census_id=row.id,
-                        source_plan_id=record.id,
-                        block_id=item.block_id,
-                        anchor_id=item.anchor_id,
-                        order_index=index,
-                        occurrence_kind=item.occurrence_kind,
-                        slot_id=item.slot_id,
-                        slot_kind=item.slot_kind,
-                        disposition=item.disposition,
-                        start_offset=item.start_offset,
-                        end_offset=item.end_offset,
-                        structural_json=item.structural,
-                        value_text=item.value,
-                        value_hash=private_witness(
-                            item.value, purpose="translator-census-value-v1"
-                        ),
-                        occurrence_hash=private_witness(
-                            _occurrence_witness_material(item),
-                            purpose="translator-census-occurrence-v1",
-                        ),
-                    )
-                )
-            db.session.flush()
+            write_occurrences()
+        # These rows come from the verified plan, and nothing but a check reads them.
+        _verified_censuses.put(_census_key(row), row.record_hash)
     except (IntegrityError, OperationalError) as exc:
         if isinstance(exc, OperationalError) and not is_database_locked(exc):
             raise

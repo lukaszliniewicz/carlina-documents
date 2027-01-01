@@ -11,12 +11,14 @@ import uuid
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
 from flask import current_app as app
 from sqlalchemy import and_, case, func, inspect as sa_inspect, or_, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm.attributes import flag_modified
 
 # Managed add-on workers execute their declared script path directly.  Give
@@ -62,6 +64,7 @@ from iarf_assistant.addons.doc_processor.reasoning_snapshot import (
 )
 from iarf_assistant.addons.doc_processor.semantic_document import (
     SemanticDocumentError,
+    SemanticDocumentResult,
     canonicalize_document_html,
     is_current_semantic_document,
     namespace_semantic_fragment,
@@ -73,7 +76,7 @@ from iarf_assistant.core.worker_runtime import build_worker_node, run_worker_nod
 from iarf_assistant.extensions import db
 from iarf_assistant.llm_service import LLMService
 from ...core.task_queue import JobRetryLaterError
-from ...database_utils import public_error_message
+from ...database_utils import is_database_locked, public_error_message
 from .document_runs import (
     FINISHED,
     FINISHED_VERSION,
@@ -554,7 +557,13 @@ def _make_document_progress_callback(doc: ProcessedDocument, task_queue, job_id:
         doc.settings["progress"] = normalized_pct
         doc.settings["progress_msg"] = msg
         flag_modified(doc, "settings")
-        db.session.commit()
+        try:
+            db.session.commit()
+        except OperationalError as exc:
+            # Without this the session refuses everything that comes after.
+            db.session.rollback()
+            if not is_database_locked(exc):
+                raise
 
     return progress_callback
 
@@ -848,24 +857,67 @@ def _partial_output_from_state(partial_state: dict, doc: ProcessedDocument):
         return "", ""
 
 
-def _store_semantic_output(
+@dataclass(frozen=True)
+class _SemanticOutput:
+    """What an extraction stores, worked out before it has to hold the database."""
+
+    result: SemanticDocumentResult
+    markdown: str
+    completed: bool
+    repairs: tuple[ReferenceRepair, ...] = ()
+    assembly_report: dict | None = None
+
+
+def _semantic_output(
     doc: ProcessedDocument,
     html_content: str,
     *,
     completed: bool,
-    image_crop_sources: dict | None = None,
     assembly_inputs: object = None,
-) -> tuple[ReferenceRepair, ...]:
-    """Establish canonical output before Markdown/knowledge synchronization."""
+) -> _SemanticOutput | SemanticDocumentError | None:
+    """Prepare the output to store; a long book takes seconds.
 
-    repairs: tuple[ReferenceRepair, ...] = ()
+    An output that is not valid is returned as the error. It only counts once the
+    run is known to be still the current one, when the output is to be stored.
+    """
+
     if not completed and has_finished_version(doc):
         # Part of a new reading never replaces the finished one.
-        return repairs
+        return None
+    try:
+        return _canonical_output(
+            doc, html_content, completed=completed, assembly_inputs=assembly_inputs
+        )
+    except SemanticDocumentError as exc:
+        return exc
+
+
+def _canonical_output(
+    doc: ProcessedDocument,
+    html_content: str,
+    *,
+    completed: bool,
+    assembly_inputs: object,
+) -> _SemanticOutput:
+    """Establish canonical output and its Markdown."""
+
+    repairs: tuple[ReferenceRepair, ...] = ()
+    assembly_report = None
     if completed:
         result, repairs = canonicalize_complete_document(
             html_content, user_id=doc.user_id, source_file_path=doc.file_path
         )
+        if result.errors:
+            raise SemanticDocumentError(
+                "Completed output has invalid semantic references; correct the source or resume extraction."
+            )
+        assembly_report = finish_assembly_report(
+            assembly_inputs,
+            result.html,
+            [(repair.code, repair.page) for repair in repairs],
+        )
+        if assembly_report is not None:
+            repairs = (*repairs, *losses(assembly_report))
     else:
         result = canonicalize_document_html(
             html_content,
@@ -873,37 +925,43 @@ def _store_semantic_output(
             source_file_path=doc.file_path,
             relaxed=True,
         )
-    if completed and result.errors:
-        raise SemanticDocumentError(
-            "Completed output has invalid semantic references; correct the source or resume extraction."
-        )
-    doc.output_html = result.html
+    try:
+        markdown = html_to_markdown_on_the_fly(result.html)
+    except Exception:
+        logger.exception("Failed to derive Markdown from canonical HTML.")
+        markdown = ""
+    return _SemanticOutput(result, markdown, completed, repairs, assembly_report)
+
+
+def _store_semantic_output(
+    doc: ProcessedDocument,
+    output: _SemanticOutput | SemanticDocumentError | None,
+    *,
+    image_crop_sources: dict | None = None,
+) -> tuple[ReferenceRepair, ...]:
+    """Put prepared output into the document; the caller owns the transaction."""
+
+    if output is None:
+        return ()
+    if isinstance(output, SemanticDocumentError):
+        raise output
+    doc.output_html = output.result.html
+    doc.output_markdown = output.markdown
     # Do not expose paused/error output as a Translator-ready current source.
     doc.settings = semantic_settings(
-        doc.settings, result, mode="completed" if completed else "partial"
+        doc.settings, output.result, mode="completed" if output.completed else "partial"
     )
-    if completed and image_crop_sources is not None:
-        doc.settings["image_crops"] = dict(image_crop_sources)
-    if completed:
+    if output.completed:
+        if image_crop_sources is not None:
+            doc.settings["image_crops"] = dict(image_crop_sources)
         doc.settings.pop(FINISHED_VERSION, None)
         # A completed run either records its own assembly check or none; a
         # report left by an earlier run must not describe this output.
-        assembly_report = finish_assembly_report(
-            assembly_inputs,
-            result.html,
-            [(repair.code, repair.page) for repair in repairs],
-        )
-        if assembly_report is None:
+        if output.assembly_report is None:
             doc.settings.pop(ASSEMBLY_REPORT_SETTING, None)
         else:
-            doc.settings[ASSEMBLY_REPORT_SETTING] = assembly_report
-            repairs = (*repairs, *losses(assembly_report))
-    try:
-        doc.output_markdown = html_to_markdown_on_the_fly(result.html)
-    except Exception:
-        logger.exception("Failed to derive Markdown from canonical HTML.")
-        doc.output_markdown = ""
-    return repairs
+            doc.settings[ASSEMBLY_REPORT_SETTING] = output.assembly_report
+    return output.repairs
 
 
 def _wait_for_unchanged_passive_checkpoint(doc, task_queue, job_id: str) -> None:
@@ -2544,6 +2602,17 @@ def process_document(payload: dict, task_queue, job_id: str):
         review_paused = bool(result.get("paused")) or (
             bool(result.get("interrupted")) and action == "pause"
         )
+        unfinished = bool(result.get("interrupted") or result.get("partial_error"))
+        output = (
+            None
+            if result.get("paused")
+            else _semantic_output(
+                doc,
+                result.get("html", ""),
+                completed=not unfinished,
+                assembly_inputs=result.get("assembly_inputs"),
+            )
+        )
         frozen = _reserve_passive_write(
             doc, job_id, statuses=("reviewing_images",) if result.get("paused") else ("processing",)
         )
@@ -2552,9 +2621,17 @@ def process_document(payload: dict, task_queue, job_id: str):
 
             if suspend_execution(document_id, payload.get("mcp_execution_id"), job_id, {"error_code": "user_paused"}):
                 return {"suspended": True, "resumable": True}
-        if not review_paused and not _reserve_document_result_persistence(
-            doc, payload, job_id
-        ):
+        if review_paused:
+            # An image review ends with the parser; a pause still stores its text.
+            current_run = (
+                frozen
+                or bool(result.get("paused"))
+                or (lock_unless_finished(doc) and _works_for(doc, job_id))
+            )
+        else:
+            current_run = _reserve_document_result_persistence(doc, payload, job_id)
+        if not current_run:
+            db.session.rollback()
             current = db.session.get(ProcessedDocument, document_id)
             current_status = str(getattr(current, "status", "") or "")
             if current_status == "cancelled":
@@ -2577,7 +2654,7 @@ def process_document(payload: dict, task_queue, job_id: str):
 
         if result.get("interrupted"):
             action = result.get("control_action")
-            _store_semantic_output(doc, result.get("html", ""), completed=False)
+            _store_semantic_output(doc, output)
             doc.status = "paused" if action == "pause" else "cancelled"
             doc.error_message = None
             doc.settings = doc.settings or {}
@@ -2606,7 +2683,7 @@ def process_document(payload: dict, task_queue, job_id: str):
             if len(failed_pages) > 10:
                 failed_pages_text += ", ..."
 
-            _store_semantic_output(doc, result.get("html", ""), completed=False)
+            _store_semantic_output(doc, output)
             doc.status = "error"
             doc.error_message = (
                 "Some pages failed to process."
@@ -2626,11 +2703,7 @@ def process_document(payload: dict, task_queue, job_id: str):
             return {"message": "Document processing halted with partial errors."}
 
         repairs = _store_semantic_output(
-            doc,
-            result.get("html", ""),
-            completed=True,
-            image_crop_sources=result.get("image_crop_sources", {}),
-            assembly_inputs=result.get("assembly_inputs"),
+            doc, output, image_crop_sources=result.get("image_crop_sources", {})
         )
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
             _import_extraction_issues(
@@ -2770,6 +2843,12 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
             previous_duration + (time.time() - start_time), 2
         )
 
+        output = _semantic_output(
+            doc,
+            html_content or "",
+            completed=True,
+            assembly_inputs=getattr(parser, "assembly_inputs", None),
+        )
         if not _reserve_document_result_persistence(doc, payload, job_id):
             current = db.session.get(ProcessedDocument, document_id)
             current_status = str(getattr(current, "status", "") or "")
@@ -2783,10 +2862,8 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
 
         repairs = _store_semantic_output(
             doc,
-            html_content or "",
-            completed=True,
+            output,
             image_crop_sources=getattr(parser, "image_crop_sources", {}),
-            assembly_inputs=getattr(parser, "assembly_inputs", None),
         )
         findings = page_findings(metrics, getattr(parser, "unplaced_pictures", ()))
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:

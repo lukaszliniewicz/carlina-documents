@@ -302,7 +302,7 @@ def test_a_picture_without_a_usable_place_is_kept_as_its_page(tmp_path, reviewed
 
 
 def test_a_formula_survives_and_lost_text_is_listed(tmp_path, monkeypatch):
-    original = worker._store_semantic_output
+    original = worker._semantic_output
 
     def lossy(document, html, **options):
         return original(document, html.replace("passage number 2", ""), **options)
@@ -316,7 +316,7 @@ def test_a_formula_survives_and_lost_text_is_listed(tmp_path, monkeypatch):
             "mcp_literal_text_policy": "literal-text-v1",
         },
     ) as run:
-        monkeypatch.setattr(worker, "_store_semantic_output", lossy)
+        monkeypatch.setattr(worker, "_semantic_output", lossy)
         run.answers = {1: page_html(r"<p>Assume \(a<b \le c\) and continue.</p>")}
         run.extract()
         document, _ = run.state()

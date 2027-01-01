@@ -12,7 +12,7 @@ from ...extensions import db
 from ...models import User
 from .block_continuation import (
     TRANSLATION_SCOPE_CONTRACT_VERSION,
-    snapshot_protected_targets,
+    freeze_protected_targets,
 )
 from .block_workflow_config import (
     freeze_block_workflow_config,
@@ -56,6 +56,7 @@ def record_block_translation_job(
     ``on_created`` adds its writes to the transaction that creates the operation.
     """
 
+    protected_targets = freeze_protected_targets(source_plan)
     try:
         operation, created = create_operation(
             project,
@@ -83,7 +84,7 @@ def record_block_translation_job(
                     owner_user_id=owner_user_id,
                 ),
                 "window_profile": execution_profile["window_profile"],
-                "protected_targets": snapshot_protected_targets(source_plan),
+                "protected_targets": protected_targets(),
                 "translation_scope": translation_scope
                 or {
                     "contract_version": TRANSLATION_SCOPE_CONTRACT_VERSION,

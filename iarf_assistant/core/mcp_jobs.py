@@ -79,6 +79,7 @@ MCP_NONTERMINAL_EXECUTION_STATUSES = frozenset(
 MAX_SCOPE_COUNT = 32
 MAX_ALLOWED_ROOT_COUNT = 32
 MAX_ALLOWED_ROOT_LENGTH = 4096
+_LAST_USED_PRECISION = timedelta(minutes=5)
 MCP_MIN_RESPONSE_BYTES = 64 * 1024
 MCP_DEFAULT_RESPONSE_BYTES = 8 * 1024 * 1024
 MCP_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
@@ -853,8 +854,12 @@ def resolve_access_key(raw_token: str) -> McpPrincipal:
         )
     principal = _principal_from_key(record)
     # Resolution participates in the caller's transaction.  It intentionally
-    # does not commit or flush unrelated request state.
-    record.last_used_at = utc_now_db()
+    # does not commit or flush unrelated request state. Every tool call comes
+    # through here, so the time of use is only written when it is out of date:
+    # otherwise even a reading call would have to wait for SQLite's writer.
+    now = utc_now_db()
+    if record.last_used_at is None or now - record.last_used_at > _LAST_USED_PRECISION:
+        record.last_used_at = now
     return principal
 
 

@@ -2769,10 +2769,6 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
     operation = _renew_lease(operation, task_queue, job_id)
     result = provider.client.semantic_export(provider_request)
     _check_cancel(operation, task_queue, job_id)
-    if review_manifest is not None:
-        from .review_coverage import lock_export_review_snapshot
-
-        lock_export_review_snapshot(project, review_manifest)
     if not isinstance(result, dict) or set(result) != {"artifact", "data"}:
         raise BlockExportError("semantic-export-provider-result")
     artifact = result["artifact"]
@@ -2784,6 +2780,14 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
         semantic_html_sha256=request_value.semantic_html_sha256,
         epub_options=request_epub_options,
     )
+
+    def require_current_texts() -> None:
+        """Keep everybody from editing until the finished file is published."""
+
+        if review_manifest is not None:
+            from .review_coverage import lock_export_review_snapshot
+
+            lock_export_review_snapshot(project, review_manifest)
 
     safe_name = safe_stem(project.name.replace(" ", "_"), "translated_document")
     if bilingual_layout != "none":
@@ -2799,6 +2803,7 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
                 export_format, final_name
             )
             stage_path.write_bytes(data)
+            require_current_texts()
             byte_length, sha256 = artifact_directory.publish(stage_name, final_name)
             if (
                 byte_length != artifact["byte_length"]
@@ -2855,6 +2860,7 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        require_current_texts()
         temporary_path.replace(output)
         result_payload = {
             "kind": "file_download",

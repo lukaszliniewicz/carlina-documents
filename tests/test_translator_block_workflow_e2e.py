@@ -350,7 +350,7 @@ def _state(
         },
     )
     db.session.add(project)
-    db.session.flush()
+    db.session.commit()
     first_paragraph = (
         "<p>First <a href=\"https://example.test\"><em>protected</em>"
         "</a> paragraph.</p>"

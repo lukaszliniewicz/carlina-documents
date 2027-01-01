@@ -420,7 +420,7 @@ def test_a_paused_managed_restart_keeps_the_finished_text(run, ready, monkeypatc
     assert _contents(run) == finished
 
 
-@pytest.mark.parametrize("outcome", ["STOPPED_USER", "PAUSED", "COMPLETED"])
+@pytest.mark.parametrize("outcome", ["STOPPED_USER", "PAUSED", "COMPLETED", "INVALID"])
 def test_a_provider_run_writes_nothing_after_it_was_cancelled(
     run, ready, monkeypatch, outcome
 ):
@@ -436,15 +436,24 @@ def test_a_provider_run_writes_nothing_after_it_was_cancelled(
             self.settings = {**settings, "document_metadata": {"title": "Misread"}}
 
         def process(self, **_callbacks):
-            _cancel(run)
+            if outcome != "INVALID":
+                _cancel(run)
             html = "<main_content><p>Half a book.</p></main_content>"
             state = {"html_parts": [html, None], "included_pages": [0, 1]}
-            return outcome, html if outcome == "COMPLETED" else state
+            if outcome in {"COMPLETED", "INVALID"}:
+                return "COMPLETED", html
+            return outcome, state
 
+    def invalid(*_args, **_options):
+        _cancel(run)
+        raise worker.SemanticDocumentError("A reference leads nowhere.")
+
+    if outcome == "INVALID":
+        monkeypatch.setattr(worker, "canonicalize_complete_document", invalid)
     monkeypatch.setattr(
         worker, "get_parser", lambda *_a, settings, **_k: Parser(settings)
     )
-    worker.process_document(
+    result = worker.process_document(
         {
             "document_id": "synthetic",
             "user_id": 1,
@@ -455,6 +464,7 @@ def test_a_provider_run_writes_nothing_after_it_was_cancelled(
         run.queue,
         job_id,
     )
+    assert result["superseded"] or outcome == "PAUSED"
     assert _contents(run) == finished
 
 
@@ -482,6 +492,36 @@ def test_a_stopped_provider_run_leaves_a_newer_run_alone(
     monkeypatch.setattr(
         worker, "get_parser", lambda *_a, settings, **_k: Parser(settings)
     )
+    result = worker.process_document(
+        {"document_id": "synthetic", "user_id": 1, "engine_id": "llm_vision"},
+        run.queue,
+        "older",
+    )
+    document, _ = run.state()
+    assert result["superseded"] is True
+    assert (document.status, document.output_html) == ("processing", None)
+    assert {key: document.settings[key] for key in newer} == newer
+
+
+def test_a_late_pause_of_a_provider_run_leaves_a_newer_run_alone(
+    run, ready, monkeypatch
+):
+    _as_managed(run, "processing", active_job_id="older")
+    newer = {"active_job_id": "newer", "parsing_model": "another", "progress": 7}
+    html = "<main_content><p>Half a book.</p></main_content>"
+    state = {"html_parts": [html, None], "included_pages": [0, 1]}
+    parser = SimpleNamespace(
+        metrics={"pages": 1}, process=lambda *_a, **_k: ("PAUSED_USER", state)
+    )
+    monkeypatch.setattr(worker, "get_parser", lambda *_a, **_k: parser)
+    prepare = worker._semantic_output
+
+    def started_again(*args, **kwargs):
+        output = prepare(*args, **kwargs)
+        _elsewhere(run, lambda: _as_managed(run, "processing", **newer))
+        return output
+
+    monkeypatch.setattr(worker, "_semantic_output", started_again)
     result = worker.process_document(
         {"document_id": "synthetic", "user_id": 1, "engine_id": "llm_vision"},
         run.queue,

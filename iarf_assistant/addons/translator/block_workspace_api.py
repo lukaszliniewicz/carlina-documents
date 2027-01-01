@@ -19,6 +19,7 @@ from sqlalchemy.orm import joinedload, selectinload
 
 from carlina.core.utc import utc_iso, utc_now_db
 
+from ...database_utils import DatabaseBusyError, run_transaction_with_retry
 from ...extensions import db
 from .alignment_contract import AlignmentGroup
 from .alignment_persistence import (
@@ -441,7 +442,7 @@ def _safe_alignment_projection(
     *,
     record: TranslationSourcePlan,
     verified_plan: Any,
-    verification_cache: TranslationRehydrationCache,
+    verification_cache: TranslationRehydrationCache | None,
 ) -> dict[str, Any]:
     """Project verified sentence memberships without durable internals."""
 
@@ -529,7 +530,7 @@ def _target_projection(
     verified_plan: Any | None = None,
     revisions_by_id: Mapping[str, TranslationTargetBlockRevision],
     alignments_by_id: Mapping[str, TranslationAlignmentRevision],
-    verification_cache: TranslationRehydrationCache,
+    verification_cache: TranslationRehydrationCache | None,
     notes_by_revision: Mapping[str, tuple[Any, ...]],
     include_alignment: bool = False,
 ) -> dict[str, Any] | None:
@@ -626,23 +627,25 @@ def _rehydrate_workspace_objects(
     workspace_plan: WorkspacePlan,
     *,
     include_alignment: bool = False,
+    only_block: str | None = None,
 ) -> tuple[
     dict[str, TranslationTargetBlockActive],
     dict[str, dict[str, Any]],
 ]:
+    """Verify the targets in use, of the whole book or of one block."""
+
     record, plan = workspace_plan.record, workspace_plan.plan
     block_ids = {block.id for block in plan.blocks}
+    scope = {"source_plan_id": record.id}
+    if only_block is not None:
+        scope["block_id"] = only_block
     target_pointers = {
         pointer.block_id: pointer
-        for pointer in TranslationTargetBlockActive.query.filter_by(
-            source_plan_id=record.id
-        ).all()
+        for pointer in TranslationTargetBlockActive.query.filter_by(**scope).all()
     }
     alignment_pointers = {
         pointer.block_id: pointer
-        for pointer in TranslationTargetAlignmentActive.query.filter_by(
-            source_plan_id=record.id
-        ).all()
+        for pointer in TranslationTargetAlignmentActive.query.filter_by(**scope).all()
     }
     if set(target_pointers) != set(alignment_pointers) or not set(
         target_pointers
@@ -653,7 +656,7 @@ def _rehydrate_workspace_objects(
     # the identity map so active parent lineages can be checked without an N+1
     # walk; only active alignment/span/group material is loaded and verified.
     revision_rows = (
-        TranslationTargetBlockRevision.query.filter_by(source_plan_id=record.id)
+        TranslationTargetBlockRevision.query.filter_by(**scope)
         .order_by(TranslationTargetBlockRevision.created_at)
         .all()
     )
@@ -702,7 +705,8 @@ def _rehydrate_workspace_objects(
 
     blocks_by_id = {block.id: block for block in plan.blocks}
     target_projections: dict[str, dict[str, Any]] = {}
-    verification_cache = TranslationRehydrationCache()
+    # The cache reads every anchor of the book at once, which one block does not need.
+    verification_cache = TranslationRehydrationCache() if only_block is None else None
     for block_id, target_pointer in target_pointers.items():
         block = blocks_by_id.get(block_id)
         if block is None:
@@ -935,7 +939,7 @@ def build_workspace_payload(
 
 
 def current_block_projection(project: Any, block_id: str) -> dict[str, Any]:
-    """Return one fresh block projection for an optimistic-concurrency error."""
+    """Return one block as it is now, after an edit or a conflict."""
 
     translation_unit_mode = _translation_unit_mode(project)
     workspace_plan = load_block_source_plan(project)
@@ -944,6 +948,7 @@ def current_block_projection(project: Any, block_id: str) -> dict[str, Any]:
         include_alignment=(
             translation_unit_mode == TRANSLATION_UNIT_MODE_ALIGNED_SENTENCES
         ),
+        only_block=block_id,
     )
     block = next(
         (item for item in workspace_plan.plan.blocks if item.id == block_id), None
@@ -1670,23 +1675,33 @@ def persist_manual_candidate(
         raise BlockWorkspaceIntegrityError("target-active-conflict")
     if sentence_edit_mode and (active is None or alignment_active is None):
         raise BlockWorkspaceIntegrityError("target-active-conflict")
-    try:
+
+    # Known beforehand, so that taking the writer is the first thing that the
+    # transaction does. A read before it would have to start over after every
+    # write of somebody else.
+    project_id, source_plan_id = record.project_id, record.id
+
+    def store_edit(session: Any) -> dict[str, Any]:
         # Keep the active-plan fence, edit, and receipt in one explicit
         # transaction.  Source-plan correction takes the same pointer lock
         # before carrying targets, so the edit either precedes that carry or
         # fails instead of becoming stranded on a superseded plan.
         _ensure_database_transaction()
-        require_active_source_plan(record.project_id, record.id, lock=True)
+        require_active_source_plan(project_id, source_plan_id, lock=True)
         if (
             find_active_operation(
-                record.project_id,
+                project_id,
                 owner_user_id=record.project.user_id,
             )
             is not None
         ):
             raise BlockWorkspaceIntegrityError("target-active-operation")
-        with db.session.begin_nested():
+        with session.begin_nested():
+            # Read again under the lock: the edit belongs to the version it names.
+            if (0 if active is None else active.version) != expected_active_version:
+                raise BlockContractError("target-active-conflict")
             parent_revision_id = active.revision_id if active is not None else None
+            stored = normalized
             sentence_manifest = None
             if sentence_edit_mode:
                 if active is None or alignment_active is None:
@@ -1727,7 +1742,7 @@ def persist_manual_candidate(
                         record,
                         verified_plan=plan,
                     )
-                    normalized, sentence_manifest = apply_sentence_edit(
+                    stored, sentence_manifest = apply_sentence_edit(
                         block,
                         previous_candidate,
                         previous_spans,
@@ -1736,11 +1751,11 @@ def persist_manual_candidate(
                     )
                 except BlockContractError as exc:
                     raise BlockWorkspaceIntegrityError(exc.code) from exc
-            if normalized is None:
+            if stored is None:
                 raise BlockWorkspaceIntegrityError("candidate-object")
             revision = persist_target_revision(
                 record,
-                normalized,
+                stored,
                 target_language=project.target_lang,
                 author_type=author_type,
                 author_user_id=effective_author_user_id,
@@ -1807,7 +1822,14 @@ def persist_manual_candidate(
                     )
                 )
                 db.session.flush()
-        db.session.commit()
+        return safe_result
+
+    try:
+        return run_transaction_with_retry(
+            db.session, store_edit, operation_name="translator_target_edit"
+        )
+    except DatabaseBusyError:
+        raise
     except BlockWorkspaceIntegrityError:
         db.session.rollback()
         raise
@@ -1834,7 +1856,6 @@ def persist_manual_candidate(
     except Exception as exc:
         db.session.rollback()
         raise BlockWorkspaceIntegrityError("candidate-persist-failed") from exc
-    return safe_result
 
 
 __all__ = [

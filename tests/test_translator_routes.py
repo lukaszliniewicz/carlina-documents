@@ -507,8 +507,8 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "_frozen_block_research", return_value=None),
                 patch.object(
                     routes,
-                    "snapshot_protected_targets",
-                    return_value={
+                    "freeze_protected_targets",
+                    return_value=lambda: {
                         "contract_version": "translator-protected-targets-v1",
                         "targets": [],
                     },
@@ -2485,7 +2485,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "derive_window_profile", return_value=SimpleNamespace(to_dict=lambda: {"profile": "v5"})),
                 patch.object(routes, "_frozen_block_research") as frozen_research,
                 patch.object(routes.db.session, "get", return_value=SimpleNamespace(id=7)),
-                patch.object(routes, "snapshot_protected_targets", return_value={"frozen": True}),
+                patch.object(routes, "freeze_protected_targets", return_value=lambda: {"frozen": True}),
                 patch.object(routes, "freeze_block_workflow_config", return_value={"config": "frozen"}) as freeze,
                 patch.object(routes, "persist_block_workflow_config") as persist,
                 patch.object(retranslation, "start_retranslation_request") as start,
@@ -2603,7 +2603,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "resolve_execution_profile", return_value=SimpleNamespace()),
                 patch.object(routes, "derive_window_profile", return_value=SimpleNamespace(to_dict=lambda: {})),
                 patch.object(routes.db.session, "get", return_value=SimpleNamespace(id=7)),
-                patch.object(routes, "snapshot_protected_targets", return_value={}),
+                patch.object(routes, "freeze_protected_targets", return_value=dict),
                 patch.object(routes, "freeze_block_workflow_config", return_value={}),
                 patch.object(routes, "persist_block_workflow_config"),
                 patch.object(retranslation, "recover_retranslation_request") as recover,
