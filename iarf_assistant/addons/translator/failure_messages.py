@@ -25,6 +25,14 @@ _SEGMENTATION = (
     "segmenter is ready." + _START_AGAIN
 )
 _MESSAGES = {
+    "analysis-oversized-block": (
+        "A block of this document is too long for the model that analyses it. Choose "
+        "a model with a larger context window, or turn the analysis off."
+    ),
+    "block-analysis-retry-exhausted": (
+        "The answer of the analysis could not be used, and neither could the second "
+        "one. Try another model for the analysis, or turn the analysis off."
+    ),
     "baseline-selection-conflict": (
         "The glossary or the saved context changed while the translation began."
         + _START_AGAIN

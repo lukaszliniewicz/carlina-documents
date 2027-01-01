@@ -104,7 +104,7 @@ def _analysis_terminology_slot(
         "status",
     }
     for raw in proposals:
-        if not isinstance(raw, Mapping) or set(raw) != required:
+        if not isinstance(raw, Mapping) or set(raw) - {"variants"} != required:
             raise BlockContractError("baseline-analysis-terminology")
         source = raw["source_term"]
         target = raw["target_term"]

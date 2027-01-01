@@ -7,7 +7,7 @@ import json
 import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from flask import has_request_context
@@ -55,6 +55,8 @@ _verified_proposals: VerifiedCache[
 ] = VerifiedCache(8_000)
 _GLOSSARY_LOCK_SUBJECT = "translator.glossary-lock.v1"
 _APPROVAL_RECEIPT_PURPOSE = "translator-glossary-approval-receipt-v1"
+_MAX_JOINED_NOTES = 8_000
+SEVERAL_RENDERINGS = "More than one rendering, depending on the meaning:"
 
 
 def _record(value: TranslationSourcePlanRecord | None) -> TranslationSourcePlanRecord:
@@ -1282,6 +1284,36 @@ def current_glossary_entries_for_term(
     return tuple(entries)
 
 
+def _with_all_renderings(found: Sequence[GlossaryPayload]) -> GlossaryPayload:
+    """Put the findings about one term together, which may have several meanings."""
+
+    by_target: dict[str, GlossaryPayload] = {}
+    for payload in found:
+        key = normalized_term(payload.target_term)
+        if key not in by_target or not by_target[key].notes:
+            by_target[key] = payload
+    first, *others = by_target.values()
+    if not others:
+        return first
+    # The renderings matter more than what was noted about them.
+    lines = [SEVERAL_RENDERINGS]
+    notes = []
+    room = _MAX_JOINED_NOTES
+    for payload in by_target.values():
+        line = f"{payload.source_term} \u2192 {payload.target_term}"
+        room -= len(line)
+        if room < 0:
+            break
+        lines.append(line)
+        notes.append(payload.notes or "")
+    if sum(map(len, notes)) > max(room, 0):
+        notes = [note[: max(room, 0) // len(notes)].rstrip() for note in notes]
+    for place, note in enumerate(notes, 1):
+        if note:
+            lines[place] += f": {note}"
+    return replace(first, notes="\n".join(lines))
+
+
 def persist_analysis_glossary_proposals(
     source_plan: TranslationSourcePlanRecord,
     proposals: Sequence[Mapping[str, object]],
@@ -1294,11 +1326,13 @@ def persist_analysis_glossary_proposals(
     agent curated is left as it is, in all its senses: the finding stays in the
     analysis evidence, and a dossier also shows it as a suggestion.  Targetless
     findings stay in the encrypted analysis evidence until a model or owner
-    supplies an actual translation.
+    supplies an actual translation.  A term with several renderings becomes one
+    proposal whose note says what each of them is for.
     """
 
     record = _record(source_plan)
     persisted: dict[str, TranslationGlossaryRevision] = {}
+    found: dict[str, list[GlossaryPayload]] = {}
     expected_keys = {
         "source_term",
         "target_term",
@@ -1311,7 +1345,7 @@ def persist_analysis_glossary_proposals(
     for value in proposals:
         if (
             not isinstance(value, Mapping)
-            or set(value) != expected_keys
+            or set(value) - {"variants"} != expected_keys
             or value.get("scope") != "document"
             or value.get("status") != "proposed"
         ):
@@ -1331,6 +1365,8 @@ def persist_analysis_glossary_proposals(
             notes=notes if notes else None,
             scope="document",
         )
+        found.setdefault(normalized_term(payload.source_term), []).append(payload)
+    for payload in map(_with_all_renderings, found.values()):
         entries = current_glossary_entries_for_term(record, payload.source_term)
         if any(entry.curated for entry in entries):
             continue

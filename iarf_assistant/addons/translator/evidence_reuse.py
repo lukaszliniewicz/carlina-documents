@@ -26,7 +26,10 @@ from .analysis_attempts import (
     rehydrate_completed_analysis_output,
 )
 from .analysis_persistence import rehydrate_context_artifact_revision
-from .analysis_scope_contract import SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS
+from .analysis_scope_contract import (
+    SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS,
+    numbered,
+)
 from .block_analysis import (
     ANALYSIS_KIND,
     ANALYSIS_MAP_SCHEMA_VERSION,
@@ -35,8 +38,10 @@ from .block_analysis import (
     ANALYSIS_REDUCE_KIND,
     ANALYSIS_REDUCE_SCHEMA_VERSION,
     HEADING_PATH_SOURCE,
+    AnalysisMapResult,
     AnalysisReduceResult,
     AnalysisScope,
+    reduce_analysis_results,
 )
 from .block_contract import (
     BlockContractError,
@@ -212,6 +217,9 @@ def _analysis_descriptor(
         "budget": _analysis_budget(phase),
         "scope_planner_contract": planner_contract,
     }
+    if "document" in phase:
+        # An analysis for other readers finds other things. A new title does not.
+        descriptor["translation_brief"] = phase["document"].get("translation_brief")
     if scope_hashes is not None:
         descriptor["scope_plan"] = _scope_plan_descriptor(
             scope_hashes,
@@ -469,20 +477,23 @@ def _validated_analysis_evidence(
     if (
         shared_input.get("source_plan_hash") != source_plan.plan_hash
         or shared_evidence.get("source_plan_hash") != source_plan.plan_hash
-        or shared_evidence.get("reduction_mode") != "provider"
     ):
         raise BlockContractError("evidence-reuse-artifact-lineage")
     scope_hashes = shared_input.get("scope_hashes")
     scope_attempts = shared_evidence.get("scope_attempts")
     reduce_lineage = shared_evidence.get("reduce_attempt")
+    merged_here = numbered(phase) and reduce_lineage is None
     if (
         not isinstance(scope_hashes, list)
         or not scope_hashes
         or not isinstance(scope_attempts, list)
         or len(scope_attempts) != len(scope_hashes)
-        or not isinstance(reduce_lineage, Mapping)
+        or not (merged_here or isinstance(reduce_lineage, Mapping))
+        or shared_evidence.get("reduction_mode")
+        != ("deterministic_fallback" if merged_here else "provider")
     ):
         raise BlockContractError("evidence-reuse-artifact-lineage")
+    parts: list[AnalysisMapResult] = []
     for scope_hash, reference in zip(scope_hashes, scope_attempts, strict=True):
         if not isinstance(reference, Mapping) or set(reference) != {
             "scope_hash",
@@ -531,11 +542,48 @@ def _validated_analysis_evidence(
         ):
             raise BlockContractError("evidence-reuse-artifact-lineage")
         attempt_scope_hashes.append(parsed_scope.scope_hash)
-        rehydrate_completed_analysis_output(
+        output = rehydrate_completed_analysis_output(
             attempt,
             source_plan,
             verified_plan=verified_plan,
         )
+        if merged_here:
+            parts.append(AnalysisMapResult.from_response(output, parsed_scope))
+    if merged_here:
+        reduced = reduce_analysis_results(parts)
+    else:
+        reduced = _consolidated(
+            cast(Mapping[str, Any], reduce_lineage),
+            operation=operation,
+            source_plan=source_plan,
+            phase=phase,
+            scope_hashes=scope_hashes,
+            verified_plan=verified_plan,
+        )
+    if (
+        reduced.document_brief != payloads["document_brief"].content
+        or reduced.style_guide != payloads["style_guide"].content
+        or reduced.entity_register != payloads["entity_register"].content
+        or [dict(item) for item in reduced.glossary_proposals]
+        != shared_evidence.get("glossary_proposals")
+        or [dict(item) for item in reduced.unresolved]
+        != shared_evidence.get("unresolved")
+    ):
+        raise BlockContractError("evidence-reuse-artifact-output")
+    return reduced, tuple(attempt_scope_hashes), planner_contract
+
+
+def _consolidated(
+    reduce_lineage: Mapping[str, Any],
+    *,
+    operation: TranslationOperation,
+    source_plan: TranslationSourcePlan,
+    phase: Mapping[str, Any],
+    scope_hashes: Sequence[str],
+    verified_plan: CanonicalSourcePlan,
+) -> AnalysisReduceResult:
+    """Read and verify the answer that put the findings of all parts together."""
+
     if set(reduce_lineage) != {
         "attempt_id",
         "attempt_record_hash",
@@ -565,7 +613,7 @@ def _validated_analysis_evidence(
     mapped_block_ids = packet_input.get("mapped_block_ids")
     if not isinstance(mapped_block_ids, list):
         raise BlockContractError("evidence-reuse-artifact-lineage")
-    reduced = AnalysisReduceResult.from_response(
+    return AnalysisReduceResult.from_response(
         rehydrate_completed_analysis_output(
             reduce_attempt,
             source_plan,
@@ -575,17 +623,6 @@ def _validated_analysis_evidence(
         scope_hashes=scope_hashes,
         mapped_block_ids=mapped_block_ids,
     )
-    if (
-        reduced.document_brief != payloads["document_brief"].content
-        or reduced.style_guide != payloads["style_guide"].content
-        or reduced.entity_register != payloads["entity_register"].content
-        or [dict(item) for item in reduced.glossary_proposals]
-        != shared_evidence.get("glossary_proposals")
-        or [dict(item) for item in reduced.unresolved]
-        != shared_evidence.get("unresolved")
-    ):
-        raise BlockContractError("evidence-reuse-artifact-output")
-    return reduced, tuple(attempt_scope_hashes), planner_contract
 
 
 def _validated_research_evidence(

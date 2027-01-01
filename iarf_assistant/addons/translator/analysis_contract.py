@@ -259,7 +259,7 @@ def _validate_artifact_content(kind: str, content: Mapping[str, Any]) -> None:
         _bounded_string(content["audience"], "analysis-artifact-schema", 1024)
         return
     if kind == "style_guide":
-        _bounded_string(content["register"], "analysis-artifact-schema", 256)
+        _bounded_string(content["register"], "analysis-artifact-schema", 2_048)
         _bounded_strings(content["guidance"], "analysis-artifact-schema", maximum=128)
         _bounded_strings(content["prohibitions"], "analysis-artifact-schema", maximum=128)
         return

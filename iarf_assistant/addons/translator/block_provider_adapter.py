@@ -22,7 +22,10 @@ from typing import Any, Final, cast
 
 from ...core.executor_profile import normalize_executor_profile
 
-from .analysis_scope_contract import SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS
+from .analysis_scope_contract import (
+    SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS,
+    numbered,
+)
 from .block_contract import BlockContractError
 from .block_workflow_config import (
     EXTERNAL_EXECUTOR_IDENTITY_KIND,
@@ -82,6 +85,7 @@ _EXTERNAL_MODEL_KEYS: Final = frozenset(
 )
 _PHASE_KEYS: Final = frozenset({"model", "reasoning"})
 _ANALYSIS_PHASE_KEYS: Final = _PHASE_KEYS | {"scope_planner_contract"}
+_NUMBERED_PHASE_KEYS: Final = _ANALYSIS_PHASE_KEYS | {"document"}
 _REASONING_KEYS: Final = frozenset({"addon_id", "slot", "model_id", "config"})
 _PACKET_KEYS: Final = frozenset(
     {"messages", "tools", "response_format", "max_completion_tokens"}
@@ -265,9 +269,15 @@ def _validate_phase(
     phase: object, *, name: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     allowed_phase_keys = (
-        {_PHASE_KEYS, _ANALYSIS_PHASE_KEYS} if name == "analysis" else {_PHASE_KEYS}
+        {_PHASE_KEYS, _ANALYSIS_PHASE_KEYS, _NUMBERED_PHASE_KEYS}
+        if name == "analysis"
+        else {_PHASE_KEYS}
     )
-    if not isinstance(phase, Mapping) or frozenset(phase) not in allowed_phase_keys:
+    if (
+        not isinstance(phase, Mapping)
+        or frozenset(phase) not in allowed_phase_keys
+        or ("document" in phase) != numbered(phase)
+    ):
         raise _fail("provider-phase-shape")
     if (
         "scope_planner_contract" in phase

@@ -9,7 +9,6 @@ import copy
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import accumulate
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -18,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from ...extensions import db
 from .analysis_contract import (
     GlossaryPayload,
+    normalized_term,
     private_witness,
     private_witness_candidates,
 )
@@ -31,6 +31,7 @@ from .glossary_contract import (
     GlossaryVerification,
 )
 from .glossary_persistence import (
+    SEVERAL_RENDERINGS,
     create_glossary_concept,
     create_glossary_proposals,
     glossary_occurrence_index,
@@ -53,12 +54,14 @@ from .refusals import EntryFailures
 from .source_plan_carry import PlanCarryMap
 from .term_matching import InflectedText, contains_form, normalize_match
 from .window_contract import ContextSlot
+from .window_evidence import shortened
 
 GLOSSARY_CONTRACT = "translator-working-glossary-v1"
 GLOSSARY_RESOLVER = "working-glossary-v1"
 WINDOW_BLOCK_INDEX_CONTRACT = "translator-window-block-index-v1"
 MAX_WINDOW_TERMS = 48
 MAX_WINDOW_CHARS = 24_000
+MAX_WINDOW_NOTES = 8_000
 # Historical name; the unit is UTF-8 bytes measured via _page_bytes.
 MAX_READ_CHARS = 128_000
 
@@ -168,15 +171,19 @@ def _dossier_links_map(record: Any) -> dict[str, set[str]]:
 
 
 def _rejected_suggestion_keys(record: Any) -> set[tuple[str, str, str, str | None]]:
-    """Exact keys of rejected external dossier suggestions, never approvals."""
+    """Exact keys of rejected external dossier suggestions, never approvals.
+
+    A term with several renderings is one proposal. It gets a key of its own once
+    every suggestion of the dossier for that term is rejected.
+    """
     rows = db.session.scalars(
         select(TranslationGlossarySuggestion)
         .where(TranslationGlossarySuggestion.source_plan_id == record.id,
                TranslationGlossarySuggestion.project_id == record.project_id,
-               TranslationGlossarySuggestion.state == "rejected",
                TranslationGlossarySuggestion.proposer_kind == "external")
     ).all()
     keys: set[tuple[str, str, str, str | None]] = set()
+    live: set[tuple[str, str, str, str | None]] = set()
     for row in rows:
         dossier_id = getattr(row, "dossier_revision_id", None)
         if not dossier_id:
@@ -184,8 +191,12 @@ def _rejected_suggestion_keys(record: Any) -> set[tuple[str, str, str, str | Non
         source = row.source_term.strip() if isinstance(row.source_term, str) else row.source_term
         target = row.target_term.strip() if isinstance(row.target_term, str) else row.target_term
         notes = row.notes if row.notes else None
-        keys.add((dossier_id, source, target, notes))
-    return keys
+        term = (dossier_id, normalized_term(source), SEVERAL_RENDERINGS, None)
+        if row.state == "rejected":
+            keys |= {(dossier_id, source, target, notes), term}
+        else:
+            live.add(term)
+    return keys - live
 
 
 def _is_hidden_link(revision: Any, record: Any, link_map: dict[str, set[str]],
@@ -199,10 +210,10 @@ def _is_hidden_link(revision: Any, record: Any, link_map: dict[str, set[str]],
     except BlockContractError:
         return True
     notes = payload.notes if payload.notes else None
-    return bool(dossier_ids) and all(
-        (dossier_id, payload.source_term, payload.target_term, notes) in rejected_keys
-        for dossier_id in dossier_ids
-    )
+    key = (payload.source_term, payload.target_term, notes)
+    if notes and notes.startswith(SEVERAL_RENDERINGS):
+        key = (normalized_term(payload.source_term), SEVERAL_RENDERINGS, None)
+    return all((dossier_id, *key) in rejected_keys for dossier_id in dossier_ids)
 
 
 LemmaMap = dict[tuple[str, str], dict[str, str]]
@@ -609,6 +620,9 @@ def build_glossary_slot(record: Any, plan: Any, window: Any, *,
             item = {key: entry[key] for key in (
                 "concept_id", "revision_id", "source_term", "target_term", "sense",
                 "match_policy", "source_forms", "notes", "authority")}
+            if inflected and item["notes"]:
+                # The term itself matters more than a very long note about it.
+                item["notes"] = shortened(item["notes"], MAX_WINDOW_NOTES)
             if entry.get("kind", "term") != "term":
                 item["kind"] = entry["kind"]
             if entry.get("verification") is not None:
@@ -628,8 +642,15 @@ def build_glossary_slot(record: Any, plan: Any, window: Any, *,
         # Runs with the older policy keep the limit of number that they had.
         selected = selected[:MAX_WINDOW_TERMS]
     # What cannot fit goes at once, so that the loop writes the text only a few times.
-    sizes = accumulate(len(canonical_json(item)) + 1 for item in selected)
-    selected = selected[:sum(size <= MAX_WINDOW_CHARS + 1 for size in sizes)]
+    left, fitting = MAX_WINDOW_CHARS + 1, []
+    for item in selected:
+        size = len(canonical_json(item)) + 1
+        if size <= left:
+            left -= size
+            fitting.append(item)
+        elif not inflected:
+            break
+    selected = fitting
     while selected:
         content = canonical_json({"contract_version": GLOSSARY_CONTRACT, "terms": selected,
             "omitted_terms": total - len(selected),

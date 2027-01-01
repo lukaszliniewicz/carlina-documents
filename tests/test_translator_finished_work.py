@@ -313,7 +313,7 @@ def test_each_part_of_an_analysis_is_verified_once_in_a_delivery(
             payload = json.loads(options["messages"][-1]["content"])
         except KeyError, TypeError, ValueError:
             return 1
-        blocks = payload.get("source_blocks") if isinstance(payload, dict) else None
+        blocks = payload.get("blocks") if isinstance(payload, dict) else None
         return 10 if blocks is None or len(blocks) <= 3 else 1_000_000
 
     run.harness.service.token_counter = counter

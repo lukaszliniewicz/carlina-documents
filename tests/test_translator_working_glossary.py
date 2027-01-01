@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -339,6 +340,49 @@ def test_terms_that_do_not_fit_are_left_out_in_one_go(app, monkeypatch):
     assert content["omitted_terms"] == 400 - kept
     assert len(slot.content) <= MAX_WINDOW_CHARS < len(slot.content) + 1000
     assert len(written) < 4 and written[-1] == kept
+
+
+def test_a_very_long_note_does_not_keep_a_window_from_its_terms(app):
+    _project, plan, record, _operation, _client = _setup(
+        "<html><body><p>In den Gemeinden gilt die Regel.</p></body></html>")
+    entries = [{
+        "concept_id": term, "revision_id": term, "source_term": term, "target_term": "x",
+        "sense": "", "match_policy": "preferred", "accepted_target_forms": [],
+        "source_forms": [term], "notes": notes, "authority": "model_advisory",
+    } for term, notes in (("Gemeinde", "long " * 6_000), ("Regel", "short"))]
+
+    slot = build_glossary_slot(
+        record, plan, _window(plan, start=0, end=1), entries=entries, inflected=True)
+
+    terms = {item["source_term"]: item for item in json.loads(slot.content)["terms"]}
+    assert set(terms) == {"Gemeinde", "Regel"}
+    assert len(terms["Gemeinde"]["notes"]) <= 8_000
+
+
+def test_a_term_with_several_renderings_goes_when_all_of_them_are_rejected(app):
+    program = build_glossary_slot.__module__.rpartition(".")[0]
+    scholarly_review = import_module(f"{program}.scholarly_review")
+    project, plan, _record, _operation, client = _setup(
+        "<html><body><p>Der Geist ist kein Geist.</p></body></html>")
+    client.research_dossier_submit(
+        project.id, "dossier-geist",
+        {"document_brief": "brief", "terminology": [
+            {"source_term": "Geist", "target_term": target, "notes": notes,
+             "source_block_ids": [plan.blocks[0].id], "confidence": 0.9}
+            for target, notes in (("mind", "As in Hegel."), ("ghost", None))]},
+        {"method": "test"}, {"kind": "document", "block_ids": []})
+
+    def shown():
+        return [item["target_term"] for item in client.glossary_get(project.id)["items"]]
+    actor = scholarly_review.ReviewActor("owner", project.user_id)
+    left = [["mind"], []]
+    for suggestion in scholarly_review.list_glossary_suggestions(project):
+        assert shown() == ["mind"]
+        scholarly_review.resolve_glossary_suggestion(
+            project, suggestion["id"], suggestion["version"], "rejected", actor=actor)
+        db.session.commit()
+        assert shown() == left.pop(0)
+    assert left == []
 
 
 def test_sense_whitespace_case_insensitive_duplicate(app):

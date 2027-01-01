@@ -147,6 +147,18 @@ def test_what_was_noted_about_an_undecided_term_is_shown(book: _Book) -> None:
     assert book.reduced(terms, "Immanuel") == []
 
 
+def test_an_undecided_term_is_also_found_in_a_form_that_was_noted(book: _Book) -> None:
+    content = json.loads(
+        _terms(("Ekklesia", None, "A parish or a commune?", [])).content
+    )
+    content["terms"][0]["variants"] = ["Gemeinde"]
+    terms = _slot("terminology_guidance", "phase5-analysis-terminology-v1", content)
+
+    (found,) = book.reduced(terms, "Von den")
+    assert [item["source_term"] for item in found["terms"]] == ["Ekklesia"]
+    assert book.reduced(terms, "Immanuel") == []
+
+
 def test_the_closest_names_come_first_and_the_rest_is_counted(book: _Book) -> None:
     (here,) = book.reduced(
         _dossier(
@@ -330,6 +342,43 @@ def test_a_dossier_is_divided_into_the_book_and_the_blocks(book: _Book) -> None:
     assert book.reduced(dossier, "Second paragraph") == [whole]
 
 
+def test_notes_name_their_place_and_only_sources_that_are_there(book: _Book) -> None:
+    kant = book.block("Immanuel")
+    dossier = _dossier(
+        book,
+        references=[
+            {
+                "reference_id": name,
+                "title": "A very long title " * 60,
+                "authors": "",
+                "url": None,
+                "locator": None,
+                "note": None,
+            }
+            for name in ("r1", "r2", "r3", "r4", "r5")
+        ],
+        annotation_proposals=[
+            {
+                "block_id": kant,
+                "anchor_kind": "source",
+                "anchor_text": "Pflicht",
+                "occurrence_index": place,
+                "body": "Kant's term.",
+                "reference_ids": [f"r{place + 1}" for place in range(5)],
+            }
+            for place in (0, 1)
+        ],
+    )
+    (_whole, here) = book.reduced(dossier, "Immanuel")
+    notes = here["annotation_proposals"]
+    assert [item["occurrence_index"] for item in notes] == [0, 1]
+    assert {item["anchor_kind"] for item in notes} == {"source"}
+    named = [item["reference_id"] for item in here["references"]]
+    assert "r1" in named and len(named) < 5
+    assert all(item["references"] == named for item in notes)
+    assert here["omitted"] == {"references": 5 - len(named)}
+
+
 def test_very_long_evidence_is_shortened(book: _Book) -> None:
     brief = "A sentence about the book. " * 2_000
     questions = [
@@ -373,29 +422,31 @@ class _Terminologist(_DeterministicProvider):
         answer = super().completion(**options)
         message = answer["choices"][0]["message"]
         response = json.loads(message["content"])
-        if "glossary_proposals" in response:
-            blocks = [block.id for block in self.plan.blocks]
-            response["glossary_proposals"] = [
+        if "terms" in response:
+            response["terms"] = [
                 {
-                    "source_term": f"Fachwort{index}",
-                    "target_term": f"termin{index}",
-                    "notes": "",
-                    "scope": "document",
-                    "source_block_ids": blocks[:10],
+                    "term": f"Fachwort{index}",
+                    "variants": [],
+                    "translation": f"termin{index}",
+                    "note": "",
                     "confidence": 0.9,
-                    "status": "proposed",
+                    "blocks": list(range(1, 11)),
                 }
                 for index in range(300)
-            ] + [
+            ]
+            response["terms"] += [
                 {
-                    "source_term": "Gemeinde",
-                    "target_term": "kongregacja",
-                    "notes": "",
-                    "scope": "document",
-                    "source_block_ids": blocks[:1],
+                    "term": term,
+                    "variants": variants,
+                    "translation": translation,
+                    "note": "",
                     "confidence": 0.9,
-                    "status": "proposed",
+                    "blocks": [1],
                 }
+                for term, variants, translation in (
+                    ("Gemeinde", [], "kongregacja"),
+                    ("gehen", ["ging"], "odchodzi\u0107"),
+                )
             ]
             message["content"] = json.dumps(response)
         return answer
@@ -403,7 +454,7 @@ class _Terminologist(_DeterministicProvider):
 
 def _translate(application: Any) -> list[dict[str, Any]]:
     extra = "".join(f"<p>Satz {index} mit Fachwort{index}.</p>" for index in range(8))
-    extra += "<p>Das gilt auch in den Gemeinden.</p>"
+    extra += "<p>Das gilt auch in den Gemeinden.</p><p>Dann ging er fort.</p>"
     user, project, record, operation, plan = _state(
         passive=True, passive_analysis=True, extra_html=extra, whole_book=True
     )
@@ -426,14 +477,15 @@ def _translate(application: Any) -> list[dict[str, Any]]:
 
 def test_a_long_list_of_terms_does_not_fill_the_packets(app: Any) -> None:
     requests = _translate(app)
-    windows = [str(request["messages"]) for request in requests[2:]]
-    assert len(windows) == 12
+    windows = [str(request["messages"]) for request in requests[1:]]
+    assert len(windows) == 13
     assert max(map(len, windows)) < 30_000
     # The term of its own text is there, and none of the others.
-    *_rest, seventh, last = windows
+    *_rest, seventh, inflected, irregular = windows
     assert "termin7" in seventh and "termin6" not in seventh
-    # So is one that the text has in another form.
-    assert "kongregacja" in last and "kongregacja" not in seventh
+    # So is one that the text has in another form, which the analysis may have noted.
+    assert "kongregacja" in inflected and "kongregacja" not in seventh
+    assert "odchodzi\u0107" in irregular and "odchodzi\u0107" not in inflected
 
 
 def test_an_operation_from_before_keeps_all_its_terms(
@@ -474,5 +526,8 @@ def test_a_term_may_be_noted_for_any_number_of_blocks() -> None:
         revision_number=1,
     )
     baseline = SimpleNamespace(id="baseline", record_hash="0" * 64)
+    slot = baselines.__dict__["_analysis_terminology_slot"](revision, baseline)
+    assert json.loads(slot.content)["terms"] == [term]
+    term["variants"] = ["Begriffe"]
     slot = baselines.__dict__["_analysis_terminology_slot"](revision, baseline)
     assert json.loads(slot.content)["terms"] == [term]

@@ -4508,46 +4508,6 @@
           "endColumn": 39,
           "lineCount": 1
         }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 22,
-          "endColumn": 27,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 23,
-          "endColumn": 29,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 18,
-          "endColumn": 23,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 19,
-          "endColumn": 25,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportPossiblyUnboundVariable",
-        "range": {
-          "startColumn": 18,
-          "endColumn": 23,
-          "lineCount": 1
-        }
       }
     ],
     "./iarf_assistant/addons/translator/block_workspace_api.py": [

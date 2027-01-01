@@ -36,10 +36,12 @@ notes together; do not advertise a larger capacity than the actual executor.
 Passive translation never runs Carlina-managed research. Preliminary analysis
 is optional (`enable_pre_analysis` at creation or in the project settings): when
 it is on, the run first leases analysis work items, one `map` per part of the
-document and then one `reduce`, marked by `request.dispatch.translator_analysis`.
-Answer each with the JSON its schema requires; a rejected answer comes back once
-as a new item with `rejected_code`. The resulting brief, style guide and entity
-register reach every window. Analysis and a pinned dossier are alternatives, and
+document and, if there are several parts, one `reduce`, marked by
+`request.dispatch.translator_analysis`. Answer each with the JSON its schema
+requires, and name blocks by the numbers in the packet. A mistake is refused at
+submission with its path, and you can correct it under the same lease. The
+resulting brief and style guide reach every window, and so do the names and terms
+that occur in it. Analysis and a pinned dossier are alternatives, and
 start rejects a dossier pin while analysis is on: pin a dossier when you have
 read the document yourself and want standing decisions, use analysis for a
 structured first pass you have not done. Save externally prepared conclusions

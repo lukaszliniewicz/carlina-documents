@@ -2534,6 +2534,58 @@ def test_block_glossary_rejects_duplicate_and_stale_edits(app):
         logout_user()
 
 
+def test_a_term_with_two_renderings_becomes_one_suggestion_that_names_both(app):
+    project = _project("TwoMeanings")
+    _planned, record = _plan(
+        project, "<html><body><p>Der Geist ist kein Geist.</p></body></html>"
+    )
+    found = [
+        {
+            "source_term": "Geist",
+            "target_term": target,
+            "notes": notes,
+            "scope": "document",
+            "source_block_ids": ["redacted-block-witness"],
+            "confidence": 0.9,
+            "status": "proposed",
+            "variants": ["Geister"],
+        }
+        for target, notes in (("umysł", "As in Hegel."), ("duch", ""), ("Duch", "A ghost."))
+    ]
+    first = persist_analysis_glossary_proposals(record, found)
+    db.session.commit()
+    (proposal,) = build_block_glossary_payload(project)["proposals"]
+    assert (proposal["source_term"], proposal["target_term"]) == ("Geist", "umysł")
+    assert proposal["notes"].splitlines()[1:] == [
+        "Geist \u2192 umysł: As in Hegel.",
+        "Geist \u2192 Duch: A ghost.",
+    ]
+    assert persist_analysis_glossary_proposals(record, found) == first
+
+
+def test_very_long_notes_leave_both_renderings_in_the_suggestion(app):
+    project = _project("LongNotes")
+    _planned, record = _plan(project, "<html><body><p>Der Geist.</p></body></html>")
+    persist_analysis_glossary_proposals(record, [
+        {
+            "source_term": "Geist",
+            "target_term": target,
+            "notes": notes,
+            "scope": "document",
+            "source_block_ids": ["redacted-block-witness"],
+            "confidence": 0.9,
+            "status": "proposed",
+        }
+        for target, notes in (("umysł", "Hegel " * 1_500), ("duch", "A ghost."))
+    ])
+    db.session.commit()
+    (proposal,) = build_block_glossary_payload(project)["proposals"]
+    _heading, first, second = proposal["notes"].splitlines()
+    assert first.startswith("Geist \u2192 umysł: Hegel")
+    assert second == "Geist \u2192 duch: A ghost."
+    assert 3_000 < len(proposal["notes"]) <= 8_010
+
+
 def test_analysis_glossary_suggestion_requires_exact_owner_review_before_lock(app):
     project = _project("GlossarySuggestion")
     _planned, record = _plan(

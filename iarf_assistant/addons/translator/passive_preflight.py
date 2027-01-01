@@ -1,4 +1,4 @@
-"""Pure checks against the exact leased single-copy packet, before acceptance.
+"""Pure checks against the exact leased packet, before acceptance.
 
 This is not full product validation or a commit. The worker remains authoritative
 for original-source integrity, candidate rendering and persisted targets. Every
@@ -15,6 +15,11 @@ from collections.abc import Iterable, Iterator, Mapping
 from itertools import count
 from typing import Any, NamedTuple, cast
 
+from .block_analysis import (
+    AnalysisScope,
+    parse_analysis_map_result,
+    parse_analysis_reduce_result,
+)
 from .block_contract import BlockContractError
 from .block_notes import (
     ANNOTATION_PROFILE_NONE,
@@ -32,6 +37,7 @@ from .compact_markup import (
     parse_compact_fragment,
 )
 from .fixed_places import FixedPlaces, Inline, is_note_mark, same_place
+from .numbered_analysis import FindingsError, packet_numbers, read_findings
 from .response_flags import block_response_flags
 from .sentence_alignment import _manifest_groups
 from .target_validation import must_stay_filled
@@ -382,8 +388,52 @@ def _response_diagnostic() -> dict[str, Any]:
             "validation_errors": [{"path": "/content/results", "code": "window-response-contract"}]}
 
 
+def _analysis(
+    request: Mapping[str, Any], response: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Read an analysis as the worker does, and say where it cannot be read."""
+
+    try:
+        packet = json.loads(request["messages"][-1]["content"])
+    except (LookupError, TypeError, ValueError, RecursionError):
+        return _request_diagnostic()
+    numbers = packet_numbers(packet)
+    errors: list[dict[str, Any]] = []
+    try:
+        if numbers is not None:
+            read_findings(response, numbers)
+        elif "map_results" in packet:
+            parse_analysis_reduce_result(
+                response.get("content"),
+                source_plan_hash=packet["source_plan_hash"],
+                scope_hashes=packet["scope_hashes"],
+                mapped_block_ids=packet["mapped_block_ids"],
+            )
+        elif "scope" in packet:
+            parse_analysis_map_result(
+                response.get("content"), AnalysisScope.from_dict(packet["scope"])
+            )
+        else:
+            return None
+    except FindingsError as exc:
+        errors.append({"path": exc.path, "code": exc.code})
+    except BlockContractError as exc:
+        errors.append({"path": "/content", "code": exc.code})
+    return {
+        "contract": PREFLIGHT_CONTRACT,
+        "scope": "leased_packet_only",
+        # Each answer is about its packet as a whole.
+        "validated_blocks": 0 if errors else 1,
+        "validation_errors": errors,
+    }
+
+
 def preflight_completion(request: Mapping[str, Any], response: Mapping[str, Any]) -> dict[str, Any] | None:
-    if not isinstance(request, Mapping) or request.get("source") != "translator_block_translation_window":
+    if not isinstance(request, Mapping):
+        return None
+    if request.get("source") == "translator_block_analysis":
+        return _analysis(request, response)
+    if request.get("source") != "translator_block_translation_window":
         return None
     messages = request.get("messages", [])
     if not isinstance(messages, list):

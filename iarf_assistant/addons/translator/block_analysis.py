@@ -20,7 +20,7 @@ module-level cache.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, cast
@@ -40,6 +40,7 @@ from .analysis_execution import (
     reconcile_dispatched_analysis_attempt,
     resume_analysis_attempt,
 )
+from .analysis_scope_contract import numbered
 from .analysis_persistence import (
     persist_context_artifact_revision,
     rehydrate_context_artifact_revision,
@@ -59,6 +60,17 @@ from .models import (
     TranslationAnalysisAttempt,
     TranslationContextArtifactRevision,
 )
+from .numbered_analysis import (
+    FINDINGS_CONTRACT,
+    FINDINGS_SCHEMA,
+    fitted,
+    part_ends,
+    part_messages,
+    read_findings,
+    stored_part,
+    stored_whole,
+    whole_messages,
+)
 
 ANALYSIS_MAP_SCHEMA_VERSION = "analysis-map-v1"
 ANALYSIS_REDUCE_SCHEMA_VERSION = "analysis-reduce-v1"
@@ -71,7 +83,7 @@ ANALYSIS_REDUCE_KIND = "terminology_consolidation"
 # complete-block byte bounds and the selected model's measured token capacity.
 MAX_SCOPE_BLOCKS = 65_536
 MAX_SCOPE_BYTES = 2 * 1024 * 1024
-MAX_MAP_BYTES = 512 * 1024
+MAX_MAP_BYTES = 1024 * 1024
 MAX_REDUCE_BYTES = 2 * 1024 * 1024
 MAX_REDUCE_PACKET_BYTES = 2 * 1024 * 1024
 MAX_HEADING_PATH = 32
@@ -718,6 +730,54 @@ def analysis_scope_from_blocks(
     )
 
 
+_HEADINGS_SHOWN = 8
+
+
+def plan_numbered_scopes(
+    plan: TranslationSourcePlan,
+    begun: Sequence[AnalysisScope],
+    fits: Callable[[AnalysisScope], bool],
+) -> tuple[AnalysisScope, ...]:
+    """Divide a book into as few parts as fit, after the parts that exist already.
+
+    Parts that were asked for stay as they are, even if the packets are measured in
+    another way since then.
+    """
+
+    blocks = plan.blocks
+    done = [block_id for scope in begun for block_id in scope.block_ids]
+    if done != [block.id for block in blocks[: len(done)]] or [
+        scope.part_index for scope in begun
+    ] != list(range(1, len(begun) + 1)):
+        raise BlockContractError("block-analysis-scope-drift")
+
+    def scope(part_index: int, start: int, end: int) -> AnalysisScope:
+        headings = [block for block in blocks[:start] if block.role == "heading"]
+        return analysis_scope_from_blocks(
+            plan,
+            blocks[start:end],
+            part_index=part_index,
+            heading_path=[_heading_entry(item) for item in headings[-_HEADINGS_SHOWN:]],
+        )
+
+    def part_fits(start: int, end: int) -> bool:
+        try:
+            return fits(scope(1, start, end))
+        except BlockContractError as exc:
+            if exc.code == "analysis-scope-size":
+                return False
+            raise
+
+    start = len(done)
+    scopes = list(begun)
+    for end in part_ends(
+        [block.role == "heading" for block in blocks], start, part_fits
+    ):
+        scopes.append(scope(len(scopes) + 1, start, end))
+        start = end
+    return tuple(scopes)
+
+
 def source_blocks_for_scope(
     plan: TranslationSourcePlan, scope: AnalysisScope
 ) -> list[dict[str, object]]:
@@ -770,6 +830,35 @@ def build_analysis_packet(
     source_blocks = source_blocks_for_scope(plan, scope)
     phase_value = _mapping(phase or {}, "analysis-phase", maximum=MAX_MAP_BYTES)
     transport, response_format = _map_transport(phase)
+    if numbered(phase):
+        first = 1 + next(
+            index
+            for index, block in enumerate(plan.blocks)
+            if block.id == scope.block_ids[0]
+        )
+        return _mapping(
+            {
+                "messages": part_messages(
+                    source_blocks,
+                    first=first,
+                    headings=[entry.text for entry in scope.heading_path],
+                    phase=phase_value,
+                    transport=transport,
+                ),
+                "input": {
+                    "phase": phase_value,
+                    "scope": scope.to_dict(),
+                    "source_plan_hash": plan.plan_hash,
+                    "first_number": first,
+                    "output_schema": FINDINGS_CONTRACT,
+                    "census_profile": "semantic-census-v1",
+                    "transport": transport,
+                    "response_format": response_format,
+                },
+            },
+            "analysis-packet",
+            maximum=MAX_SCOPE_BYTES,
+        )
     prompt = (
         "You are the semantic document-analysis mapper. Analyze only the pinned "
         "source blocks supplied below. Return one JSON object matching "
@@ -1039,7 +1128,7 @@ def result_scope_from_result(result: AnalysisMapResult) -> AnalysisScope:
 def _validate_style(value: Mapping[str, object], result: AnalysisMapResult) -> None:
     if set(value) != {"register", "guidance", "prohibitions", "source_block_ids"}:
         raise BlockContractError("analysis-map-style")
-    _string(value["register"], "analysis-map-style", maximum=1_024)
+    _string(value["register"], "analysis-map-style", maximum=2_048)
     _strings(value["guidance"], "analysis-map-style", maximum=256)
     _strings(value["prohibitions"], "analysis-map-style", maximum=256)
     _source_ids(
@@ -1180,9 +1269,19 @@ def _structured_transport(
     )
 
 
+def _findings_transport(
+    phase: Mapping[str, object] | None,
+) -> tuple[str, dict[str, object] | None]:
+    return _structured_transport(
+        phase, schema_name="translator_analysis_findings_v1", schema=FINDINGS_SCHEMA
+    )
+
+
 def _map_transport(
     phase: Mapping[str, object] | None,
 ) -> tuple[str, dict[str, object] | None]:
+    if numbered(phase):
+        return _findings_transport(phase)
     return _structured_transport(
         phase,
         schema_name="translator_analysis_map_v1",
@@ -1193,6 +1292,8 @@ def _map_transport(
 def _reduce_transport(
     phase: Mapping[str, object] | None,
 ) -> tuple[str, dict[str, object] | None]:
+    if numbered(phase):
+        return _findings_transport(phase)
     return _structured_transport(
         phase,
         schema_name="translator_analysis_reduce_v1",
@@ -1212,6 +1313,27 @@ def build_reduce_packet(
     scope_hashes = [item.scope_hash for item in ordered]
     mapped_block_ids = list(_mapped_block_ids(ordered))
     transport, response_format = _reduce_transport(phase)
+    if numbered(phase):
+        return _mapping(
+            {
+                "messages": whole_messages(
+                    [item.to_dict() for item in ordered],
+                    phase=phase or {},
+                    transport=transport,
+                ),
+                "input": {
+                    "phase": _mapping(phase or {}, "analysis-phase"),
+                    "source_plan_hash": source_plan_hash,
+                    "scope_hashes": scope_hashes,
+                    "mapped_block_ids": mapped_block_ids,
+                    "output_schema": FINDINGS_CONTRACT,
+                    "transport": transport,
+                    "response_format": response_format,
+                },
+            },
+            "analysis-reduce-packet",
+            maximum=MAX_REDUCE_PACKET_BYTES,
+        )
     prompt = (
         "You are the quality-first semantic document-analysis consolidator. "
         "Use only the ordered witnessed map results supplied below. Return one "
@@ -1360,6 +1482,12 @@ def execute_block_analysis_attempt(
             packet=provider_packet,
             action_id=getattr(attempt, "id", "analysis-map"),
         )
+        if numbered(phase):
+            first = cast(int, provider_input_data["first_number"])
+            findings = read_findings(
+                response, range(first, first + len(scope.block_ids))
+            )
+            response = stored_part(findings, scope.to_dict(), first)
         return parse_analysis_map_result(response, scope).to_dict()
 
     result = execute_analysis_attempt(
@@ -1381,12 +1509,16 @@ def _reduce_input(
     tuple[str, ...],
     tuple[str, ...],
 ]:
-    input_data = _mapping(packet.get("input"), "analysis-reduce-packet-input")
+    input_data = _mapping(
+        packet.get("input"),
+        "analysis-reduce-packet-input",
+        maximum=MAX_REDUCE_PACKET_BYTES,
+    )
     phase = _mapping(input_data.get("phase"), "analysis-phase")
     source_plan_hash = _hash(input_data.get("source_plan_hash"), "analysis-reduce-plan")
     scope_values = input_data.get("scope_hashes")
     block_values = input_data.get("mapped_block_ids")
-    map_values = input_data.get("map_results")
+    map_values = [] if numbered(phase) else input_data.get("map_results")
     if (
         not isinstance(scope_values, list)
         or not isinstance(block_values, list)
@@ -1412,8 +1544,9 @@ def _reduce_input(
             source_bytes=1,
         )
         parsed.append(AnalysisMapResult.from_dict(data, scope))
-    ordered = _ordered_map_results(parsed)
-    if (
+    # A numbered packet shows the findings of the parts in its message only.
+    ordered = () if numbered(phase) else _ordered_map_results(parsed)
+    if ordered and (
         ordered[0].source_plan_hash != source_plan_hash
         or tuple(item.scope_hash for item in ordered) != scopes
         or _mapped_block_ids(ordered) != mapped_blocks
@@ -1519,6 +1652,13 @@ def execute_reduce_analysis_attempt(
             packet=_reduce_provider_packet(provider_input),
             action_id=getattr(attempt, "id", "analysis-reduce"),
         )
+        if numbered(phase):
+            response = stored_whole(
+                read_findings(response, range(1, len(mapped_blocks) + 1), whole=True),
+                source_plan_hash=source_plan_hash,
+                scope_hashes=scope_hashes,
+                block_ids=mapped_blocks,
+            )
         return AnalysisReduceResult.from_response(
             response,
             source_plan_hash=source_plan_hash,
@@ -1998,6 +2138,9 @@ class AnalysisReduceResult:
             _require_source_links(
                 item["source_block_ids"], allowed_blocks, "analysis-reduce-unresolved"
             )
+        # What an artifact cannot hold is refused here, while it can be corrected.
+        for kind in ("document_brief", "style_guide", "entity_register"):
+            ContextArtifactPayload(kind, "und", _mapping(material[kind], kind))
         return cls(
             source_plan_hash=source_plan_hash,
             document_brief=dict(
@@ -2062,7 +2205,8 @@ def _dedupe_strings(values: Iterable[str]) -> list[str]:
 
 
 def _validate_proposal(value: Mapping[str, object]) -> None:
-    if set(value) != {
+    _strings(value.get("variants", []), "analysis-glossary-proposal", maximum=64)
+    if set(value) - {"variants"} != {
         "source_term",
         "target_term",
         "notes",
@@ -2115,17 +2259,57 @@ def parse_analysis_reduce_result(
     )
 
 
+def _merged_terms(
+    candidates: Sequence[Mapping[str, object]],
+) -> list[dict[str, object]]:
+    """List every term once for each rendering that was found for it.
+
+    One term can have two meanings, and "recht" is another word than "Recht". Where
+    a part left the rendering open, that of another part is taken.
+    """
+
+    merged: dict[tuple[str, str], dict[str, object]] = {}
+    decided: dict[str, tuple[str, str]] = {}
+    # Sorting keeps the order of the text among those that have a rendering.
+    for term in sorted(candidates, key=lambda item: item["proposed_target"] is None):
+        source_term = cast(str, term["source_term"])
+        target = cast("str | None", term["proposed_target"])
+        key = (source_term.strip(), (target or "").casefold().strip())
+        key = decided.setdefault(key[0], key) if target is None else key
+        decided.setdefault(key[0], key)
+        found = merged.setdefault(
+            key,
+            {
+                "source_term": source_term,
+                "target_term": target,
+                "notes": "",
+                "scope": "document",
+                "source_block_ids": [],
+                "confidence": 0.0,
+                "status": "proposed",
+                "variants": [],
+            },
+        )
+        for name in ("source_block_ids", "variants"):
+            found[name] = _dedupe_strings(
+                [*cast(list[str], found[name]), *cast(list[str], term[name])]
+            )
+        found["notes"] = found["notes"] or term["definition"]
+        found["confidence"] = max(
+            cast(float, found["confidence"]), cast(float, term["confidence"])
+        )
+    return list(merged.values())
+
+
 def reduce_analysis_results(
     results: Sequence[AnalysisMapResult],
     *,
     source_plan_hash: str | None = None,
 ) -> AnalysisReduceResult:
-    """Deterministic fallback/fixture reducer for already-witnessed map DTOs.
+    """Put the findings of all parts together without asking a model.
 
-    Production quality runs should use :func:`prepare_reduce_analysis_attempt`
-    and its shared provider lifecycle.  This helper remains useful for
-    deterministic fixtures, recovery tooling, and an explicitly opted-in
-    fallback when no reducer call is available.
+    Operations with numbered packets use it when there is only one part, and when
+    the findings of all parts are too long for one packet.
     """
 
     if not results:
@@ -2187,54 +2371,38 @@ def reduce_analysis_results(
                     ]
                 )
 
-    proposals_by_term: dict[str, dict[str, object]] = {}
-    for item in ordered:
-        for term in item.terminology_candidates:
-            key = cast(str, term["source_term"]).casefold().strip()
-            existing = proposals_by_term.get(key)
-            source_ids = cast(list[str], term["source_block_ids"])
-            proposed_target = term["proposed_target"]
-            notes = cast(str, term["definition"])
-            if existing is None:
-                proposals_by_term[key] = {
-                    "source_term": term["source_term"],
-                    "target_term": proposed_target,
-                    "notes": notes,
-                    "scope": "document",
-                    "source_block_ids": list(source_ids),
-                    "confidence": term["confidence"],
-                    "status": "proposed",
-                }
-            else:
-                existing["source_block_ids"] = _dedupe_strings(
-                    [
-                        *cast(list[str], existing["source_block_ids"]),
-                        *source_ids,
-                    ]
-                )
-                if existing["target_term"] is None and proposed_target is not None:
-                    existing["target_term"] = proposed_target
-                if notes and not cast(str, existing["notes"]):
-                    existing["notes"] = notes
-                existing["confidence"] = max(
-                    cast(float, existing["confidence"]), cast(float, term["confidence"])
-                )
+    proposals = _merged_terms(
+        [term for item in ordered for term in item.terminology_candidates]
+    )
 
     unresolved: list[dict[str, object]] = []
     for item in ordered:
         unresolved.extend(dict(value) for value in item.unresolved)
-    return AnalysisReduceResult(
+    scope_hashes = [item.scope_hash for item in ordered]
+    return AnalysisReduceResult.from_dict(
+        fitted(
+            {
+                "schema_version": ANALYSIS_REDUCE_SCHEMA_VERSION,
+                "source_plan_hash": plan_hash,
+                "document_brief": {
+                    "summary": summary,
+                    "domains": domains,
+                    "audience": audience,
+                },
+                "style_guide": {
+                    "register": register,
+                    "guidance": guidance,
+                    "prohibitions": prohibitions,
+                },
+                "entity_register": {"entities": list(entities_by_name.values())},
+                "glossary_proposals": proposals,
+                "unresolved": unresolved,
+                "scope_hashes": scope_hashes,
+            }
+        ),
         source_plan_hash=plan_hash,
-        document_brief={"summary": summary, "domains": domains, "audience": audience},
-        style_guide={
-            "register": register,
-            "guidance": guidance,
-            "prohibitions": prohibitions,
-        },
-        entity_register={"entities": list(entities_by_name.values())},
-        glossary_proposals=tuple(proposals_by_term.values()),
-        unresolved=tuple(unresolved),
-        scope_hashes=tuple(item.scope_hash for item in ordered),
+        scope_hashes=scope_hashes,
+        mapped_block_ids=_mapped_block_ids(ordered),
     )
 
 
@@ -2483,6 +2651,7 @@ __all__ = [
     "execute_reduce_analysis_attempt",
     "parse_analysis_map_result",
     "parse_analysis_reduce_result",
+    "plan_numbered_scopes",
     "persist_reduced_analysis_artifacts",
     "prepare_block_analysis_attempt",
     "prepare_reduce_analysis_attempt",

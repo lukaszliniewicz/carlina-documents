@@ -46,6 +46,8 @@ MAX_NAMES = 6_000
 MAX_TERMS = 6_000
 # What was noted for the blocks themselves; one note may have 4,000 characters.
 MAX_REMARK = 1_000
+# One title, name or address of a source that is cited here.
+MAX_SOURCE = 200
 _ROOM = {
     "allusions": 4_000,
     "annotation_proposals": 4_500,
@@ -159,7 +161,7 @@ def _closest(items: Iterable[Item], here: _Window) -> list[Item]:
     return [item for place in range(3) for rank, item in found if rank == place]
 
 
-def _shortened(text: str, characters: int) -> str:
+def shortened(text: str, characters: int) -> str:
     """End a long text with a whole paragraph, or at least with a whole word."""
 
     if len(text) <= characters:
@@ -174,7 +176,7 @@ def _brief(artifact: Item, _here: _Window) -> Item:
     content = artifact["content"]
     return {
         **artifact,
-        "content": {**content, "summary": _shortened(content["summary"], MAX_BRIEF)},
+        "content": {**content, "summary": shortened(content["summary"], MAX_BRIEF)},
     }
 
 
@@ -206,14 +208,15 @@ def _hidden_terms(items: Iterable[Item], here: _Window) -> list[Item]:
     found: list[Item] = []
     for item in items:
         resembled = here.text.has(item["source_term"])
+        meant = here.noted(item) or any(map(here.text.has, item.get("variants", ())))
         if item["target_term"]:
             # The glossary finds what the text resembles, and knows if the owner
-            # rejected or replaced it.
-            concerns = not resembled and here.noted(item)
+            # rejected or replaced it. It does not have the forms of an analysis.
+            concerns = not resembled and meant
         else:
-            concerns = item["notes"] and (resembled or here.noted(item))
+            concerns = item["notes"] and (resembled or meant)
         if concerns:
-            notes = _shortened(item["notes"] or "", MAX_REMARK)
+            notes = shortened(item["notes"] or "", MAX_REMARK)
             keys = ("source_term", "target_term")
             found.append(_filled({**{key: item[key] for key in keys}, "notes": notes}))
     return found
@@ -245,12 +248,12 @@ def _dossier(slot: ContextSlot, here: _Window) -> Iterator[ContextSlot]:
     }
     questions = payload["unresolved_questions"]
     book = {
-        "document_brief": _shortened(payload["document_brief"], MAX_BRIEF),
+        "document_brief": shortened(payload["document_brief"], MAX_BRIEF),
         **_fitting(
             {
                 "style_guidance": payload["style_guidance"],
                 "unresolved_questions": [
-                    _shortened(item["question"], MAX_REMARK)
+                    shortened(item["question"], MAX_REMARK)
                     for item in questions
                     if not item["source_block_ids"]
                 ],
@@ -275,7 +278,13 @@ def _noted_here(payload: Item, here: _Window) -> Item:
     notes = [
         {
             "blocks": [here.numbers[item["block_id"]]],
-            **_filled({key: item[key] for key in ("anchor_text", "body")}),
+            # Which one it is, when a block has the same words more than once.
+            **{
+                key: item[key]
+                for key in ("anchor_kind", "anchor_text", "occurrence_index")
+                if item["anchor_text"]
+            },
+            "body": item["body"],
             "references": item["reference_ids"],
         }
         for item in payload["annotation_proposals"]
@@ -285,7 +294,7 @@ def _noted_here(payload: Item, here: _Window) -> Item:
         {
             "blocks": here.noted(item),
             "label": item["label"],
-            "explanation": _shortened(item["explanation"], MAX_REMARK),
+            "explanation": shortened(item["explanation"], MAX_REMARK),
             "references": item["reference_ids"],
         }
         for item in payload["allusions"]
@@ -294,7 +303,7 @@ def _noted_here(payload: Item, here: _Window) -> Item:
     questions = [
         {
             "blocks": here.noted(item),
-            "question": _shortened(item["question"], MAX_REMARK),
+            "question": shortened(item["question"], MAX_REMARK),
         }
         for item in payload["unresolved_questions"]
         if here.noted(item)
@@ -303,7 +312,7 @@ def _noted_here(payload: Item, here: _Window) -> Item:
         {
             "name": item["name"],
             "kind": item["kind"],
-            "description": _shortened(item["description"], MAX_REMARK // 2),
+            "description": shortened(item["description"], MAX_REMARK // 2),
         }
         for item in _closest(payload["entities"], here)
     ]
@@ -321,8 +330,13 @@ def _noted_here(payload: Item, here: _Window) -> Item:
         for reference in item["references"]
     }
     references = [
-        _filled(item) for item in payload["references"] if item["reference_id"] in cited
+        {key: shortened(value, MAX_SOURCE) for key, value in item.items() if value}
+        for item in payload["references"]
+        if item["reference_id"] in cited
     ]
     fitting = _fitting({"references": references}, _ROOM)
+    named = {item["reference_id"] for item in fitting["references"]}
+    for item in (*chosen["allusions"], *chosen["annotation_proposals"]):
+        item["references"] = [key for key in item["references"] if key in named]
     omitted = {**chosen.pop("omitted", {}), **fitting.pop("omitted", {})}
     return {**chosen, **fitting, "omitted": omitted}

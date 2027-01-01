@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from time import perf_counter
 from typing import Any, cast
 
@@ -27,7 +27,10 @@ from .analysis_attempts import (
 )
 from .analysis_execution import terminalize_stale_prepared_analysis_attempt
 from .analysis_persistence import persist_semantic_census
-from .analysis_scope_contract import SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS
+from .analysis_scope_contract import (
+    SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS,
+    numbered,
+)
 from .block_analysis import (
     ANALYSIS_KIND,
     MAX_SCOPE_BYTES,
@@ -36,16 +39,19 @@ from .block_analysis import (
     analysis_scope_from_blocks,
     build_analysis_packet,
     build_analysis_scopes,
+    build_reduce_packet,
     discover_analysis_scopes,
     discover_exact_map_attempt,
     discover_exact_reduce_attempt,
     execute_block_analysis_attempt,
     execute_reduce_analysis_attempt,
     persist_reduced_analysis_artifacts,
+    plan_numbered_scopes,
     prepare_block_analysis_attempt,
     prepare_reduce_analysis_attempt,
     reconcile_block_analysis_attempt,
     reconcile_reduce_analysis_attempt,
+    reduce_analysis_results,
     resume_block_analysis_attempt,
     resume_reduce_analysis_attempt,
     whole_document_analysis_scope,
@@ -343,6 +349,49 @@ def _analysis_budget(phase: Mapping[str, Any]) -> dict[str, int]:
     return {"output_tokens": min(raw, _MAX_ANALYSIS_OUTPUT_TOKENS)}
 
 
+def _analysis_packet_fits(
+    build: Callable[[], Mapping[str, Any]],
+    *,
+    phase: Mapping[str, Any],
+    budget: Mapping[str, int],
+    token_counter: Callable[..., Any] | None,
+) -> bool:
+    """Measure an analysis packet against the frozen capability of its model."""
+
+    model = phase.get("model")
+    profile_data = (
+        model.get("capability_profile") if isinstance(model, Mapping) else None
+    )
+    if not isinstance(profile_data, Mapping):
+        raise _fail("block-analysis-frozen-capability")
+    try:
+        profile = ModelCapabilityProfile(**dict(profile_data))
+    except (TypeError, ValueError) as exc:
+        raise _fail("block-analysis-frozen-capability") from exc
+    try:
+        packet = build()
+    except BlockContractError as exc:
+        if exc.code in {"analysis-packet", "analysis-reduce-packet"}:
+            return False
+        raise
+    messages = packet.get("messages")
+    packet_input = packet.get("input")
+    if not isinstance(messages, list) or not isinstance(packet_input, Mapping):
+        raise _fail("block-analysis-packet")
+    response_format = packet_input.get("response_format")
+    if response_format is not None and not isinstance(response_format, dict):
+        raise _fail("block-analysis-packet")
+    result = admit_provider_payload(
+        profile=profile,
+        messages=[dict(item) for item in messages if isinstance(item, Mapping)],
+        response_format=response_format,
+        requested_output_tokens=budget["output_tokens"],
+        mode="manual",
+        token_counter=token_counter,
+    )
+    return result.admitted
+
+
 def _analysis_scopes_for_operation(
     *,
     plan: Any,
@@ -355,7 +404,6 @@ def _analysis_scopes_for_operation(
 ) -> tuple[Any, ...]:
     """Prefer one whole-document map, then exact-token complete-block scopes."""
 
-    legacy = build_analysis_scopes(plan)
     existing = TranslationAnalysisAttempt.query.filter_by(
         operation_id=operation.id,
         analysis_kind=ANALYSIS_KIND,
@@ -363,6 +411,18 @@ def _analysis_scopes_for_operation(
     discovered = discover_analysis_scopes(
         existing, source_plan, verification_context=verification_context
     )
+    if numbered(phase):
+        return plan_numbered_scopes(
+            plan,
+            discovered,
+            lambda scope: _analysis_packet_fits(
+                lambda: build_analysis_packet(plan, scope, phase=phase),
+                phase=phase,
+                budget=budget,
+                token_counter=token_counter,
+            ),
+        )
+    legacy = build_analysis_scopes(plan)
     if (
         "scope_planner_contract" not in phase
         and discovered
@@ -376,40 +436,13 @@ def _analysis_scopes_for_operation(
         # resume (every passive poll is such a resume).
         return legacy
 
-    model = phase.get("model")
-    profile_data = (
-        model.get("capability_profile") if isinstance(model, Mapping) else None
-    )
-    if not isinstance(profile_data, Mapping):
-        raise _fail("block-analysis-frozen-capability")
-    try:
-        profile = ModelCapabilityProfile(**dict(profile_data))
-    except (TypeError, ValueError) as exc:
-        raise _fail("block-analysis-frozen-capability") from exc
-
     def admitted(scope: Any) -> bool:
-        try:
-            packet = build_analysis_packet(plan, scope, phase=phase)
-        except BlockContractError as exc:
-            if exc.code == "analysis-packet":
-                return False
-            raise
-        messages = packet.get("messages")
-        packet_input = packet.get("input")
-        if not isinstance(messages, list) or not isinstance(packet_input, Mapping):
-            raise _fail("block-analysis-packet")
-        response_format = packet_input.get("response_format")
-        if response_format is not None and not isinstance(response_format, dict):
-            raise _fail("block-analysis-packet")
-        result = admit_provider_payload(
-            profile=profile,
-            messages=[dict(item) for item in messages if isinstance(item, Mapping)],
-            response_format=response_format,
-            requested_output_tokens=budget["output_tokens"],
-            mode="manual",
+        return _analysis_packet_fits(
+            lambda: build_analysis_packet(plan, scope, phase=phase),
+            phase=phase,
+            budget=budget,
             token_counter=token_counter,
         )
-        return result.admitted
 
     whole: Any | None = None
     try:
@@ -657,6 +690,7 @@ def _analysis_dispatch(
     }
     if part is not None:
         analysis["part"] = part
+    if parts is not None:
         analysis["parts"] = parts
     retry_of = getattr(attempt, "retry_of_attempt_id", None)
     if retry_of is not None:
@@ -757,7 +791,11 @@ def _settle_map(
             raise _fail("block-analysis-attempt-state")
         dispatch = (
             _analysis_dispatch(
-                attempt, step="map", part=scope.part_index, parts=scope_count
+                attempt,
+                step="map",
+                part=scope.part_index,
+                # How the rest will be divided can change until it is asked for.
+                parts=None if numbered(phase) else scope_count,
             )
             if external
             else None
@@ -862,6 +900,49 @@ def _settle_reduce(
         if failure is None:
             return cast(AnalysisReduceResult, result), attempt
         last_known_failure = failure
+
+
+def _merged_without_a_model(
+    *,
+    operation: TranslationOperation,
+    source_plan: TranslationSourcePlan,
+    results: Sequence[AnalysisMapResult],
+    phase: Mapping[str, Any],
+    settings: Mapping[str, Any],
+    budget: Mapping[str, int],
+    token_counter: Callable[..., Any] | None,
+    verification_context: AnalysisVerificationContext | None = None,
+) -> bool:
+    """Say whether the findings are put together here instead of by the model.
+
+    One part needs no consolidation, and the findings of a very long book may not fit
+    one packet. A consolidation that was already asked for is always waited for.
+    """
+
+    if len(results) == 1:
+        return True
+    if _analysis_packet_fits(
+        lambda: build_reduce_packet(results, phase=phase),
+        phase=phase,
+        budget=budget,
+        token_counter=token_counter,
+    ):
+        return False
+    try:
+        asked = discover_exact_reduce_attempt(
+            operation=operation,
+            source_plan=source_plan,
+            map_results=results,
+            phase=phase,
+            settings=settings,
+            budget=budget,
+            verification_context=verification_context,
+        )
+    except BlockContractError as exc:
+        if exc.code == "analysis-reduce-packet":
+            return True
+        raise
+    return asked.attempt is None
 
 
 def _research_inputs(
@@ -1718,6 +1799,8 @@ def run_document_block_workflow(
         and frozen_evidence is None
         and evidence_reuse_id is None
     ):
+        phase = cast(Mapping[str, Any], config["pre_analysis"])
+        budget = _analysis_budget(phase)
         settings = _frozen_phase_settings(workflow, "pre_analysis")
         results: list[AnalysisMapResult] = []
         attempts: list[Any] = []
@@ -1746,22 +1829,35 @@ def run_document_block_workflow(
                 },
             )
         map_attempts = tuple(attempts)
-        reduced, reduce_attempt = _settle_reduce(
+        if numbered(phase) and _merged_without_a_model(
             operation=operation,
             source_plan=source_plan,
-            results=tuple(results),
+            results=results,
             phase=phase,
             settings=settings,
             budget=budget,
-            service=service,
+            token_counter=token_counter,
             verification_context=research_verification.analysis,
-        )
+        ):
+            reduced = reduce_analysis_results(results)
+        else:
+            reduced, reduce_attempt = _settle_reduce(
+                operation=operation,
+                source_plan=source_plan,
+                results=tuple(results),
+                phase=phase,
+                settings=settings,
+                budget=budget,
+                service=service,
+                verification_context=research_verification.analysis,
+            )
         artifacts = persist_reduced_analysis_artifacts(
             source_plan,
             reduced,
             language=config["source_language"],
             attempts=map_attempts,
             reduce_attempt=reduce_attempt,
+            deterministic_fallback=reduce_attempt is None,
             phase=phase,
             settings=settings,
         )

@@ -40,6 +40,7 @@ _translator = f"{_ROOT}.addons.translator"
 _contract = import_module(f"{_translator}.block_contract")
 _persistence = import_module(f"{_translator}.block_persistence")
 _planner = import_module(f"{_translator}.block_planner")
+_analysis_scope_contract = import_module(f"{_translator}.analysis_scope_contract")
 _continuation = import_module(f"{_translator}.block_continuation")
 _workflow_config = import_module(f"{_translator}.block_workflow_config")
 _workflow_runtime = import_module(f"{_translator}.block_workflow_runtime")
@@ -158,6 +159,32 @@ def _candidate(
     ).to_dict()
 
 
+def _findings(packet: Mapping[str, Any], *, question: bool) -> dict[str, Any]:
+    """Answer a numbered analysis packet, for a part or for the whole book."""
+
+    first = packet["blocks"][0]["n"] if "blocks" in packet else 1
+    return {
+        "summary": "A witnessed fixture document.",
+        "domains": ["testing"],
+        "audience": "test readers",
+        "register": "neutral",
+        "guidance": ["Preserve protected content."],
+        "prohibitions": ["Do not invent facts."],
+        "entities": [],
+        "terms": [],
+        "questions": [
+            {
+                "question": "Which established rendering best fits this witnessed term?",
+                "reason": "The source alone does not settle the convention.",
+                "impact": "medium",
+                "blocks": [first],
+            }
+        ]
+        if question
+        else [],
+    }
+
+
 class _DeterministicProvider:
     """Strict provider boundary fake; no persistence or workflow calls are mocked."""
 
@@ -174,7 +201,9 @@ class _DeterministicProvider:
         messages = kwargs["messages"]
         if source == "translator_block_analysis":
             payload = json.loads(messages[-1]["content"])
-            if "map_results" in payload:
+            if "scope" not in payload and "map_results" not in payload:
+                response = _findings(payload, question=self.with_research)
+            elif "map_results" in payload:
                 response = {
                     "schema_version": "analysis-reduce-v1",
                     "source_plan_hash": payload["source_plan_hash"],
@@ -291,6 +320,7 @@ def _state(
     *,
     enable_research: bool = False,
     legacy_analysis_planner: bool = False,
+    sectioned_analysis: bool = False,
     passive: bool = False,
     passive_analysis: bool = False,
     extra_html: str = "",
@@ -452,8 +482,14 @@ def _state(
             else None
         ),
     )
-    if legacy_analysis_planner:
+    if legacy_analysis_planner or sectioned_analysis:
+        # As earlier versions froze it.
         material["pre_analysis"].pop("scope_planner_contract")
+        material["pre_analysis"].pop("document")
+    if sectioned_analysis:
+        material["pre_analysis"]["scope_planner_contract"] = (
+            _analysis_scope_contract.SECTION_ANALYSIS_PLANNER_CONTRACT
+        )
     _workflow_config.persist_block_workflow_config(operation, record, material)
     db.session.commit()
     return user, project, record, operation, plan
@@ -750,8 +786,9 @@ def test_analysis_prefers_one_full_document_scope_when_exact_packet_fits(app):
     assert scopes[0].block_ids == tuple(block.id for block in plan.blocks)
 
 
-def test_analysis_fallback_packs_complete_blocks_with_the_model_counter(app):
-    _user, _project, record, operation, plan = _state()
+@pytest.mark.parametrize("sectioned", [True, False])
+def test_analysis_fallback_packs_complete_blocks_with_the_model_counter(app, sectioned):
+    _user, _project, record, operation, plan = _state(sectioned_analysis=sectioned)
     frozen = _models.TranslationBlockWorkflowConfig.query.filter_by(
         operation_id=operation.id
     ).one()
@@ -764,7 +801,8 @@ def test_analysis_fallback_packs_complete_blocks_with_the_model_counter(app):
         messages = kwargs.get("messages")
         if messages:
             payload = json.loads(messages[-1]["content"])
-            return 10 if len(payload["source_blocks"]) == 1 else 1_000_000
+            shown = payload["source_blocks" if sectioned else "blocks"]
+            return 10 if len(shown) == 1 else 1_000_000
         return 1
 
     scopes = _workflow_runtime._analysis_scopes_for_operation(
@@ -799,7 +837,8 @@ def test_conductor_runs_full_evaluation_off_workflow_with_real_encrypted_state(a
     assert len(result["active_revision_ids"]) == len(plan.blocks)
     assert len(result["alignment_revision_ids"]) == len(plan.blocks)
     assert result["research_run_id"] is None
-    assert provider.calls.count("translator_block_analysis") == 2
+    # The book fits one packet, and then nothing is left to put together.
+    assert provider.calls.count("translator_block_analysis") == 1
     assert provider.calls.count("translator_block_translation_window") == len(
         plan.blocks
     )
@@ -1223,7 +1262,7 @@ def test_analysis_reuse_rejects_endpoint_or_scope_plan_drift(app, monkeypatch):
         messages = kwargs.get("messages")
         if messages:
             payload = json.loads(messages[-1]["content"])
-            return 10 if len(payload["source_blocks"]) == 1 else 1_000_000
+            return 10 if len(payload["blocks"]) == 1 else 1_000_000
         return 1
 
     changed_scopes = _workflow_runtime._analysis_scopes_for_operation(
@@ -2050,7 +2089,7 @@ def test_passive_pre_analysis_runs_as_leased_work_across_queue_reentries(app):
         == _workflow_config.EXTERNAL_EXECUTOR_IDENTITY_KIND
     )
     user, project, record, operation, plan = _state(
-        passive=True, passive_analysis=True
+        passive=True, passive_analysis=True, sectioned_analysis=True
     )
     harness = _PassiveHarness(app, user, project, operation)
     provider = _DeterministicProvider(plan, record)
@@ -2128,6 +2167,7 @@ def test_passive_analysis_keeps_its_token_aware_scopes_across_polls(app):
     user, project, record, operation, plan = _state(
         passive=True,
         passive_analysis=True,
+        sectioned_analysis=True,
         extra_html=(
             "<h1>Second</h1><p>Third paragraph.</p>"
             "<p>Fourth paragraph.</p><p>Fifth paragraph.</p>"
@@ -2210,9 +2250,14 @@ def test_passive_analysis_keeps_its_token_aware_scopes_across_polls(app):
     assert {item.dispatch_state for item in attempts} == {"completed"}
 
 
-def test_rejected_passive_analysis_is_retried_once_with_its_rejection_code(app):
+def test_rejected_passive_analysis_is_retried_once_with_its_rejection_code(
+    app, monkeypatch
+):
+    # Now the submission is refused, but an earlier version accepted it.
+    preflight = import_module(f"{_translator}.passive_preflight")
+    monkeypatch.setattr(preflight, "_analysis", lambda *_answer: None)
     user, project, record, operation, plan = _state(
-        passive=True, passive_analysis=True
+        passive=True, passive_analysis=True, sectioned_analysis=True
     )
     harness = _PassiveHarness(app, user, project, operation)
     provider = _DeterministicProvider(plan, record)

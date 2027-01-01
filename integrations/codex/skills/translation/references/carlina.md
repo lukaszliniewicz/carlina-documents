@@ -57,8 +57,9 @@ A passive run starts translating at block one with no document brief, no style g
 terminology unless you supply them. There are two ways to supply them, and a run takes one:
 
 - **Pre-analysis** (`enable_pre_analysis`): before the first window Carlina leases you its
-  analysis requests, one map per part of the document and one reduce, and builds a brief, style
-  guide and entity register from your answers. It saves orientation work on a long book, but
+  analysis requests, one map per part of the document and, if there are several parts, one
+  reduce. It builds a brief, style guide and entity register from your answers, and puts the
+  terms into the working glossary. It saves orientation work on a long book, but
   it cannot carry standing decisions, and start rejects a dossier pin while it is on.
 - **A pinned dossier**, prepared as below. Prefer it whenever you have read the document and
   settled decisions that every window must apply.

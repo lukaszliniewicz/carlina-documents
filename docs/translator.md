@@ -1109,19 +1109,19 @@ unchanged, and it is absent when nothing was dropped.
 
 A passive project may enable pre-analysis (`enable_pre_analysis`). The analysis
 phase then freezes the same external executor identity as translation, with no
-reasoning configuration, and runs before the first window as leased work. It
-sends one map request per analysis scope (the whole document when it fits the
-executor's input limit, otherwise packed complete-block parts), then one reduce
-request that consolidates them. The resulting document brief, style guide and
-entity register reach every translation packet exactly as in managed mode.
-Carlina still owns scoping, the response schema, validation and artefact
-persistence; the executor only answers the leased requests.
+reasoning configuration, and runs before the first window as leased work. The
+packets are the same as in managed mode ([below](#analysis-packets)). Carlina
+owns their division, the response schema, validation and artefact persistence;
+the executor only answers the leased requests.
 
 Each analysis work item carries `request.dispatch.translator_analysis`
 (`translator-analysis-dispatch-v1`): `step` (`map` or `reduce`), the
-`attempt_id` and, for a map, its `part` of `parts`. If the analysis contract
-rejects a response (for example a summary citing a block outside its scope),
-that attempt fails and is retried once as a new work item. Its dispatch adds
+`attempt_id` and, for a map, its `part` (with contract v2 also the number of
+`parts`). An answer is read at submission as the worker will read it, so a mistake
+comes back under the same lease with its path and a code
+(`/content/terms/3/blocks`, `analysis-answer-blocks`). If the worker still rejects
+an accepted response, that attempt fails and is retried once as a new work item.
+Its dispatch adds
 `retry_of_attempt_id`, `previous_state` and the stable `rejected_code`. A second
 rejection fails the operation. The dispatch is derived from durable attempt
 evidence only, so re-entering a pending attempt rebuilds the same request
@@ -1155,6 +1155,35 @@ specifies the shared gateway, protocol compatibility, source ingress,
 human-review handoff, authentication and external-work ledger.
 
 ## Analysis and research
+
+### Analysis packets
+
+Operations with the frozen planner contract
+`document-block-analysis-scope-planner-v3` (`numbered_analysis.py`) analyse a book
+like this:
+
+- **Parts.** The whole book is one part if it fits the input limit of the model.
+  Otherwise it is divided into as few parts as fit, each ending before a heading
+  where there is one in its second half. A part that was asked for stays as it is.
+- **Packets** number the blocks as they follow each other in the book, and name its
+  title, both languages and the translation brief. A later part also gets the last
+  eight headings before it.
+- **Answers** name blocks by number, and have the same form for a part and for the
+  whole book. The schema states every limit. Of the blocks that an entry names, up
+  to twelve are kept.
+- **Putting parts together.** With one part there is nothing to put together, and
+  no second request. With several, a second request (`reduce`) shows the findings
+  of all parts in the form of an answer. If they do not fit one packet, the host
+  puts them together by name and term, and gives each part's summary the same room.
+- **Several meanings.** A term that an answer lists with two renderings keeps both. In
+  the glossary it becomes one proposal, whose note names every rendering.
+
+An accepted answer is stored as `analysis-map-v1` or `analysis-reduce-v1`, with
+block IDs and hashes that the host adds. Operations with the earlier contract v2
+keep their packets, which repeat the block IDs, and their analysis is not reused
+by newer operations.
+
+### What the two phases do
 
 Preliminary analysis and preliminary research are distinct phases. Analysis
 derives a document brief, style guidance, entity observations, terminology
@@ -1323,9 +1352,10 @@ give each window the part that concerns it (`window_evidence.py`):
 Names and terms are found in inflected forms without a dictionary
 (`InflectedText` in `term_matching.py`): the beginnings of words are compared, without
 accents, and in Arabic, Hebrew and Korean also what is written together with a word.
-This can show a name too many. A form with another stem ("go" and "went") is not found,
-so it should be recorded as a source form or with its blocks. Each kind of evidence has
-its own room in a packet. What does not fit is counted under `omitted`.
+This can show a name too many. A form with another stem ("go" and "went") is found if
+the analysis noted it (`variants`). A dossier should name the blocks of such a term.
+Each kind of evidence has its own room in a packet. What does not fit is counted under
+`omitted`.
 
 The stored analysis and dossier stay complete. A dossier is split into a part that is
 the same for all windows and one for the blocks, so a retained context does not have

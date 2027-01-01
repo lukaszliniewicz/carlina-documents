@@ -573,26 +573,32 @@ def normalize_window_response(
     return candidates
 
 
+def model_json(text: str) -> Any:
+    """Read the JSON of a model, also fenced or with quotes it forgot to escape."""
+
+    if len(text.encode("utf-8")) > 2 * 1024 * 1024:
+        raise BlockContractError("window-response-size")
+    candidate = text.strip()
+    fenced = _JSON_FENCE.fullmatch(candidate)
+    if fenced is not None:
+        candidate = fenced.group("payload")
+    try:
+        return json.loads(candidate)
+    except (TypeError, ValueError, RecursionError) as original:
+        repaired = _repair_unescaped_json_string_quotes(candidate)
+        if repaired is None:
+            raise BlockContractError("window-response-json") from original
+        try:
+            return json.loads(repaired)
+        except (TypeError, ValueError, RecursionError) as repaired_error:
+            raise BlockContractError("window-response-json") from repaired_error
+
+
 def window_results(value: Mapping[str, Any] | str) -> list[Any]:
     """Parse a native or strict-text window response down to its results."""
 
     if isinstance(value, str):
-        if len(value.encode("utf-8")) > 2 * 1024 * 1024:
-            raise BlockContractError("window-response-size")
-        candidate = value.strip()
-        fenced = _JSON_FENCE.fullmatch(candidate)
-        if fenced is not None:
-            candidate = fenced.group("payload")
-        try:
-            value = json.loads(candidate)
-        except (TypeError, ValueError, RecursionError) as original:
-            repaired = _repair_unescaped_json_string_quotes(candidate)
-            if repaired is None:
-                raise BlockContractError("window-response-json") from original
-            try:
-                value = json.loads(repaired)
-            except (TypeError, ValueError, RecursionError) as repaired_error:
-                raise BlockContractError("window-response-json") from repaired_error
+        value = model_json(value)
     if (
         not isinstance(value, Mapping)
         or set(value) != {"results"}

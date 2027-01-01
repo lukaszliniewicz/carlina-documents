@@ -46,6 +46,7 @@ from .analysis_contract import private_witness
 from .analysis_scope_contract import (
     ANALYSIS_SCOPE_PLANNER_CONTRACT_VERSION,
     SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS,
+    numbered,
 )
 from .block_continuation import (
     normalize_protected_targets,
@@ -421,6 +422,27 @@ def normalize_translation_brief(value: object) -> dict[str, str] | None:
             raise _error("workflow-config-translation-brief")
         result[key] = item
     return result or None
+
+
+def _analysis_document(
+    config: Mapping[str, Any], named: object
+) -> dict[str, object]:
+    """Tell the analysis which book this is, and what it is translated for."""
+
+    title = named.get("title") if isinstance(named, Mapping) else named
+    words = title.split() if isinstance(title, str) else ()
+    # Without marks that nobody sees, which a word can consist of.
+    printed = ("".join(filter(str.isprintable, word)) for word in words)
+    return {
+        "title": " ".join(filter(None, printed)) or "Untitled",
+        "source_language": config["source_language"],
+        "target_language": config["target_language"],
+        **(
+            {"translation_brief": config["translation_brief"]}
+            if "translation_brief" in config
+            else {}
+        ),
+    }
 
 
 def _normalize_owner_policy(value: object) -> str | None:
@@ -1168,6 +1190,7 @@ def _validate_config(config: object) -> dict[str, Any]:
         if not isinstance(phase, Mapping) or frozenset(phase) not in {
             frozenset({"model", "reasoning"}),
             frozenset({"model", "reasoning", "scope_planner_contract"}),
+            frozenset({"model", "reasoning", "scope_planner_contract", "document"}),
         }:
             raise _error("workflow-config-analysis")
         if "scope_planner_contract" in phase and (
@@ -1175,6 +1198,11 @@ def _validate_config(config: object) -> dict[str, Any]:
             not in SUPPORTED_ANALYSIS_SCOPE_PLANNER_CONTRACTS
         ):
             raise _error("workflow-config-analysis-planner")
+        if ("document" in phase) != numbered(phase) or (
+            "document" in phase
+            and phase["document"] != _analysis_document(config, phase["document"])
+        ):
+            raise _error("workflow-config-analysis-document")
         _validate_model_shape(phase.get("model"))
         _validate_reasoning_shape(phase.get("reasoning"))
     elif "pre_analysis" in config:
@@ -1613,6 +1641,10 @@ def freeze_block_workflow_config(
     translation_brief = normalize_translation_brief(settings.get("translation_brief"))
     if translation_brief is not None:
         config["translation_brief"] = translation_brief
+    if pre_analysis:
+        config["pre_analysis"]["document"] = _analysis_document(
+            config, record.project.name
+        )
     # New operations let each window result carry reviewer flags; operations
     # frozen before this contract keep their exact historical response shape.
     config["response_flags_contract"] = RESPONSE_FLAGS_CONTRACT_VERSION
