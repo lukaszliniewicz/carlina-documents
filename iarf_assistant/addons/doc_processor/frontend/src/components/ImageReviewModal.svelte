@@ -21,6 +21,7 @@
   let pageIndex = 0;
   let imageIndex = 0;
   let loading = false;
+  let loaded = false;
   let saving = false;
   let error = "";
   let overlay: HTMLDivElement;
@@ -57,7 +58,8 @@
   $: currentPage = pages[pageIndex] || null;
   $: visibleImages = currentPage ? currentPage.images.filter((image) => image.keep !== false) : [];
   $: selectedImage = currentPage?.images[imageIndex] || null;
-  $: validBoxes = pages.every((page) => page.images.every((image) => image.keep === false || (
+  // A box the model got wrong on an untouched page must not hold up the review.
+  $: validBoxes = pages.every((page, index) => (!completed && !dirtyPages.has(index)) || page.images.every((image) => image.keep === false || (
     image.bbox.every((value) => Number.isFinite(value) && value >= 0 && value <= 1000) &&
     image.bbox[0] < image.bbox[2] && image.bbox[1] < image.bbox[3]
   )));
@@ -70,6 +72,7 @@
     const controller = new AbortController();
     loadAbortController = controller;
     loading = true;
+    loaded = false;
     error = "";
     pages = [];
     originalPages = [];
@@ -91,6 +94,7 @@
       pageIndex = 0;
       imageIndex = pages[0]?.images.findIndex((image) => image.keep !== false) ?? 0;
       if (imageIndex < 0) imageIndex = 0;
+      loaded = true;
     } catch (err) {
       if (!(err instanceof DOMException && err.name === "AbortError") && generation === loadGeneration) {
         error = err instanceof Error ? err.message : "Failed to load image review.";
@@ -126,6 +130,16 @@
     replacePage(pageIndex, page);
   }
 
+  function updateCaption(caption: string) {
+    if (!currentPage || !selectedImage) return;
+    const figure = selectedImage.figure_idx ?? null;
+    replacePage(pageIndex, {
+      ...currentPage,
+      // Images in one figure share its caption.
+      images: currentPage.images.map((image, index) => index === imageIndex || (figure !== null && image.figure_idx === figure) ? { ...image, caption } : image)
+    });
+  }
+
   function selectSourcePage(raw: string) {
     if (!currentPage || !documentId || currentPage.source_kind !== "saved_image") return;
     sourcePageInvalid = false;
@@ -156,7 +170,8 @@
     const page = { ...currentPage, images: [...currentPage.images] };
     const nextIndex = page.images.length;
     page.images.push({
-      img_idx: nextIndex,
+      // The page can hold images without a box, which are not listed here.
+      img_idx: Math.max(page.next_img_idx ?? 0, ...page.images.map((image) => image.img_idx + 1)),
       bbox: [100, 100, 400, 400],
       caption: "",
       keep: true
@@ -167,7 +182,7 @@
 
   function removeBox() {
     updateSelected({ keep: false });
-    imageIndex = currentPage?.images.findIndex((image) => image.keep !== false) ?? 0;
+    selectPage(pageIndex);
   }
 
   function boxStyle(item: ImageReviewItem): string {
@@ -266,6 +281,22 @@
     replacePage(pageIndex, { ...page, images: page.images.map((image,i) => i === index ? { ...image,bbox } : image) });
   }
 
+  /** Only what changed: an untouched page, image or caption is not sent back. */
+  function pendingReview(): ImageReviewPage[] {
+    return [...dirtyPages].sort((a, b) => a - b).map((index) => {
+      const before = new Map(originalPages[index].images.map((image) => [image.img_idx, image]));
+      const images = pages[index].images
+        .filter((image) => JSON.stringify(image) !== JSON.stringify(before.get(image.img_idx)))
+        .map((image) => {
+          const original = before.get(image.img_idx);
+          if (!original || image.caption !== original.caption) return image;
+          const { caption: _unchanged, ...rest } = image;
+          return rest;
+        });
+      return { ...pages[index], images };
+    });
+  }
+
   async function close() { if (await confirmDiscardChanges({ dirty: dirtyPages.size > 0, busy: saving })) dispatch("close"); }
   async function reload() { if (documentId && await confirmDiscardChanges({ dirty: dirtyPages.size > 0, busy: saving })) void initialize(documentId); }
 
@@ -281,7 +312,7 @@
       if (completed) {
         await saveCompletedImageCrops(documentId, pages, expectedUpdatedAt);
       } else {
-        await saveImageReviewPages(documentId, pages);
+        await saveImageReviewPages(documentId, pendingReview());
       }
       if (open && documentId === id && generation === loadGeneration) { dirtyPages = new Set(); dispatch("saved"); }
     } catch (err) {
@@ -354,7 +385,7 @@
         <div class="dp-image-details">
           <label>
             <span>Caption</span>
-            <textarea rows="3" readonly={completed} value={selectedImage.caption || ""} on:input={(event) => updateSelected({ caption: event.currentTarget.value })}></textarea>
+            <textarea rows="3" readonly={completed} value={selectedImage.caption || ""} on:input={(event) => updateCaption(event.currentTarget.value)}></textarea>
           </label>
           <div class="dp-bbox-grid">
             <label>Top <input type="number" min="0" max="1000" value={selectedImage.bbox[0]} on:input={(event) => updateSelected({ bbox: [Number(event.currentTarget.value), selectedImage.bbox[1], selectedImage.bbox[2], selectedImage.bbox[3]] })} /></label>
@@ -405,9 +436,9 @@
 
   <div slot="footer" class="dp-modal-footer">
     <button class="button ghost" type="button" disabled={saving} on:click={close}>Cancel</button>
-    <button class="button success" type="button" disabled={saving || loading || !pages.length || !validBoxes || sourcePageInvalid || (completed && !expectedUpdatedAt)} on:click={submit}>
+    <button class="button success" type="button" disabled={saving || !loaded || !validBoxes || sourcePageInvalid || (completed && (!pages.length || !expectedUpdatedAt))} on:click={submit}>
       {#if saving}<Icon name="refresh" size={16} class="dp-spin" />{/if}
-      {completed ? "Save image crops" : "Save and Continue"}
+      {completed ? "Save image crops" : dirtyPages.size ? "Save and continue" : "Continue without changes"}
     </button>
   </div>
 </BaseModal>

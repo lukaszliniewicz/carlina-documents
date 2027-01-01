@@ -347,12 +347,14 @@ export type ImageReviewItem = {
   bbox: [number, number, number, number];
   caption?: string;
   keep?: boolean;
+  figure_idx?: number | null;
 };
 
 export type ImageReviewPage = {
   page_index: number;
   image_url: string;
   images: ImageReviewItem[];
+  next_img_idx?: number;
   label?: string;
   source_kind?: "page" | "saved_image";
   source_page_index?: number;

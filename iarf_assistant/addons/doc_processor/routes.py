@@ -46,6 +46,8 @@ from . import epub_validation
 from .format_utils import html_to_markdown_on_the_fly, markdown_to_html_on_the_fly
 from .image_crops import (
     ImageCropError,
+    ImageReviewError,
+    apply_image_review,
     build_completed_image_groups,
     crop_image_file,
     normalize_completed_crop_payload,
@@ -3723,72 +3725,17 @@ def update_pdf_images(document_id):
     if validation_error:
         return jsonify({"error": validation_error}), 400
 
+    reviewed_parts = list(html_parts)
     for page_data in review_pages:
         idx = page_data["page_index"]
-        images = page_data["images"]
+        try:
+            reviewed_parts[idx] = apply_image_review(
+                reviewed_parts[idx], page_data["images"]
+            )
+        except ImageReviewError as exc:
+            return jsonify({"error": f"Page {idx + 1}: {exc}"}), 400
 
-        if idx < 0 or idx >= len(html_parts) or html_parts[idx] is None:
-            continue
-
-        soup = BeautifulSoup(html_parts[idx], "html.parser")
-        img_tags = soup.find_all("img")
-
-        for img_info in images:
-            img_idx = img_info["img_idx"]
-            if img_idx >= len(img_tags):
-                if not img_info.get("keep", True):
-                    continue
-
-                bbox = img_info["bbox"]
-                new_img = soup.new_tag("img")
-                new_img["src"] = f"[{bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}]"
-
-                caption_text = img_info.get("caption", "").strip()
-                target_container = (
-                    soup.find("main_content") or soup.find("main") or soup
-                )
-
-                if caption_text:
-                    new_figure = soup.new_tag("figure")
-                    new_figure.append(new_img)
-                    new_caption = soup.new_tag("figcaption")
-                    new_caption.string = caption_text
-                    new_figure.append(new_caption)
-                    target_container.append(new_figure)
-                else:
-                    target_container.append(new_img)
-                continue
-
-            img_tag = img_tags[img_idx]
-
-            if not img_info.get("keep", True):
-                parent = img_tag.find_parent("figure")
-                if parent:
-                    parent.decompose()
-                else:
-                    img_tag.decompose()
-                continue
-
-            bbox = img_info["bbox"]
-            img_tag["src"] = f"[{bbox[0]}, {bbox[1]}, {bbox[2]}, {bbox[3]}]"
-
-            caption_text = img_info.get("caption", "").strip()
-            parent = img_tag.find_parent("figure")
-            if parent:
-                figcaption = parent.find("figcaption")
-                if figcaption:
-                    if caption_text:
-                        figcaption.string = caption_text
-                    else:
-                        figcaption.decompose()
-                elif caption_text:
-                    new_caption = soup.new_tag("figcaption")
-                    new_caption.string = caption_text
-                    parent.append(new_caption)
-
-        html_parts[idx] = str(soup)
-
-    document.settings["pdf_state"]["html_parts"] = html_parts
+    document.settings["pdf_state"]["html_parts"] = reviewed_parts
     flag_modified(document, "settings")
     document.status = "processing"
     db.session.commit()

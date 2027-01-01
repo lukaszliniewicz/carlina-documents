@@ -143,3 +143,79 @@ it('protects unsaved image corrections on both Cancel and dialog dismissal',asyn
   expect(window.dispatchEvent(new Event('carlina:before-navigate',{cancelable:true}))).toBe(false);
   await unmount(component);
 });
+
+function button(target: HTMLElement, name: string) {
+  return [...target.querySelectorAll("button")].find(node => node.textContent?.trim() === name)!;
+}
+function setCaption(target: HTMLElement, value: string) {
+  const field = target.querySelector("textarea")!;
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return tick();
+}
+
+it("continues without changes, even when an untouched box is wrong or no image was found", async () => {
+  const broken = structuredClone(page);
+  broken.images[0].bbox = [700, 200, 100, 1400];
+  vi.mocked(loadImageReviewPages).mockResolvedValueOnce([broken]);
+  const first = await openEditor(false);
+  button(first.target, "Continue without changes").click();
+  await vi.waitFor(() => expect(first.saved).toHaveBeenCalledOnce());
+  expect(saveImageReviewPages).toHaveBeenLastCalledWith("document-1", []);
+  await unmount(first.component);
+
+  vi.mocked(loadImageReviewPages).mockResolvedValueOnce([]);
+  const target = document.createElement("div");
+  document.body.append(target);
+  const component = mount(ImageReviewModal, { target, props: { open: true, documentId: "document-2", completed: false } });
+  await vi.waitFor(() => expect(button(target, "Continue without changes").disabled).toBe(false));
+  await unmount(component);
+});
+
+it("sends only the changed images and leaves an unedited caption out", async () => {
+  const other = { ...structuredClone(page), page_index: 1, label: "Page 4" };
+  const edited = structuredClone(page);
+  edited.images.push({ img_idx: 1, bbox: [1, 1, 50, 50], caption: "Second", keep: true });
+  vi.mocked(loadImageReviewPages).mockResolvedValueOnce([edited, other]);
+  const { target, component, saved } = await openEditor(false);
+  await setCoordinate(target, "Top", 50);
+  button(target, "Save and continue").click();
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  const sent = vi.mocked(saveImageReviewPages).mock.lastCall![1];
+  expect(sent).toHaveLength(1);
+  expect(sent[0].images).toEqual([{ img_idx: 0, bbox: [50, 200, 700, 800], keep: true }]);
+  await unmount(component);
+});
+
+it("gives every image of a figure the caption typed for one of them", async () => {
+  const figure = structuredClone(page);
+  figure.images[0].figure_idx = 0;
+  figure.images.push(
+    { img_idx: 1, bbox: [1, 1, 50, 50], caption: "Saved caption", keep: true, figure_idx: 0 },
+    { img_idx: 2, bbox: [60, 1, 90, 50], caption: "", keep: true, figure_idx: null }
+  );
+  vi.mocked(loadImageReviewPages).mockResolvedValueOnce([figure]);
+  const { target, component } = await openEditor(false);
+  await setCaption(target, "New caption");
+  button(target, "Save and continue").click();
+  await vi.waitFor(() => expect(saveImageReviewPages).toHaveBeenCalledOnce());
+  expect(vi.mocked(saveImageReviewPages).mock.lastCall![1][0].images.map(image => [image.img_idx, image.caption])).toEqual([[0, "New caption"], [1, "New caption"]]);
+  await unmount(component);
+});
+
+it("selects a remaining image after a removal and numbers an added box past the unlisted images", async () => {
+  const several = structuredClone(page);
+  several.next_img_idx = 4;
+  several.images.push({ img_idx: 2, bbox: [1, 1, 50, 50], caption: "Second", keep: true });
+  vi.mocked(loadImageReviewPages).mockResolvedValueOnce([several]);
+  const { target, component } = await openEditor(false);
+  button(target, "Remove Image").click();
+  await tick();
+  expect(target.querySelector("textarea")?.value).toBe("Second");
+  button(target, "Add Box").click();
+  await tick();
+  button(target, "Save and continue").click();
+  await vi.waitFor(() => expect(saveImageReviewPages).toHaveBeenCalledOnce());
+  expect(vi.mocked(saveImageReviewPages).mock.lastCall![1][0].images.map(image => [image.img_idx, image.keep])).toEqual([[0, false], [4, true]]);
+  await unmount(component);
+});

@@ -17,6 +17,7 @@ from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
+from bs4.element import NavigableString, Tag
 from PIL import Image
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,12 @@ _BBOX_RE = re.compile(
 _SOURCE_IMAGE_NAME_RE = re.compile(r"image_source_[0-9a-f]{64}\.png\Z")
 _COPY_CHUNK_SIZE = 1024 * 1024
 _MAX_REVIEW_IMAGES_PER_GROUP = 500
+_MAX_REVIEW_CAPTION_LENGTH = 2_000
+# A figure may not stand inside these, so a caption added to an image in one of
+# them puts the new figure after the outermost of them.
+_TEXT_LEVEL_PARENTS = frozenset(
+    {"a", "b", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i", "p", "span", "strong"}
+)
 
 ImageRecord = dict[str, Any]
 
@@ -62,6 +69,10 @@ class _FitzApi(Protocol):
 
 class ImageCropError(ValueError):
     """A safe, source-free image crop request failure."""
+
+
+class ImageReviewError(ValueError):
+    """A reviewed page cannot be stored as submitted; the message is for the user."""
 
 
 def normalize_bbox(
@@ -290,6 +301,29 @@ def process_extracted_images(
     return str(soup)
 
 
+def _review_coordinates(img: Tag) -> list[float] | None:
+    """Read the page box of an image that has not been cropped yet."""
+
+    bbox_match = _BBOX_RE.findall(str(img.get("src") or ""))
+    if not bbox_match:
+        return None
+    coordinates = list(map(float, bbox_match[0]))
+    if all(value <= 1.0 for value in coordinates):
+        coordinates = [value * 1000 for value in coordinates]
+    return coordinates
+
+
+def _figure_caption(figure: Tag | None) -> Tag | None:
+    if figure is None:
+        return None
+    return figure.find("figcaption", recursive=False) or figure.find("figcaption")
+
+
+def _caption_text(figure: Tag | None) -> str:
+    caption = _figure_caption(figure)
+    return "" if caption is None else caption.get_text().strip()
+
+
 def build_page_image_payload(
     html_parts: list[str | None],
     png_paths: list[str | Path | None],
@@ -305,24 +339,23 @@ def build_page_image_payload(
             continue
         soup = BeautifulSoup(html_content, "html.parser")
         page_images: list[ImageRecord] = []
-        for img_idx, img in enumerate(soup.find_all("img")):
-            bbox_match = _BBOX_RE.findall(str(img.get("src") or ""))
-            if not bbox_match:
+        images = soup.find_all("img")
+        figures = soup.find_all("figure")
+        for img_idx, img in enumerate(images):
+            coordinates = _review_coordinates(img)
+            if coordinates is None:
                 continue
-            coordinates = list(map(float, bbox_match[0]))
-            if all(value <= 1.0 for value in coordinates):
-                coordinates = [value * 1000 for value in coordinates]
-            caption = ""
-            parent = img.find_parent("figure")
-            figcaption = parent.find("figcaption") if parent is not None else None
-            if figcaption is not None:
-                caption = figcaption.get_text().strip()
+            figure = img.find_parent("figure")
             page_images.append(
                 {
                     "img_idx": img_idx,
                     "bbox": coordinates,
-                    "caption": caption,
+                    "caption": _caption_text(figure),
                     "keep": True,
+                    # Images in one figure share its caption.
+                    "figure_idx": next(
+                        (i for i, item in enumerate(figures) if item is figure), None
+                    ),
                 }
             )
 
@@ -343,6 +376,7 @@ def build_page_image_payload(
                 "page_index": index,
                 "image_url": "/uploads/" + relative_png.as_posix(),
                 "images": page_images,
+                "next_img_idx": len(images),
             }
         )
     return pages_data
@@ -428,25 +462,200 @@ def normalize_image_review_payload(
                     "Image bounding boxes must be ordered values between 0 and 1000.",
                 )
 
-            caption = image.get("caption", "")
-            if not isinstance(caption, str) or len(caption) > 2_000:
-                return (
-                    None,
-                    "Image captions must be strings no longer than 2000 characters.",
-                )
+            caption = image.get("caption")
+            if caption is not None and not isinstance(caption, str):
+                return None, "Image captions must be strings."
             keep = image.get("keep", True)
             if not isinstance(keep, bool):
                 return None, "Image keep values must be booleans."
-            normalized_images.append(
-                {
-                    "img_idx": image_index,
-                    "bbox": coordinates,
-                    "caption": caption,
-                    "keep": keep,
-                }
-            )
+            normalized: ImageRecord = {
+                "img_idx": image_index,
+                "bbox": coordinates,
+                "keep": keep,
+            }
+            # A request that leaves the caption out says nothing about it, which
+            # differs from an empty caption.
+            if caption is not None:
+                normalized["caption"] = caption
+            normalized_images.append(normalized)
         normalized_pages.append({"page_index": page_index, "images": normalized_images})
     return normalized_pages, None
+
+
+def _is_protected_caption_text(node: NavigableString, caption: Tag) -> bool:
+    """Say whether a text belongs to a note marker, a link or a ruby annotation."""
+
+    for parent in node.parents:
+        if parent is caption:
+            return False
+        if (
+            parent.name in {"a", "ruby"}
+            or parent.get("role") == "doc-noteref"
+            or "footnote_marker" in parent.get_attribute_list("class")
+        ):
+            return True
+    return False
+
+
+def _replace_caption_text(caption: Tag, text: str) -> None:
+    """Change the edited words of a caption and keep its markup.
+
+    The edit has to fall inside one text node. Anything wider would have to guess
+    which words an emphasis, a note marker or a ruby annotation belongs to.
+    """
+
+    nodes = list(caption.strings)
+    stored = "".join(nodes)
+    leading = len(stored) - len(stored.lstrip())
+    current = stored.strip()
+    start = len(os.path.commonprefix([current, text]))
+    shared_end = len(os.path.commonprefix([current[start:][::-1], text[start:][::-1]]))
+    edit_start = leading + start
+    edit_end = leading + len(current) - shared_end
+    replacement = text[start : len(text) - shared_end]
+
+    candidates: list[tuple[NavigableString, int]] = []
+    offset = 0
+    for node in nodes:
+        if (
+            offset <= edit_start
+            and edit_end <= offset + len(node)
+            and not _is_protected_caption_text(node, caption)
+        ):
+            candidates.append((node, offset))
+        offset += len(node)
+    if not candidates:
+        if not nodes:
+            caption.append(NavigableString(text))
+            return
+        raise ImageReviewError(
+            "The caption has notes, links or formatting where you changed it. "
+            "Undo that change here and correct the caption in the finished document."
+        )
+    # Words added between two nodes go to the plain text of the caption.
+    node, offset = min(candidates, key=lambda item: item[0].parent is not caption)
+    node.replace_with(
+        NavigableString(
+            node[: edit_start - offset] + replacement + node[edit_end - offset :]
+        )
+    )
+
+
+def _new_figure_caption(soup: BeautifulSoup, text: str) -> Tag:
+    caption = soup.new_tag("figcaption")
+    caption.string = text
+    return caption
+
+
+def _store_figure_caption(soup: BeautifulSoup, figure: Tag, text: str) -> None:
+    caption = _figure_caption(figure)
+    if caption is None:
+        if text:
+            figure.append(_new_figure_caption(soup, text))
+    elif text:
+        _replace_caption_text(caption, text)
+    elif any(_is_protected_caption_text(node, caption) for node in caption.strings):
+        raise ImageReviewError(
+            "The caption holds a note, a link or ruby text and cannot be emptied here. "
+            "Remove it in the finished document."
+        )
+    else:
+        caption.decompose()
+
+
+def _caption_bare_image(soup: BeautifulSoup, img: Tag, text: str) -> None:
+    """Put an image without a figure into one, so that it can carry a caption."""
+
+    figure = soup.new_tag("figure")
+    outermost = img
+    while outermost.parent is not None and outermost.parent.name in _TEXT_LEVEL_PARENTS:
+        outermost = outermost.parent
+    if outermost is img:
+        img.replace_with(figure)
+    else:
+        outermost.insert_after(figure)
+    figure.append(img)
+    figure.append(_new_figure_caption(soup, text))
+    if (
+        outermost is not img
+        and not outermost.get_text(strip=True)
+        and outermost.find("img") is None
+        and outermost.find(id=True) is None
+    ):
+        outermost.decompose()
+
+
+def _append_reviewed_image(
+    soup: BeautifulSoup, bbox: list[float], caption: str
+) -> None:
+    img = soup.new_tag("img")
+    img["src"] = str(bbox)
+    content: Tag = img
+    if caption:
+        content = soup.new_tag("figure")
+        content.append(img)
+        content.append(_new_figure_caption(soup, caption))
+    (soup.find("main_content") or soup.find("main") or soup).append(content)
+
+
+def apply_image_review(html: str, images: list[ImageRecord]) -> str:
+    """Apply one page of a normalised image review and return its HTML.
+
+    Only what the review changes is written. An image, box or caption that comes
+    back as `build_page_image_payload` sent it leaves the page as it was.
+    """
+
+    soup = BeautifulSoup(html, "html.parser")
+    existing = soup.find_all("img")
+    changed = False
+    removed: list[Tag] = []
+    figure_captions: dict[int, tuple[Tag, str]] = {}
+
+    for review in images:
+        submitted = cast("str | None", review.get("caption"))
+        caption = None if submitted is None else submitted.replace("\r\n", "\n").strip()
+        image_index = cast(int, review["img_idx"])
+        if image_index >= len(existing):
+            if review["keep"]:
+                _check_caption_length(caption or "")
+                _append_reviewed_image(soup, review["bbox"], caption or "")
+                changed = True
+            continue
+        img = existing[image_index]
+        if not review["keep"]:
+            removed.append(img)
+            continue
+        if review["bbox"] != _review_coordinates(img):
+            img["src"] = str(review["bbox"])
+            changed = True
+        figure = img.find_parent("figure")
+        if caption is None or caption == _caption_text(figure):
+            continue
+        _check_caption_length(caption)
+        if figure is None:
+            _caption_bare_image(soup, img, caption)
+            changed = True
+        elif figure_captions.setdefault(id(figure), (figure, caption))[1] != caption:
+            raise ImageReviewError(
+                "The images in one figure share its caption. Enter the same caption for each."
+            )
+
+    for figure, caption in figure_captions.values():
+        _store_figure_caption(soup, figure, caption)
+    for img in removed:
+        figure = img.find_parent("figure")
+        img.decompose()
+        # A figure goes with its last image, unless it also holds other material.
+        if figure is not None and figure.find(["img", "pre", "svg", "table"]) is None:
+            figure.decompose()
+    return str(soup) if changed or removed or figure_captions else html
+
+
+def _check_caption_length(caption: str) -> None:
+    if len(caption) > _MAX_REVIEW_CAPTION_LENGTH:
+        raise ImageReviewError(
+            f"A caption can have at most {_MAX_REVIEW_CAPTION_LENGTH} characters."
+        )
 
 
 def _owned_document_image(
