@@ -1,5 +1,9 @@
 <script>
+  import { CopyButton } from "@carlina/ui";
+
   export let operation = null;
+  // What the owner can paste to an agent that has to go on with this project.
+  export let agentMessage = "";
   export let canStop = false;
   export let stopBusy = false;
   export let onStop = () => {};
@@ -7,6 +11,8 @@
   $: state = String(operation?.state || "").toLowerCase();
   $: stopping = ["cancel_requested", "cancelling"].includes(state);
   $: active = ["queued", "running", "executing", "started", "pending", "waiting_external", "finalizing", "cancel_requested", "cancelling"].includes(state);
+  $: waitsForAgent = state === "waiting_external" || (active && !stopping && operation?.agent?.state === "waiting");
+  $: agentWorks = active && !stopping && operation?.agent?.state === "working";
   $: partial = state === "partial";
   $: tone = partial ? "partial" : ["failed", "error", "cancelled"].includes(state) ? "error" : active ? "busy" : "ok";
   $: failure = operation?.block_failure || null;
@@ -22,8 +28,11 @@
 {#if operation && (operation.id || operation.state)}
   <section class={`operation-state ${tone}`} aria-live="polite" data-testid="block-operation-state">
     <div>
-      <strong>{stopping ? "Stopping the translation" : state === "waiting_external" ? "Waiting for an AI agent" : active ? "Translating" : partial ? "Partly translated" : state === "completed" ? "Translation finished" : `Translation ${state || "updated"}`}</strong>
+      <strong>{stopping ? "Stopping the translation" : waitsForAgent ? "Waiting for an AI agent" : agentWorks ? "An AI agent is translating" : active ? "Translating" : partial ? "Partly translated" : state === "completed" ? "Translation finished" : `Translation ${state || "updated"}`}</strong>
       {#if operation.message}<span>{operation.message}</span>{/if}
+      {#if waitsForAgent || agentWorks}
+        <span>{operation.agent?.last_activity_at ? `Last activity ${new Date(operation.agent.last_activity_at).toLocaleString()}` : "No agent has taken it yet"}</span>
+      {/if}
       {#if partial}
         <span class="partial-guidance" data-testid="block-operation-guidance">{recoveryGuidance}</span>
         {#if rejectionCodes.length}
@@ -36,6 +45,9 @@
         <progress max="100" value={Math.max(0, Math.min(100, Number(operation.progress) || 0))}>
           {operation.progress}%
         </progress>
+      {/if}
+      {#if waitsForAgent && canStop && agentMessage}
+        <CopyButton label="Copy message for your agent" text={agentMessage} />
       {/if}
       {#if active && canStop}
         <button

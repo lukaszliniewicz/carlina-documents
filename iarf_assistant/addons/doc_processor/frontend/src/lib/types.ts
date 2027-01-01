@@ -173,7 +173,13 @@ export type DocumentSettings = {
   models_used?: Record<string, string[]>;
 };
 
+export type AgentState = {
+  state: "waiting" | "working" | "preparing";
+  last_activity_at: string | null;
+};
+
 export type ProcessedDocument = {
+  agent?: AgentState | null;
   id: string;
   filename: string;
   status: string;
@@ -250,6 +256,8 @@ export type DocumentProject = {
 };
 
 export type ProcessingSettings = {
+  /** Who reads the pages of a PDF. */
+  reader: "model" | "agent";
   /** A named UI preset. The individual settings remain explicit in every request. */
   processing_profile: "book_quality" | "custom";
   engine: string;

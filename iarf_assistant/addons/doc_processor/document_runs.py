@@ -37,6 +37,10 @@ STOPPABLE: Final = RUNNING | {
     "paused",
 }
 _PASSIVE_MODELS: Final = "carlina.passive."
+_PLACEHOLDERS: Final = {
+    "parsing_model": f"{_PASSIVE_MODELS}document",
+    "metadata_model": f"{_PASSIVE_MODELS}document.metadata",
+}
 _MODEL_KEYS: Final = ("parsing_model", "metadata_model")
 _COLUMNS: Any = cast(Any, DocumentMetadata).__table__.columns
 _METADATA_FIELDS: Final = tuple(
@@ -229,6 +233,29 @@ def uses_passive_models(settings: Mapping[str, Any] | None) -> bool:
         str((settings or {}).get(key) or "").startswith(_PASSIVE_MODELS)
         for key in _MODEL_KEYS
     )
+
+
+def with_passive_models(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Leave the models open, because an agent is going to read the pages."""
+
+    values = {**settings, **_PLACEHOLDERS}
+    values.pop("reasoning_snapshot", None)
+    return values
+
+
+def first_task(file_path: str, settings: Mapping[str, Any]) -> tuple[str | None, str]:
+    """Return the first task of a document, if it has one, and its status then."""
+
+    options = cast(dict[str, Any], settings.get("pdf_options") or {})
+    if (
+        file_path.lower().endswith(".pdf")
+        and settings.get("engine_id", "auto") in {"auto", "llm_vision"}
+        and not options.get("skip_cropping", False)
+    ):
+        if options.get("metadata_prepass", True):
+            return "prepare_crop_review", "preparing_crop_review"
+        return None, "needs_cropping"
+    return "process_document", "processing"
 
 
 def without_passive_models(

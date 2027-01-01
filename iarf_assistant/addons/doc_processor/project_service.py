@@ -16,6 +16,7 @@ from .document_runs import (
     FINISHED,
     STOPPABLE,
     busy_reason,
+    first_task,
     has_agent_run,
     lock_in_status,
     lock_unchanged,
@@ -77,20 +78,6 @@ def clear_project_document_job(document: ProcessedDocument):
         return
     document.settings.pop("active_job_id", None)
     flag_modified(document, "settings")
-
-
-def _initial_task(entry: ProjectRunDocument) -> tuple[str, str]:
-    document = entry.document
-    settings = entry.effective_settings or {}
-    engine_id = settings.get("engine_id", "auto")
-    pdf_options = settings.get("pdf_options") or {}
-    is_pdf = str(document.file_path).lower().endswith(".pdf")
-    crop_review = is_pdf and engine_id in {"auto", "llm_vision"} and not pdf_options.get("skip_cropping", False)
-    if crop_review and pdf_options.get("metadata_prepass", True):
-        return "prepare_crop_review", "preparing_crop_review"
-    if crop_review:
-        return "", "needs_cropping"
-    return "process_document", "processing"
 
 
 def _document_source_path(document: ProcessedDocument) -> Path | None:
@@ -490,7 +477,9 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             db.session.rollback()
             continue
         document.settings = _dispatch_settings(entry, document)
-        task_name, status = _initial_task(entry)
+        task_name, status = first_task(
+            str(document.file_path), entry.effective_settings or {}
+        )
         entry.status = status
         document.status = status
         document.error_message = None

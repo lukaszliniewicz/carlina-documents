@@ -71,6 +71,13 @@ describe("project create idempotency", () => {
       enable_research: true,
       research_tool_selections: []
     }, false)).toThrow(/requested research is not executable/i);
+    // An agent does its own, so what was ticked before it was chosen is no obstacle.
+    expect(buildProjectCreatePayload({
+      source_type: "document",
+      execution_mode: "passive",
+      enable_research: true,
+      research_tool_selections: []
+    }, false)).toMatchObject({ execution_mode: "passive", enable_research: false });
   });
 
   it("keeps sentence mode in document creation and out of timed subtitles", () => {

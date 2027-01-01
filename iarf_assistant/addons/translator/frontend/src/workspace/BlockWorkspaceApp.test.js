@@ -1219,7 +1219,10 @@ describe("BlockWorkspaceApp concurrent reads and writes", () => {
     expect(view.container.querySelector('[data-testid="block-conflict"]')).toBeNull();
   });
 
-  it("refreshes every loaded page when the lightweight status poll observes completion", async () => {
+  it.each([
+    ["observes completion", { id: "op-1", state: "running" }],
+    ["finds a run that began and ended unseen", { id: "op-0", state: "completed" }]
+  ])("refreshes every loaded page when the lightweight status poll %s", async (_case, before) => {
     const terminalStatus = deferred();
     const firstPending = { ...block(candidate, 0), target: null };
     const secondPending = { ...secondBlock({ ...candidate, block_id: "block-2" }, 0), target: null };
@@ -1272,7 +1275,7 @@ describe("BlockWorkspaceApp concurrent reads and writes", () => {
         if (offsetZeroReads === 1) {
           return Promise.resolve(jsonResponse(workspacePage([firstPending], {
             total: 2,
-            latestOperation: { id: "op-1", state: "running" }
+            latestOperation: before
           })));
         }
         return Promise.resolve(jsonResponse({
@@ -1288,7 +1291,7 @@ describe("BlockWorkspaceApp concurrent reads and writes", () => {
           return Promise.resolve(jsonResponse(workspacePage([secondPending], {
             offset: 1,
             total: 2,
-            latestOperation: { id: "op-1", state: "running" }
+            latestOperation: before
           })));
         }
         return Promise.resolve(jsonResponse({

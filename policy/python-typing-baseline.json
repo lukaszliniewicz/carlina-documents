@@ -2732,30 +2732,6 @@
         }
       },
       {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 46,
-          "endColumn": 59,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 21,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOperatorIssue",
-        "range": {
-          "startColumn": 20,
-          "endColumn": 44,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportCallIssue",
         "range": {
           "startColumn": 12,

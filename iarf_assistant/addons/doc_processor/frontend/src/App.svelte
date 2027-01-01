@@ -34,6 +34,7 @@
     PromptSettings
   } from "./lib/types";
   import { isActiveDocumentStatus, isActiveProjectStatus, needsDocumentAttention, runStartedMessage, selectDefaultModels } from "./lib/utils";
+  import { waitsForAgent } from "./lib/agents";
   import CropModal from "./components/CropModal.svelte";
   import DocumentPreviewModal from "./components/DocumentPreviewModal.svelte";
   import ExportModal from "./components/ExportModal.svelte";
@@ -52,6 +53,8 @@
     confirmLabel: string;
     action: () => Promise<void>;
   };
+
+  export let currentPath = "";
 
   let engines: EngineOption[] = [];
   let models: ModelOption[] = [];
@@ -74,6 +77,7 @@
   let connectionError = "";
   let pollFailures = 0;
   let refreshGeneration = 0;
+  let latestRefresh: Promise<void> = Promise.resolve();
   let refreshAbortController: AbortController | null = null;
   let mounted = true;
   let confirmation: Confirmation | null = null;
@@ -133,9 +137,12 @@
       settings = normalizeProcessingSettings({
         ...settings,
         parsing_model: settings.parsing_model || defaults.parsingModel,
-        metadata_model: settings.metadata_model || defaults.metadataModel
+        metadata_model: settings.metadata_model || defaults.metadataModel,
+        // Without a model that sees images, an agent is the only reader there is.
+        reader: models.some((model) => model.supports_vision) ? settings.reader : "agent"
       });
       await refresh();
+      followLink(currentPath);
     } catch (error) {
       showNotice("error", error instanceof Error ? error.message : "Failed to initialize document processor.");
     } finally {
@@ -143,7 +150,13 @@
     }
   }
 
-  async function refresh() {
+  /** Read the library again. Whoever waits for a refresh that a newer one replaces gets the newer one. */
+  function refresh(): Promise<void> {
+    latestRefresh = readLibrary();
+    return latestRefresh;
+  }
+
+  async function readLibrary(): Promise<void> {
     const generation = ++refreshGeneration;
     refreshAbortController?.abort();
     const controller = new AbortController();
@@ -152,14 +165,16 @@
       const [nextDocuments, nextProjects] = await Promise.all([
         loadDocuments(controller.signal), loadProjects(controller.signal)
       ]);
-      if (!mounted || controller.signal.aborted || generation !== refreshGeneration) return;
+      if (mounted && generation !== refreshGeneration) return latestRefresh;
+      if (!mounted || controller.signal.aborted) return;
       documents = nextDocuments;
       projects = nextProjects;
       connectionError = "";
       pollFailures = 0;
       if (activeProjectId && !projects.some((project) => project.id === activeProjectId)) activeProjectId = null;
     } catch (error) {
-      if (mounted && !controller.signal.aborted && generation === refreshGeneration) {
+      if (mounted && generation !== refreshGeneration) return latestRefresh;
+      if (mounted && !controller.signal.aborted) {
         connectionError = "Connection interrupted. Showing the last update and retrying automatically.";
         pollFailures = Math.min(pollFailures + 1, 4);
       }
@@ -177,17 +192,17 @@
     if (document.hidden) {
       return;
     }
-    const hasActiveDocuments = documents.some((document) => isActiveDocumentStatus(document.status));
+    const hasActiveDocuments = documents.some((document) => isActiveDocumentStatus(document.status) && !waitsForAgent(document));
     const hasActiveProjects = projects.some((project) => isActiveProjectStatus(project.latest_run?.status));
-    if (hasActiveDocuments || hasActiveProjects || connectionError) {
-      pollTimer = setTimeout(async () => {
-        try {
-          await refresh();
-        } catch (error) {
-          console.warn("Document processor polling failed.", error);
-        }
-      }, Math.min(3000 * 2 ** pollFailures, 30000));
-    }
+    // An agent can import or start something at any time, so a quiet library looks too.
+    const quiet = !(hasActiveDocuments || hasActiveProjects || connectionError);
+    pollTimer = setTimeout(async () => {
+      try {
+        await refresh();
+      } catch (error) {
+        console.warn("Document processor polling failed.", error);
+      }
+    }, quiet ? 20000 : Math.min(3000 * 2 ** pollFailures, 30000));
   }
 
   function showNotice(kind: Notice["kind"], message: string) {
@@ -250,7 +265,10 @@
     await runAction(async () => {
       await uploadDocument(file, settings);
       uploadResetToken += 1;
-      showNotice("success", "Document saved; processing started.");
+      const forAgent = settings.reader === "agent" && file.name.toLowerCase().endsWith(".pdf");
+      showNotice("success", forAgent
+        ? "Document saved. Copy the message from the library and give it to your agent."
+        : "Document saved; processing started.");
       await refresh();
     }, "Document upload failed.");
     uploadBusy = false;
@@ -411,6 +429,21 @@
       await removeProjectDocument(projectId, documentId);
       await refresh();
     }, "Failed to remove document from project.");
+  }
+
+  /** Open the review that an agent gave a link to. */
+  function followLink(path: string) {
+    const query = new URL(path || "", window.location.origin).searchParams;
+    const linked = documents.find((document) => document.id === query.get("document_id"));
+    if (!linked) return;
+    if (query.get("review") === "crop" && linked.status === "needs_cropping") cropDocumentId = linked.id;
+    else if (query.get("review") === "images" && linked.status === "reviewing_images") imageReviewDocumentId = linked.id;
+    else if (["completed", "completed_with_errors"].includes(linked.status)) previewDocumentId = linked.id;
+  }
+
+  export async function showPath(path: string) {
+    await refresh();
+    followLink(path);
   }
 
   function closeReviewModals() {

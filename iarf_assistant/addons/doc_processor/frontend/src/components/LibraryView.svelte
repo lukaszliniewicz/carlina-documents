@@ -3,6 +3,7 @@
   import { createEventDispatcher } from "svelte";
   import type { ProcessedDocument } from "../lib/types";
   import { isActiveDocumentStatus, needsDocumentAttention } from "../lib/utils";
+  import { waitsForAgent } from "../lib/agents";
   import DocumentCard from "./DocumentCard.svelte";
 
   export let documents: ProcessedDocument[] = [];
@@ -24,7 +25,8 @@
   let statusFilter = "all";
 
   function matchesStatus(document: ProcessedDocument, filter: string): boolean {
-    if (filter === "active") return isActiveDocumentStatus(document.status);
+    if (filter === "agent") return waitsForAgent(document);
+    if (filter === "active") return isActiveDocumentStatus(document.status) && !waitsForAgent(document);
     if (filter === "ready") return ["completed", "completed_with_errors"].includes(document.status);
     if (filter === "review") return needsDocumentAttention(document.status);
     return true;
@@ -32,6 +34,7 @@
 
   $: statusOptions = [
     { value: "all", label: "All" },
+    { value: "agent", label: "Waiting for an agent" },
     { value: "active", label: "Processing" },
     { value: "ready", label: "Ready" },
     { value: "review", label: "Needs attention" }

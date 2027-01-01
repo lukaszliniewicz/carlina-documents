@@ -31,7 +31,7 @@ from flask import (
 )
 from flask_login import current_user, login_required
 from PIL import Image, ImageFilter, ImageOps
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from carlina.core.export_notes import normalize_export_note_roles
@@ -43,6 +43,7 @@ from carlina.core.file_names import (
     stored_file_name,
 )
 from carlina.core.utc import utc_now_db
+from ...core.agent_activity import agent_activity
 from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_root
 from iarf_assistant.extensions import db
 from iarf_assistant.models import User
@@ -63,6 +64,7 @@ from .image_crops import (
 )
 from .document_runs import (
     FINISHED,
+    first_task,
     RUNNING,
     STARTABLE,
     STOPPABLE,
@@ -73,6 +75,7 @@ from .document_runs import (
     release_execution,
     stop_document,
     uses_passive_models,
+    with_passive_models,
     without_passive_models,
 )
 from .image_crops import (
@@ -1008,20 +1011,6 @@ def _metadata_flagged_page_indexes(metadata: dict, total_pages: int) -> set[int]
         if 0 <= page_index < total_pages:
             flagged_pages.add(page_index)
     return flagged_pages
-
-
-def _requires_pdf_crop_review(is_pdf: bool, engine_id: str, settings: dict) -> bool:
-    pdf_options = dict((settings or {}).get("pdf_options", {}) or {})
-    return bool(
-        is_pdf
-        and engine_id in ["auto", "llm_vision"]
-        and not pdf_options.get("skip_cropping", False)
-    )
-
-
-def _requires_crop_review_prepass(settings: dict) -> bool:
-    pdf_options = dict((settings or {}).get("pdf_options", {}) or {})
-    return bool(pdf_options.get("metadata_prepass", True))
 
 
 def _ensure_crop_review_metadata_suggestions(
@@ -2587,10 +2576,34 @@ def list_documents():
     documents = (
         ProcessedDocument.query.filter_by(user_id=current_user.id)
         .options(selectinload(ProcessedDocument.metadata_record))
+        .options(
+            defer(ProcessedDocument.output_html),
+            defer(ProcessedDocument.output_markdown),
+        )
         .order_by(ProcessedDocument.created_at.desc())
         .all()
     )
-    return jsonify([doc.to_dict() for doc in documents])
+    agents = agent_activity(current_user.id, "doc_processor")
+    return jsonify(
+        [{**doc.to_dict(), "agent": _agent_state(doc, agents)} for doc in documents]
+    )
+
+
+def _agent_state(document: ProcessedDocument, agents: dict) -> dict | None:
+    """Say what an external agent does with a document, or that it is for one."""
+
+    if document.status == "created" and uses_passive_models(document.settings):
+        return {"state": "waiting", "last_activity_at": None}
+    return agents.get(str(document.id)) if document.status not in FINISHED else None
+
+
+def _requested_reader(data) -> tuple[str, str | None]:
+    """Return who reads the pages, or what is wrong with the choice."""
+
+    reader = str(data.get("reader") or "model").strip().lower()
+    if reader in {"model", "agent"}:
+        return reader, None
+    return reader, "Choose a model or an AI agent to read the pages."
 
 
 @blueprint.route("/api/documents", methods=["POST"])
@@ -2601,17 +2614,24 @@ def upload_document():
 
     file = request.files["file"]
     safe_filename, upload_error = _validate_upload(file)
-    if upload_error:
+    if upload_error or safe_filename is None:
         return jsonify({"error": upload_error}), 400
     if _request_exceeds_upload_limit():
         return jsonify({"error": "Document exceeds the configured upload limit."}), 413
 
     data = _coerce_request_data()
     requested_engine = str(data.get("engine", "auto") or "auto").strip().lower()
+    reader, reader_error = _requested_reader(data)
+    if reader_error:
+        return jsonify({"error": reader_error}), 400
+    # Only the pages of a PDF have to be read; other files are converted here.
+    for_agent = reader == "agent" and safe_filename.lower().endswith(".pdf")
 
     from iarf_assistant.core.model_router import ModelRouter
 
     default_model = ModelRouter.get_model_for_tier("medium", current_user.id)
+    if for_agent:
+        requested_engine = "llm_vision"
     try:
         engine_id = _resolve_effective_engine(safe_filename, requested_engine, data)
     except ValueError as exc:
@@ -2631,13 +2651,16 @@ def upload_document():
     if engine_options:
         settings["engine_options"] = engine_options
 
-    model_error = validate_pdf_model_readiness(
-        safe_filename,
-        settings,
-        user_id=current_user.id,
-    )
-    if model_error:
-        return jsonify({"error": model_error}), 400
+    if for_agent:
+        settings = with_passive_models(settings)
+    else:
+        model_error = validate_pdf_model_readiness(
+            safe_filename,
+            settings,
+            user_id=current_user.id,
+        )
+        if model_error:
+            return jsonify({"error": model_error}), 400
 
     doc_uuid = uuid.uuid4().hex
 
@@ -2665,16 +2688,11 @@ def upload_document():
         web_path = (
             f"/uploads/{current_user.id}/doc_processor_docs/{doc_uuid}/{safe_filename}"
         )
-        is_pdf = file_path.suffix.lower() == ".pdf"
-        requires_crop_review = _requires_pdf_crop_review(is_pdf, engine_id, settings)
-        if requires_crop_review and _requires_crop_review_prepass(settings):
-            initial_status = "preparing_crop_review"
-        elif requires_crop_review:
-            initial_status = "needs_cropping"
-        else:
-            initial_status = "processing"
-
-        if initial_status in {"processing", "preparing_crop_review"}:
+        # The agent starts the run itself; until then there is nothing to do here.
+        task_name, initial_status = (
+            (None, "created") if for_agent else first_task(web_path, settings)
+        )
+        if task_name:
             settings["enqueue_claim"] = {
                 "token": uuid.uuid4().hex,
                 "created_at": time.time(),
@@ -3180,15 +3198,17 @@ def delete_document(document_id):
     return jsonify({"success": True})
 
 
-def _begin_processing(document: ProcessedDocument, settings: dict) -> None:
-    """Store a locked document as processing, with a claim for the job to come."""
+def _begin_processing(
+    document: ProcessedDocument, settings: dict, status: str = "processing"
+) -> None:
+    """Store a locked document as started, with a claim for the job to come."""
 
     document.settings = {
         **settings,
         "enqueue_claim": {"token": uuid.uuid4().hex, "created_at": time.time()},
     }
     flag_modified(document, "settings")
-    document.status = "processing"
+    document.status = status
     db.session.commit()
 
 
@@ -3356,11 +3376,23 @@ def process_document(document_id):
 
     if not lock_unchanged(document):
         return _status_conflict(document, "This document has just been started.")
+    task_name, status = (
+        "resume_pdf_parsing" if resumable_pdf else "process_document",
+        "processing",
+    )
+    if document.status == "created" and not recovery_pdf:
+        # A first start has the same crop review as an upload.
+        task_name, status = first_task(str(document.file_path), candidate_settings)
     document.settings = candidate_settings
     if document.status == "cancelled":
         # Stop used to leave the run of an agent open behind a cancelled document.
         release_execution(document)
-    _begin_processing(document, document.settings)
+    if task_name:
+        _begin_processing(document, document.settings, status)
+    else:
+        flag_modified(document, "settings")
+        document.status = status
+        db.session.commit()
 
     from iarf_assistant.addons.doc_processor.project_service import (
         attach_manual_review_job,
@@ -3372,9 +3404,10 @@ def process_document(document_id):
     entry_id = find_and_link_active_project_run_document(document)
     if entry_id:
         payload["project_run_document_id"] = entry_id
-        sync_project_run_document(entry_id, "processing")
+        sync_project_run_document(entry_id, status)
+    if not task_name:
+        return jsonify({"success": True, "status": status})
 
-    task_name = "resume_pdf_parsing" if resumable_pdf else "process_document"
     job_id = _enqueue_document_job(
         document,
         task_name,
@@ -3389,7 +3422,7 @@ def process_document(document_id):
     _persist_active_job_marker(document.id, job_id)
 
     if entry_id:
-        attach_manual_review_job(document, job_id, "processing")
+        attach_manual_review_job(document, job_id, status)
 
     return jsonify({"success": True, "job_id": job_id})
 
@@ -4825,6 +4858,10 @@ def upload_project_documents(project_id):
     from iarf_assistant.core.model_router import ModelRouter
 
     default_model = ModelRouter.get_model_for_tier("medium", current_user.id)
+    reader, reader_error = _requested_reader(request.form)
+    if reader_error:
+        return jsonify({"error": reader_error}), 400
+    for_agent = reader == "agent"
 
     requested_engine = str(request.form.get("engine", "auto") or "auto").strip().lower()
     raw_pdf_options = {
@@ -4893,10 +4930,12 @@ def upload_project_documents(project_id):
     # boundary, so one bad PDF must leave the entire batch untouched.
     effective_settings_by_file = []
     for _file, safe_filename in validated_files:
+        by_agent = for_agent and safe_filename.lower().endswith(".pdf")
+        file_engine = "llm_vision" if by_agent else requested_engine
         try:
             effective_engine = _resolve_effective_engine(
                 safe_filename,
-                requested_engine,
+                file_engine,
                 raw_settings,
             )
         except ValueError as exc:
@@ -4906,7 +4945,7 @@ def upload_project_documents(project_id):
                 raw_settings,
                 default_model=default_model,
                 effective_engine=effective_engine,
-                requested_engine=requested_engine,
+                requested_engine=file_engine,
                 user=current_user,
             )
         except ValueError as exc:
@@ -4928,12 +4967,15 @@ def upload_project_documents(project_id):
         engine_options = _build_engine_options(effective_engine, raw_settings)
         if engine_options:
             settings["engine_options"] = engine_options
+        if by_agent:
+            settings = with_passive_models(settings)
         effective_settings_by_file.append((safe_filename, settings))
 
     model_error = validate_pdf_model_readiness_batch(
         [
             (safe_filename, settings)
             for safe_filename, settings in effective_settings_by_file
+            if not uses_passive_models(settings)
         ],
         user_id=current_user.id,
     )

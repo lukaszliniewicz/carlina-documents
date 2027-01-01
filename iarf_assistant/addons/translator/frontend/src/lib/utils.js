@@ -68,7 +68,7 @@ export function normaliseModels(rawModels) {
 export function modelSetupMessage(models, loading = false) {
   if (loading) return "Checking configured models...";
   if (Array.isArray(models) && models.length) return "";
-  return "No usable model is configured for direct API translation. Configure a provider in Model Settings, or complete passive jobs through MCP.";
+  return "No model is set up. Your AI agent can translate without one, or you can add a model in the settings.";
 }
 
 export function modelSettingsHref() {

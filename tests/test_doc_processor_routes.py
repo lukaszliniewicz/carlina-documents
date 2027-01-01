@@ -1077,26 +1077,9 @@ class DocProcessorPromptRouteTests(unittest.TestCase):
 
 class DocProcessorMetadataHelpersTests(unittest.TestCase):
     def test_crop_review_prepass_runs_whenever_metadata_prepass_is_enabled(self):
-        self.assertTrue(
-            routes._requires_crop_review_prepass(
-                {
-                    "pdf_options": {
-                        "metadata_prepass": True,
-                        "metadata_delete_flagged_pages": False,
-                    }
-                }
-            )
-        )
-        self.assertFalse(
-            routes._requires_crop_review_prepass(
-                {
-                    "pdf_options": {
-                        "metadata_prepass": False,
-                        "metadata_delete_flagged_pages": True,
-                    }
-                }
-            )
-        )
+        for prepass, task in ((True, "prepare_crop_review"), (False, None)):
+            options = {"metadata_prepass": prepass, "metadata_delete_flagged_pages": not prepass}
+            self.assertEqual(routes.first_task("a.pdf", {"pdf_options": options})[0], task)
 
     def test_pdf_option_normalization_migrates_legacy_delete_setting(self):
         normalized = routes._normalize_pdf_processing_options(

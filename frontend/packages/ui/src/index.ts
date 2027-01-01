@@ -15,6 +15,7 @@ export { confirmDiscardChanges, guardUnsavedChanges } from "./unsaved-changes.ts
 
 export { default as Badge } from "./Badge.svelte";
 export { default as Button } from "./Button.svelte";
+export { default as CopyButton } from "./CopyButton.svelte";
 export { default as CountFilter } from "./CountFilter.svelte";
 export { default as Dialog } from "./Dialog.svelte";
 export { default as EmptyState } from "./EmptyState.svelte";

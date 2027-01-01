@@ -5,6 +5,7 @@ export const ACCEPTED_DOCUMENT_TYPES =
 
 export function defaultProcessingSettings(): ProcessingSettings {
   return {
+    reader: "model",
     processing_profile: "book_quality",
     engine: "llm_vision",
     parsing_model: "",
@@ -112,6 +113,7 @@ export function normalizeProcessingSettings(settings: ProcessingSettings): Proce
 export function appendProcessingSettings(formData: FormData, settings: ProcessingSettings): void {
   const normalized = normalizeProcessingSettings(settings);
 
+  formData.append("reader", normalized.reader);
   formData.append("processing_profile", normalized.processing_profile);
   formData.append("engine", normalized.engine);
   formData.append("parsing_model", normalized.parsing_model || "");

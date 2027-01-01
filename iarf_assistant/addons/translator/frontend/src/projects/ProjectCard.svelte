@@ -1,12 +1,20 @@
 <script>
+  import { CopyButton } from "@carlina/ui";
   import { ACTIVE_PROJECT_STATUSES, formatStatus } from "../lib/utils.js";
+  import { agentRequest } from "../workspace/agent-handoff.js";
 
   export let project;
   export let modelOptions = [];
   export let onOpen = () => {};
   export let onDelete = () => {};
 
-  $: tone = statusTone(project?.status);
+  $: agent = project?.agent && project.agent.state !== "preparing" ? project.agent : null;
+  $: waiting = agent?.state === "waiting";
+  $: tone = agent ? (waiting ? "is-warning" : "is-active") : statusTone(project?.status);
+  $: statusLabel = agent
+    ? (waiting ? "Waiting for an AI agent" : "An AI agent is translating")
+    : formatStatus(project?.status) || "Unknown";
+  $: byAgent = project?.settings?.execution_mode === "passive";
 
   function statusTone(status) {
     if (ACTIVE_PROJECT_STATUSES.has(status)) return "is-active";
@@ -62,7 +70,7 @@
     <div class="project-title-group">
       <h2>{project?.name}</h2>
       <p class="direction"><span>{project?.source_lang}</span><span aria-hidden="true">→</span><span>{project?.target_lang}</span></p>
-      <span class={`status ${tone}`}>{formatStatus(project?.status) || "Unknown"}</span>
+      <span class={`status ${tone}`}>{statusLabel}</span>
     </div>
   </div>
 
@@ -73,10 +81,13 @@
     </div>
     <div class="metadata-grid">
       <p class="meta-item"><span class="meta-label">Last updated</span><span class="meta-value">{formatDate(project?.updated_at)}</span></p>
-      <p class="meta-item"><span class="meta-label">Translator</span><span class="meta-value">{modelName(project?.settings?.translator_model)}</span></p>
+      <p class="meta-item"><span class="meta-label">Translator</span><span class="meta-value">{byAgent ? "AI agent" : modelName(project?.settings?.translator_model)}</span></p>
       <p class="meta-item"><span class="meta-label">Chunking</span><span class="meta-value">{Number(project?.settings?.chunk_size_chars) > 0 ? `${Number(project.settings.chunk_size_chars).toLocaleString()} chars` : "Default"}</span></p>
     </div>
     <div class="chip-row">
+      {#if agent}
+        <span class="chip">{agent.last_activity_at ? `Last activity ${formatDate(agent.last_activity_at)}` : "No agent has taken it yet"}</span>
+      {/if}
       <span class="chip">{project?.settings?.enable_pre_analysis ? "Terminology analysis" : "No pre-analysis"}</span>
       <span class="chip">Research: {project?.settings?.enable_research ? modelName(project?.settings?.researcher_model) : "Off"}</span>
       <span class="chip">Created {formatDate(project?.created_at)}</span>
@@ -94,6 +105,7 @@
 
   <div class="actions">
     <button class="btn btn-primary" type="button" on:click={() => onOpen(project)}>{actionLabel()}</button>
+    {#if waiting}<CopyButton label="Copy message for your agent" text={agentRequest(project)} />{/if}
     <button class="btn btn-danger btn-compact" type="button" on:click={() => onDelete(project)}>Delete</button>
   </div>
 </article>

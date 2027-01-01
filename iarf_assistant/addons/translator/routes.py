@@ -38,6 +38,7 @@ from iarf_assistant.extensions import db
 from iarf_assistant.models import LLMCost, User
 from iarf_assistant.pages import render_frontend_shell
 
+from ...core.agent_activity import agent_activity
 from ...core.frontend_orchestration import get_runtime_core_frontend
 from ...core.model_readiness import ModelNotReadyError, require_model_ready
 from ...database_utils import DatabaseBusyError, take_writer
@@ -686,18 +687,21 @@ def _latest_operation(project: TranslationProject):
 
 def _project_status_payload(project: TranslationProject) -> dict[str, object]:
     operation = _latest_operation(project)
+    guest = bool(getattr(g, "is_guest", False))
+    shown = (
+        _safe_operation_projection(operation, guest=guest)
+        if operation is not None
+        else {}
+    )
+    if operation is not None and not guest and operation.state in ACTIVE_OPERATION_STATES:
+        agents = agent_activity(project.user_id, "translator", [str(project.id)])
+        if agent := agents.get(str(project.id)):
+            shown["agent"] = agent
     return {
         "contract": "translator-project-status-v1",
         "project_id": str(project.id),
         "status": str(project.status),
-        "latest_operation": (
-            _safe_operation_projection(
-                operation,
-                guest=bool(getattr(g, "is_guest", False)),
-            )
-            if operation is not None
-            else {}
-        ),
+        "latest_operation": shown,
     }
 
 
@@ -1940,7 +1944,26 @@ def get_projects():
         .order_by(TranslationProject.updated_at.desc())
         .all()
     )
-    return jsonify([_serialize_project(project) for project in projects])
+    agents = agent_activity(current_user.id, "translator")
+    return jsonify(
+        [
+            {**_serialize_project(project), "agent": _agent_state(project, agents)}
+            for project in projects
+        ]
+    )
+
+
+def _agent_state(project: TranslationProject, agents: dict) -> dict | None:
+    """Say what an external agent does with a project, or that it is for one."""
+
+    found = agents.get(str(project.id))
+    if (
+        found is None
+        and project.status == "setup"
+        and (project.settings or {}).get("execution_mode") == "passive"
+    ):
+        return {"state": "waiting", "last_activity_at": None}
+    return found
 
 
 @blueprint.route("/api/document_sources", methods=["GET"])

@@ -1,1 +1,1 @@
-import{t as e,tt as t}from"./chunks/WorkspaceGate.js";var n=document.getElementById(`translator-root`);n&&t(e,{target:n});
+import{rt as e,t}from"./chunks/WorkspaceGate.js";var n=document.getElementById(`translator-root`);n&&e(t,{target:n});

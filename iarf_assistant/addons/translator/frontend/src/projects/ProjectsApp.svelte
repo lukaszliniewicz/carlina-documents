@@ -17,7 +17,7 @@
   import { ACTIVE_PROJECT_STATUSES, modelSettingsHref, modelSetupMessage, normaliseModels, validateProjectStatusPayload } from "../lib/utils.js";
   import ProjectCard from "./ProjectCard.svelte";
   import ProjectCreateDialog from "./ProjectCreateDialog.svelte";
-  import { buildProjectCreatePayload, retainCreateRequestKey } from "./create-request.js";
+  import { buildProjectCreatePayload, isForAgent, retainCreateRequestKey } from "./create-request.js";
   import { defaultSourceLanguage } from "./source-language.js";
   import ConfirmationDialog from "../lib/ConfirmationDialog.svelte";
   import {
@@ -38,6 +38,7 @@
   let projectError = "";
   let isLoadingProjects = true;
   let projectPollTimer = null;
+  let listLoadedAt = 0;
 
   let isNewModalOpen = false;
   let isCreatingProject = false;
@@ -68,17 +69,20 @@
   let canCreateProject = false;
   let sourceLanguageIsAutomatic = true;
 
+  const QUIET_POLL_MS = 20000;
+  const waitsForAgent = (project) => project.agent?.state === "waiting";
   const STATUS_FILTERS = [
     ["all", "All", () => true],
-    ["active", "Translating", (status) => ACTIVE_PROJECT_STATUSES.has(status)],
-    ["ready", "Ready", (status) => ["completed", "ready"].includes(status)],
-    ["attention", "Needs attention", (status) => ["cancelled", "error", "failed", "partial"].includes(status)],
+    ["agent", "Waiting for an agent", waitsForAgent],
+    ["active", "Translating", (project) => ACTIVE_PROJECT_STATUSES.has(project.status) && !waitsForAgent(project)],
+    ["ready", "Ready", ({ status }) => ["completed", "ready"].includes(status)],
+    ["attention", "Needs attention", ({ status }) => ["cancelled", "error", "failed", "partial"].includes(status)],
   ];
   let statusFilter = "all";
   $: statusOptions = STATUS_FILTERS.map(([value, label, matches]) => ({
-    value, label, count: projects.filter((project) => matches(project.status)).length,
+    value, label, count: projects.filter((project) => matches(project)).length,
   }));
-  $: shownProjects = projects.filter((project) => STATUS_FILTERS.find(([value]) => value === statusFilter)[2](project.status));
+  $: shownProjects = projects.filter((project) => STATUS_FILTERS.find(([value]) => value === statusFilter)[2](project));
 
   $: modelOptionsByProvider = modelOptions.reduce((acc, model) => {
     const provider = model.provider || "Other";
@@ -95,6 +99,7 @@
     target_lang: "",
     document_id: "",
     subtitle_project_id: "",
+    execution_mode: "managed",
     enable_pre_analysis: true,
     analyzer_model: "",
     translator_model: "",
@@ -136,12 +141,12 @@
   $: canCreateProject = Boolean(
     !isCreatingProject &&
     !selectedSourceIsLoading &&
-    modelOptions.length > 0 &&
+    (modelOptions.length > 0 || isForAgent(form)) &&
     selectedSourceIsAvailable &&
     form.name.trim() &&
     form.target_lang.trim() &&
     blockBatchBudgetValid &&
-    (!form.enable_research || researchEnabled)
+    (isForAgent(form) || !form.enable_research || researchEnabled)
   );
 
   function clearPollTimer() {
@@ -153,17 +158,28 @@
 
   function schedulePollIfNeeded() {
     clearPollTimer();
-    const hasActive = projects.some((project) => ACTIVE_PROJECT_STATUSES.has(project.status));
-    if (hasActive) {
-      projectPollTimer = setTimeout(loadActiveProjectStatuses, 3000);
-    }
+    const hasActive = projects.some((project) => ACTIVE_PROJECT_STATUSES.has(project.status) && !project.agent);
+    // An agent can create or continue something at any time, so the list is read
+    // again too, also while something is being translated here.
+    const listIsOld = Date.now() - listLoadedAt >= QUIET_POLL_MS;
+    projectPollTimer = hasActive
+      ? setTimeout(listIsOld ? refreshQuietly : loadActiveProjectStatuses, 3000)
+      : setTimeout(refreshQuietly, QUIET_POLL_MS);
+  }
+
+  function modelChoices() {
+    const named = (part) => modelOptions.find((model) => model.id.toLowerCase().includes(part)) || modelOptions[0];
+    return {
+      execution_mode: modelOptions.length || isLoadingModels ? "managed" : "passive",
+      analyzer_model: named("pro")?.id || "",
+      translator_model: named("pro")?.id || "",
+      researcher_model: named("flash")?.id || "",
+    };
   }
 
   function resetCreateForm() {
     createRequestState = null;
     sourceLanguageIsAutomatic = true;
-    const preferredPro = modelOptions.find((model) => model.id.toLowerCase().includes("pro")) || modelOptions[0];
-    const preferredFlash = modelOptions.find((model) => model.id.toLowerCase().includes("flash")) || modelOptions[0];
     const defaultSourceType = documents.length ? "document" : (subtitleProjects.length ? "subtitle_studio" : "document");
     form = {
       name: "",
@@ -173,10 +189,8 @@
       target_lang: "",
       document_id: documents[0]?.id || "",
       subtitle_project_id: subtitleProjects[0]?.id || "",
+      ...modelChoices(),
       enable_pre_analysis: true,
-      analyzer_model: preferredPro?.id || "",
-      translator_model: preferredPro?.id || "",
-      researcher_model: preferredFlash?.id || preferredPro?.id || "",
       enable_research: false,
       enable_translator_notes: false,
       annotation_profile: "none",
@@ -249,30 +263,40 @@
       modelOptions = [];
     } finally {
       isLoadingModels = false;
-      resetCreateForm();
+      // The form can be open already. What was typed into it stays, and so does an
+      // agent, which nobody but the user can have chosen before the models are known.
+      const choices = modelChoices();
+      form = { ...form, ...choices, execution_mode: isForAgent(form) ? "passive" : choices.execution_mode };
     }
   }
 
-  async function loadProjects() {
+  async function loadProjects({ quiet = false } = {}) {
     clearPollTimer();
-    const showLoadingState = projects.length === 0;
+    const showLoadingState = projects.length === 0 && !quiet;
     if (showLoadingState) isLoadingProjects = true;
-    projectError = "";
+    if (!quiet) projectError = "";
     try {
       projects = await client.fetchJson("/addons/translator/api/projects", { signal: lifecycleController.signal });
+      listLoadedAt = Date.now();
+      projectError = "";
       schedulePollIfNeeded();
     } catch (error) {
       if (isAbortError(error)) return;
       projectError = error.message || "Unable to load projects.";
-      clearPollTimer();
+      schedulePollIfNeeded();
     } finally {
       if (showLoadingState) isLoadingProjects = false;
     }
   }
 
+  async function refreshQuietly() {
+    if (document.hidden) schedulePollIfNeeded();
+    else await loadProjects({ quiet: true });
+  }
+
   async function loadActiveProjectStatuses() {
     clearPollTimer();
-    const activeProjects = projects.filter((project) => ACTIVE_PROJECT_STATUSES.has(project.status));
+    const activeProjects = projects.filter((project) => ACTIVE_PROJECT_STATUSES.has(project.status) && !project.agent);
     if (!activeProjects.length) return;
     try {
       const statuses = await Promise.all(activeProjects.map(async (project) => {
@@ -529,7 +553,7 @@
   {#if projectError}
     <div class="alert error" role="alert">
       <span>{projectError}</span>
-      <button class="btn btn-ghost btn-compact" type="button" on:click={loadProjects}>Retry</button>
+      <button class="btn btn-ghost btn-compact" type="button" on:click={() => loadProjects()}>Retry</button>
       <button class="btn btn-ghost btn-compact" type="button" on:click={() => (projectError = "")}>Dismiss</button>
     </div>
   {/if}

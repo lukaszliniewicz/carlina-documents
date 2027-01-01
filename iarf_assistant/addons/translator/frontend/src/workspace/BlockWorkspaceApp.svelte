@@ -431,8 +431,9 @@
     total = payload.pagination.total;
     targetSummary = payload.target_summary;
     replacePage(payload.pagination.offset, samePlan ? keepNewerBlocks(payload.blocks) : payload.blocks);
-    const operationIsActive = isActiveOperation(nextOperation);
-    if (operationWasActive && !operationIsActive) {
+    // A run can also begin and end between two looks, for example one by an agent.
+    const ranMeanwhile = Boolean(nextOperation?.id) && nextOperation.id !== operation?.id;
+    if ((operationWasActive || ranMeanwhile) && !isActiveOperation(nextOperation)) {
       const refreshed = await refreshOtherLoadedPages({
         signal,
         currentOffset: payload.pagination.offset,
@@ -460,11 +461,14 @@
   }
 
   async function refreshOperation(signal = lifecycleController.signal) {
+    const quiet = !isActiveOperation(operation);
+    if (quiet && document.hidden) return true;
     try {
       const payload = await workspaceClient.loadStatus({ signal });
       const operationWasActive = isActiveOperation(operation);
       const nextOperation = preferOperationProjection(operation, payload.latest_operation);
-      if (operationWasActive && !isActiveOperation(nextOperation)) {
+      const ranMeanwhile = quiet && Boolean(nextOperation?.id) && nextOperation.id !== operation?.id;
+      if ((operationWasActive || ranMeanwhile) && !isActiveOperation(nextOperation)) {
         // Keep the active projection published until every visible page has
         // passed the ordinary verified workspace boundary at terminal state.
         const glossaryWasLoaded = glossaryLoaded;
@@ -480,10 +484,11 @@
         return refreshed;
       }
       operation = nextOperation;
-      error = "";
+      if (!quiet) error = "";
       return true;
     } catch (caught) {
-      if (isAbortError(caught)) return;
+      // Nobody waits for a look at a quiet project. The next one tries again.
+      if (isAbortError(caught) || quiet) return;
       error = caught.message || "Unable to refresh the block workflow status.";
       return false;
     }
@@ -594,10 +599,10 @@
 
   const polling = createPollingController({
     run: (signal) => refreshOperation(signal),
-    // A start response assigns operation before Svelte flushes derived state.
-    // Reading operationActive here can therefore skip the very first poll.
-    shouldPoll: () => isActiveOperation(operation),
-    delay: 3000,
+    // A start response assigns operation before Svelte flushes derived state, so
+    // operationActive can be late here. An agent can start work at any time, which
+    // is why a quiet project is looked at too.
+    delay: () => (isActiveOperation(operation) ? 3000 : 20000),
     onError: (caught) => {
       if (!isAbortError(caught)) error = caught.message || "Workspace refresh failed.";
     }
@@ -2255,6 +2260,7 @@
 
       <BlockOperationState
         {operation}
+        agentMessage={agentRequest(workspaceProject)}
         canStop={ownerAccess && operationActive}
         {stopBusy}
         onStop={stopActiveOperation}

@@ -17,13 +17,20 @@ export function retainCreateRequestKey(previous, payload, createKey) {
   return { state: { fingerprint, key }, key };
 }
 
+/** Whether the owner's own AI agent translates. Subtitles need a model. */
+export function isForAgent(form) {
+  return form.execution_mode === "passive" && form.source_type !== "subtitle_studio";
+}
+
 /** Keep timed subtitles and semantic documents on their sole supported engines. */
 export function buildProjectCreatePayload(form, researchEnabled) {
-  if (form.enable_research && !researchEnabled) {
+  // An agent does its research itself, whatever was ticked before it was chosen.
+  if (form.enable_research && !researchEnabled && !isForAgent(form)) {
     throw new Error("Requested research is not executable with the current analysis, tool, provider, and connection selections.");
   }
+  const { execution_mode: _mode, ...choices } = form;
   const payload = {
-    ...form,
+    ...choices,
     engine_contract: form.source_type === "subtitle_studio"
       ? "segment-v1"
       : "document-block-v1",
@@ -52,6 +59,13 @@ export function buildProjectCreatePayload(form, researchEnabled) {
     delete payload.translation_batch_input_tokens;
     delete payload.translation_batch_max_blocks;
     payload.research_plugin_ids = selectedResearchProviderIds(form.research_plugin_ids);
+  }
+  if (isForAgent(form)) {
+    // The agent brings its own model and does its research itself.
+    payload.execution_mode = "passive";
+    payload.enable_research = false;
+    payload.research_tool_selections = [];
+    for (const key of ["analyzer_model", "translator_model", "researcher_model"]) delete payload[key];
   }
   return payload;
 }

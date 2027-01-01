@@ -7,7 +7,7 @@
         "bytes": 785000
       },
       "iarf_assistant.host": {
-        "member_count": 249,
+        "member_count": 250,
         "bytes": 4300000
       },
       "iarf_assistant.addons.doc_processor": {
@@ -252,6 +252,7 @@
     "mcp_services": {
       "reason": "The selected document/translation tool catalog shares the gateway, authenticated runtime, durable jobs, retained context, completion acceptance and work projection. News tool registration remains behind profile selection and its implementation is omitted.",
       "members": [
+        "iarf_assistant/core/agent_activity.py",
         "iarf_assistant/core/mcp_client_presence.py",
         "iarf_assistant/core/mcp_completion.py",
         "iarf_assistant/core/mcp_gateway.py",

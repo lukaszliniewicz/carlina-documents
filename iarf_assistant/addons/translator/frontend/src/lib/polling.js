@@ -7,6 +7,7 @@ import { isAbortError } from "./api.js";
 export function createPollingController({
   run,
   shouldPoll = () => true,
+  /** Milliseconds, or a function that returns them for the next turn. */
   delay = 3000,
   onError = () => {}
 } = {}) {
@@ -30,7 +31,7 @@ export function createPollingController({
     clear();
   }
 
-  function schedule(nextDelay = delay) {
+  function schedule(nextDelay = typeof delay === "function" ? delay() : delay) {
     if (stopped || !shouldPoll()) return;
     const current = ++generation;
     clear();

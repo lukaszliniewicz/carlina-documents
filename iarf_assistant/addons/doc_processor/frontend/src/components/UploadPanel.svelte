@@ -45,6 +45,8 @@
   // otherwise miss the file-input update and leave PDF-only controls unmounted.
   $: hasSelectedPdf = Boolean(selectedFile?.name.toLowerCase().endsWith(".pdf"));
 
+  $: forAgent = hasSelectedPdf && settings.reader === "agent";
+
   const bookQualityEnforcedFields = new Set<keyof ProcessingSettings>([
     "engine",
     "removehf",
@@ -165,23 +167,20 @@
   }
 
   $: profileSummary = settings.processing_profile === "book_quality"
-    ? hasSelectedPdf
-      ? `Sequential context · metadata pre-pass (${settings.metadata_pages} start + ${settings.metadata_end_pages} end pages) · full footnotes · printed TOC captured as metadata and omitted from body content · optional evaluation defense-in-depth · optional visual boundary correction · image and crop review · prompt cache · running matter removal`
-      : "Book quality is the PDF workflow. Select a PDF to configure its extraction, metadata, and review policy; non-PDF sources use their compatible ingestion route."
-    : hasSelectedPdf
-      ? "Custom/legacy PDF settings are sent exactly as shown below."
-      : "Custom PDF settings appear after selecting a PDF; non-PDF sources use their compatible ingestion route.";
+    ? `Sequential context · metadata pre-pass (${settings.metadata_pages} start + ${settings.metadata_end_pages} end pages) · full footnotes · printed TOC captured as metadata and omitted from body content · optional evaluation defense-in-depth · optional visual boundary correction · image and crop review · prompt cache · running matter removal`
+    : "Custom/legacy PDF settings are sent exactly as shown below.";
 
   $: qualityTradeoff = settings.processing_profile === "book_quality"
-    ? hasSelectedPdf
-      ? "Quality-first: this uses a vision-capable extraction model and substantially more model context, review work, time, and cost. Evaluation is optional defense-in-depth; baseline correctness comes from deterministic validation and does not depend on it."
-      : "No PDF-specific options are being applied to this upload."
-    : hasSelectedPdf
-      ? "Custom/legacy: changes below take precedence; reapply Book quality to restore the recommended settings."
-      : "Choose a PDF to configure its custom extraction options.";
+    ? "Quality-first: this uses a vision-capable extraction model and substantially more model context, review work, time, and cost. Evaluation is optional defense-in-depth; baseline correctness comes from deterministic validation and does not depend on it."
+    : "Custom/legacy: changes below take precedence; reapply Book quality to restore the recommended settings.";
 
   function submit() {
     if (selectedFile && !busy) {
+      if (forAgent) {
+        formError = "";
+        dispatch("upload", selectedFile);
+        return;
+      }
       if (!models.length && (parsingModelNeedsVision() || metadataModelNeedsVision())) {
         formError = "No usable models are available. Configure a provider and a vision-capable model in Settings → Models, then refresh this page.";
         return;
@@ -201,6 +200,21 @@
 </script>
 
 <form class="dp-upload-form" autocomplete="off" on:submit|preventDefault={submit}>
+  {#if hasSelectedPdf}
+    <fieldset class="dp-reader">
+      <legend>Who reads the pages?</legend>
+      <label>
+        <input type="radio" name="reader" checked={settings.reader === "agent"} on:change={() => set("reader", "agent")} />
+        <span>My AI agent <small>It works through MCP and needs no model here.</small></span>
+      </label>
+      <label>
+        <input type="radio" name="reader" checked={settings.reader !== "agent"} on:change={() => set("reader", "model")} />
+        <span>A model <small>{models.length ? "Carlina sends the pages to it." : "None is set up yet. Add one in Settings → Models."}</small></span>
+      </label>
+    </fieldset>
+  {/if}
+
+  {#if hasSelectedPdf && !forAgent}
   <div class="dp-field dp-profile-field">
     <label for="docproc-processing-profile">Processing profile</label>
     <select
@@ -216,7 +230,6 @@
     <small id="docproc-processing-profile-tradeoff">{qualityTradeoff}</small>
   </div>
 
-  {#if hasSelectedPdf}
   <div class="dp-field dp-engine-field">
     <label for="docproc-engine-select">Extraction Engine</label>
     <select id="docproc-engine-select" value={settings.engine} on:change={(event) => set("engine", event.currentTarget.value)}>
@@ -271,14 +284,14 @@
   {/if}
 
   <button class="button dp-primary-action" type="submit" disabled={!selectedFile || busy}>
-    {#if busy}<Icon name="refresh" size={16} class="dp-spin" />{:else}<Icon name="brain" size={16} />{/if}
-    {busy ? "Uploading..." : "Process Document"}
+    {#if busy}<Icon name="refresh" size={16} class="dp-spin" />{:else}<Icon name={forAgent ? "upload" : "brain"} size={16} />{/if}
+    {busy ? "Uploading..." : forAgent ? "Import for my agent" : "Process document"}
   </button>
   <p id="docproc-upload-status" class="dp-sr-only" role="status" aria-live="polite">
     {busy ? "Uploading document and starting processing. Please wait." : ""}
   </p>
 
-  {#if hasSelectedPdf}
+  {#if hasSelectedPdf && !forAgent}
   <details class="dp-sidebar-section" open>
     <summary><Icon name="settings" size={16} /> Models</summary>
     <div class="dp-option-grid">

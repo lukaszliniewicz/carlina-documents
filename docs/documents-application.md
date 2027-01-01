@@ -149,6 +149,12 @@ prepared packets and submits model responses. Carlina validates the responses,
 keeps recovery evidence and publishes the result. A submission receipt alone
 does not mean that the final document is ready.
 
+You can also begin in the browser. Choose **My AI agent** when you import a PDF or
+create a translation: neither needs a configured model. The library and the list of
+translations then show what waits for an agent and when one was last active, and give
+you a message to paste to it. A document that waits can still be handed to a model
+from its menu.
+
 The listener is local-only. `CARLINA_MCP_ENABLED=0` disables it at startup, and
 `CARLINA_MCP_ENABLED=1` enables it explicitly. Changing this setting requires an
 application restart. The full Workbench profile still starts MCP only when you

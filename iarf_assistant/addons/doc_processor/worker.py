@@ -86,6 +86,7 @@ from .document_runs import (
     lock_in_status,
     lock_unchanged,
     lock_unless_finished,
+    with_passive_models,
 )
 from .page_batch_response import PageBatchValidationError
 from .page_selection import keep_page_sides
@@ -609,9 +610,7 @@ def _parser_settings(settings: dict | None) -> dict:
     from ...core.mcp_completion import passive_execution_context
 
     if passive_execution_context() is not None:
-        values.pop(REASONING_SNAPSHOT_KEY, None)
-        values["parsing_model"] = "carlina.passive.document"
-        values["metadata_model"] = "carlina.passive.document.metadata"
+        return with_passive_models(values)
     return values
 
 

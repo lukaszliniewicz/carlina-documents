@@ -33,8 +33,7 @@ describe("translator frontend readiness and exports", () => {
 
   it("does not invent a model when the API has no ready model", () => {
     expect(normaliseModels([])).toEqual([]);
-    expect(modelSetupMessage([])).toMatch(/No usable model.*direct API translation/);
-    expect(modelSetupMessage([])).toContain("passive jobs through MCP");
+    expect(modelSetupMessage([])).toMatch(/No model is set up.*AI agent/);
   });
 
   it("filters models explicitly reported as unavailable", () => {

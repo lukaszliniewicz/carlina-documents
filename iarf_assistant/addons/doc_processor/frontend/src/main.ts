@@ -31,9 +31,13 @@ export function mount(
     context?.api || null,
     context?.signal || null
   );
-  const component = mountSvelteComponent(App, { target });
+  const component = mountSvelteComponent(App, {
+    target,
+    props: { currentPath: context?.currentPath || window.location.href }
+  });
 
   return {
+    updateCurrentPath: (path: string) => component.showPath(path),
     async unmount(): Promise<void> {
       restoreApi();
       await unmountSvelteComponent(component);

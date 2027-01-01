@@ -1,5 +1,6 @@
 <script>
   import { Button, Dialog } from "@carlina/ui";
+  import { isForAgent } from "./create-request.js";
   import ResearchSourcePicker from "../lib/ResearchSourcePicker.svelte";
   import ReasoningLevelSelect from "../lib/ReasoningLevelSelect.svelte";
   import { MAX_CHUNK_SIZE_CHARS } from "../lib/utils.js";
@@ -42,6 +43,8 @@
   export let onToggleResearchTool = () => {};
   export let onReasoningError = () => {};
 
+  $: byAgent = isForAgent(form);
+
   function setField(field, value) {
     onFieldChange(field, value);
   }
@@ -50,7 +53,7 @@
 <Dialog
   {open}
   title="Create Translation Project"
-  description="Choose a snapshotted source and configured models to start a translation operation."
+  description="Choose a document, a language and who translates it."
   onclose={() => !isCreatingProject && onClose()}
   size="lg"
 >
@@ -143,6 +146,17 @@
 
     {#if form.source_type === "document"}
       <fieldset class="annotation-profile">
+        <legend>Who translates?</legend>
+        <label class="profile-option">
+          <input type="radio" name="project-translator" checked={byAgent} disabled={isCreatingProject} on:change={() => setField("execution_mode", "passive")} />
+          <span><strong>My AI agent</strong><small>It works through MCP and needs no model here. You get a message to paste to it.</small></span>
+        </label>
+        <label class="profile-option">
+          <input type="radio" name="project-translator" checked={!byAgent} disabled={isCreatingProject} on:change={() => setField("execution_mode", "managed")} />
+          <span><strong>A model</strong><small>Carlina sends the text to the model that you choose below.</small></span>
+        </label>
+      </fieldset>
+      <fieldset class="annotation-profile">
         <legend>Review granularity</legend>
         {#each TRANSLATION_UNIT_MODES as mode}
           <label class="profile-option">
@@ -213,6 +227,7 @@
           <p class="hint">The translator may annotate an unusually culture-bound term when it cannot be handled cleanly in the subtitle itself.</p>
         {/if}
 
+        {#if !byAgent}
         <label class="checkbox">
           <input
             type="checkbox"
@@ -309,6 +324,7 @@
           </select>
           <ReasoningLevelSelect models={modelOptions} modelId={form.researcher_model} slot="researcher" onerror={onReasoningError} />
         </label>
+        {/if}
 
         {#if form.source_type === "document" && form.engine_contract === "document-block-v1"}
           <label>
@@ -355,7 +371,7 @@
       <p class="hint" role="status">Preparing and verifying the source sentences. Starting the local segmenter can take a little longer on its first run.</p>
     {/if}
     {#if createError}<div class="alert error">{createError}</div>{/if}
-    {#if !modelOptions.length}<p class="hint">A configured chat model is required. <a href={settingsHref}>Open Model Settings</a>.</p>{/if}
+    {#if !modelOptions.length && !byAgent}<p class="hint">No model is set up yet. <a href={settingsHref}>Open model settings</a>.</p>{/if}
   </form>
   {#snippet footer()}
     <Button variant="quiet" type="button" disabled={isCreatingProject} onclick={onClose}>Cancel</Button>

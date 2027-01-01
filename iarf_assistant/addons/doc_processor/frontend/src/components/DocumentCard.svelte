@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { Icon } from "@carlina/ui";
+  import { CopyButton, Icon } from "@carlina/ui";
   import { createEventDispatcher } from "svelte";
   import type { ProcessedDocument } from "../lib/types";
   import { formatDate, formatStatusLabel, statusTone } from "../lib/utils";
   import { getSourceFileUrl } from "../lib/api";
+  import { agentRequest, agentStatus, lastActivity } from "../lib/agents";
   import MetricPills from "./MetricPills.svelte";
 
   export let document: ProcessedDocument;
@@ -14,7 +15,7 @@
   export let showDelete = true;
   export let note = "";
 
-  type OverflowAction = "moveUp" | "moveDown" | "export" | "pdfPreview" | "reviewImages" | "stop" | "remove" | "delete";
+  type OverflowAction = "moveUp" | "moveDown" | "export" | "pdfPreview" | "reviewImages" | "resume" | "stop" | "remove" | "delete";
 
   const dispatch = createEventDispatcher<{
     crop: string;
@@ -35,7 +36,10 @@
   $: downloadUrl = document.source_available ? getSourceFileUrl(document.id, "attachment") : "";
 
   $: status = document.source_available === false ? "missing_source" : document.status;
-  $: tone = statusTone(status);
+  $: readableByModel = status === "created" && document.agent?.state === "waiting";
+  // While Carlina itself prepares a run, its own progress says more.
+  $: agent = document.agent && document.agent.state !== "preparing" && status !== "missing_source" ? document.agent : null;
+  $: tone = agent ? (agent.state === "waiting" ? "warning" : "info") : statusTone(status);
   $: progress = document.settings?.progress;
   $: progressValue = progress === undefined || progress === null ? null : Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
   $: progressMessage = document.settings?.progress_msg || "";
@@ -52,6 +56,7 @@
   $: isCompleted = status === "completed" || status === "completed_with_errors";
   $: canRestore = Boolean(document.finished_version_kept) && !["processing", "pausing"].includes(status);
   $: hasOverflowActions =
+    readableByModel ||
     canRestore ||
     canMoveUp ||
     canMoveDown ||
@@ -107,15 +112,20 @@
   <div class="dp-document-main">
     <strong title={document.filename}>{index !== null ? `${index + 1}. ` : ""}{document.filename}</strong>
     <div class="dp-document-meta">
-      <span class="dp-status-badge {tone}">{formatStatusLabel(status)}</span>
+      <span class="dp-status-badge {tone}">{agent ? agentStatus(agent) : formatStatusLabel(status)}</span>
+      {#if agent}<span>{lastActivity(agent)}</span>{/if}
       <span>{formatDate(document.created_at)}</span>
-      <MetricPills settings={document.settings} />
+      {#if !agent}<MetricPills settings={document.settings} />{/if}
       {#if note && !isCompleted}<span>{note}</span>{/if}
     </div>
   </div>
 
   <div class="dp-document-actions">
-    {#if status === "preparing_crop_review"}
+    {#if agent}
+      {#if agent.state === "waiting"}
+        <CopyButton label="Copy message for your agent" text={agentRequest(document)} />
+      {/if}
+    {:else if status === "preparing_crop_review"}
       <div class="dp-progress-note">
         <strong>{progressValue === null ? "Preparing crop review" : `Preparing crop review (${progressValue}%)`}</strong>
         {#if progressMessage}<small>{progressMessage}</small>{/if}
@@ -205,6 +215,12 @@
                 <Icon name="file" size={15} /> Preview original PDF
               </button>
             {/if}
+          {/if}
+
+          {#if readableByModel}
+            <button class="button" type="button" on:click={() => triggerOverflowAction("resume")}>
+              <Icon name="brain" size={15} /> Read with a model instead
+            </button>
           {/if}
 
           {#if canRestore}

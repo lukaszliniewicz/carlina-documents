@@ -68,4 +68,16 @@ describe("BlockOperationState", () => {
     expect(stopping.getByRole("button", { name: "Stopping..." }).disabled).toBe(true);
     expect(stopping.getByTestId("block-operation-state").className).toContain("busy");
   });
+
+  it("tells a run that waits for an agent from one that an agent works on", async () => {
+    const operation = { id: "op-1", state: "running", message: "", agent: { state: "waiting", last_activity_at: null } };
+    const view = render(BlockOperationState, { operation, canStop: true, agentMessage: "Go on" });
+    expect(view.getByText("Waiting for an AI agent")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Copy message for your agent" })).toBeTruthy();
+
+    await view.rerender({ operation: { ...operation, agent: { state: "working", last_activity_at: "2026-12-31T10:00:00Z" } } });
+    expect(view.getByText("An AI agent is translating")).toBeTruthy();
+    expect(view.getByText(/Last activity/)).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Copy message for your agent" })).toBeNull();
+  });
 });
