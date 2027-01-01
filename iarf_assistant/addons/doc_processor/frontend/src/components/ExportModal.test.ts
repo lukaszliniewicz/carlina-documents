@@ -244,3 +244,32 @@ it.each(["document", "project"])("never offers the %s export of another book", a
   expect(target.textContent).not.toContain("Export ready");
   component.$destroy();
 });
+
+it("keeps the choices made after an export was cancelled during its review", async () => {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function () { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: function () { this.open = false; } });
+  let finish: (() => void) | undefined;
+  vi.mocked(requestJson).mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/epub/preflight")) await new Promise<void>((resolve) => { finish = resolve; });
+    return defaultRequestHandler(url, init);
+  });
+  const target = document.createElement("div"); document.body.append(target);
+  const component = createClassComponent({ component: ExportModal as Component, target, props: { open: true, documentId: "cancelled" } });
+  await tick(); (target.querySelector('input[value="epub"]') as HTMLInputElement).click(); await tick();
+  await waitEditionLoad(target);
+  const chapters = () => Array.from(target.querySelectorAll("select")).find((select) => select.options[0].textContent?.startsWith("Follow reviewed source"))!;
+  const choose = async (level: string) => { chapters().value = level; chapters().dispatchEvent(new Event("change", { bubbles: true })); await tick(); };
+  await choose("2");
+  Array.from(target.querySelectorAll("button")).find((item) => item.textContent?.trim() === "Download")?.click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  component.$set({ open: false }); await tick();
+  component.$set({ open: true }); await tick();
+  await waitEditionLoad(target);
+  await choose("3");
+  finish?.();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(chapters().value).toBe("3");
+  expect(target.querySelector("textarea")).toBeNull();
+  expect(vi.mocked(requestJson).mock.calls.some(([url]) => String(url).includes("/export?format=epub"))).toBe(false);
+  component.$destroy();
+});

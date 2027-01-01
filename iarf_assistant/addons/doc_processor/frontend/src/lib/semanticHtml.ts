@@ -228,8 +228,13 @@ export function pathWithout(path: number[], removed: EditableSemanticBlock[]): n
   )).length);
 }
 
-export function findBlockInPreview(previewRoot: Element, path: number[]): HTMLElement | null {
-  const element = elementAtPath(previewRoot, path);
+/** Find a block of the source. The preview draws a diagram in place of its labels. */
+export function findBlockInPreview(previewRoot: Element, path: number[], tag: string): HTMLElement | null {
+  const drawn = path
+    .map((_, depth) => elementAtPath(previewRoot, path.slice(0, depth)))
+    .find((element) => element?.matches("figure.diagram-rendered-v1"));
+  const caption = tag === "figcaption" ? drawn?.querySelector(":scope > figcaption") : null;
+  const element = caption || drawn || elementAtPath(previewRoot, path);
   return element instanceof HTMLElement && element !== previewRoot ? element : null;
 }
 

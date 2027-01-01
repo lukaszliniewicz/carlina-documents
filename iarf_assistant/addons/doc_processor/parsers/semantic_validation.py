@@ -127,6 +127,8 @@ TABLE_CONTINUATION_POLICY_SETTING = "mcp_table_continuation_policy"
 TABLE_CONTINUATION_POLICY_VERSION = "column-aligned-v1"
 PAGE_JOIN_POLICY_SETTING = "mcp_page_join_policy"
 PAGE_JOIN_POLICY_VERSION = "script-aware-v1"
+LITERAL_TEXT_POLICY_SETTING = "mcp_literal_text_policy"
+LITERAL_TEXT_POLICY_VERSION = "literal-text-v1"
 _EXTRACTION_ROOT_TAGS = frozenset({"main_content", "footnotes"})
 # Pure presentation: unwrapping these loses no meaning, so they stay tolerated.
 _PRESENTATIONAL_TAGS = frozenset({"big", "center", "font", "nobr"})
@@ -166,6 +168,18 @@ def page_join_policy_enabled(settings: Mapping[str, object] | None = None) -> bo
 
     return _passive_policy_enabled(
         settings, PAGE_JOIN_POLICY_SETTING, PAGE_JOIN_POLICY_VERSION
+    )
+
+
+def literal_text_enabled(settings: Mapping[str, object] | None = None) -> bool:
+    """Whether a printed ``<`` or ``&`` is kept where an answer did not escape it.
+
+    An accepted page is normalised again on replay, so a retained run keeps the
+    reading it started with.
+    """
+
+    return _passive_policy_enabled(
+        settings, LITERAL_TEXT_POLICY_SETTING, LITERAL_TEXT_POLICY_VERSION
     )
 
 

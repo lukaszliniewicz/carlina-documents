@@ -9,7 +9,7 @@ and each one is reported with its page.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -37,6 +37,7 @@ from .extraction_issues import (
     validate_issue_reports,
 )
 from .note_marks import is_doc_endnote, is_doc_noteref, name_anchors
+from .parsers.assembly_report import STRUCTURES
 from .parsers.semantic_validation import diagnose_source_toc_blocks
 from .semantic_document import (
     SemanticDocumentResult,
@@ -71,6 +72,14 @@ _ISSUE_REASONS = {
     "image_missing": (
         "The file names an image that it does not hold, or that cannot be read. "
         "A note stands in its place."
+    ),
+    "text_lost": (
+        "Letters, digits or symbols of the accepted page are missing from the finished "
+        "document. Compare this page with the source."
+    ),
+    "rows_or_notes_lost": (
+        "The finished document has fewer table rows or notes than the accepted pages. "
+        "Compare its tables and notes with the source."
     ),
 }
 _MAX_IMPORT_EXCERPTS = 10
@@ -137,14 +146,14 @@ def with_repair_issues(
     valid, and one more must not make the finished document fail over them.
     """
 
-    issues: dict[int, list[dict[str, Any]]] = {
+    issues: dict[int | None, list[dict[str, Any]]] = {
         page["page_number"]: list(page["issues"]) for page in pages
     }
     reported = set(issues)
     room = MAX_DOCUMENT_ISSUES - sum(map(len, issues.values()))
     for number, repair in enumerate(repairs, 1):
         reason = _ISSUE_REASONS.get(repair.code)
-        if reason is None or repair.page is None or room <= 0:
+        if reason is None or room <= 0:
             continue
         reports = issues.setdefault(repair.page, [])
         taken = {report["key"] for report in reports}
@@ -167,9 +176,26 @@ def with_repair_issues(
         room -= 1
     return [
         {"page_number": page, "issues": reports}
-        for page, reports in sorted(issues.items())
+        for page, reports in sorted(issues.items(), key=lambda item: item[0] or 0)
         if reports or page in reported
     ]
+
+
+def losses(report: Mapping[str, Any] | None) -> tuple[ReferenceRepair, ...]:
+    """Return what the check of the finished document found missing.
+
+    Nothing was repaired there, but it goes the same way to the issue list.
+    """
+
+    if report is None:
+        return ()
+    found = [ReferenceRepair("text_lost", page) for page in report["pages_with_losses"]]
+    characters = report["characters"]
+    if characters.get("missing_from_notes") or (characters["missing"] and not found):
+        found.append(ReferenceRepair("text_lost"))
+    if STRUCTURES.intersection(report["lost_elements"]):
+        found.append(ReferenceRepair("rows_or_notes_lost"))
+    return tuple(found)
 
 
 def import_issues(repairs: Iterable[ReferenceRepair]) -> list[dict[str, Any]]:

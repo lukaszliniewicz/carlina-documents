@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString, PageElement, PreformattedString
 
+from .assembly_report import record_repeated
 from .page_seam import serialize_nodes
 
 _ROOTS = ("main_content", "footnotes")
@@ -110,6 +111,7 @@ def arrange_notes(notes: BeautifulSoup) -> str:
             if node.name in _HEADINGS:
                 text = " ".join(node.get_text().split())
                 if text == heading and _next_scope(nodes[index:], scope) == scope:
+                    record_repeated(node, in_notes=True)
                     continue
                 heading = text
             if _has_content(node):

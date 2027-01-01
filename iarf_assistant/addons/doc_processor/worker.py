@@ -86,6 +86,7 @@ from .reference_repair import (
     ReferenceRepair,
     canonicalize_complete_document,
     import_issues,
+    losses,
     with_repair_issues,
 )
 
@@ -877,6 +878,7 @@ def _store_semantic_output(
             doc.settings.pop(ASSEMBLY_REPORT_SETTING, None)
         else:
             doc.settings[ASSEMBLY_REPORT_SETTING] = assembly_report
+            repairs = (*repairs, *losses(assembly_report))
     try:
         doc.output_markdown = html_to_markdown_on_the_fly(result.html)
     except Exception:

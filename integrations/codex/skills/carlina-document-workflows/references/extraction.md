@@ -259,6 +259,11 @@ If a split item's ordinal is absent and cannot be established from supplied
 evidence, do not invent it. Preserve intentional jumps/restarts and compound
 printed labels using the packet's supported representation.
 
+Write a printed `<` as `&lt;` and a printed `&` as `&amp;`, once, also in
+formulas, code and web addresses. A packet with `literal-text-v1` keeps most of
+what was left unescaped, but a complete printed tag such as `<note>x</note>` is
+still refused as `unsupported-element`.
+
 When the packet advertises `ruby-vocabulary-v1`, keep printed readings
 (furigana and similar) as `<ruby>base<rt>reading</rt></ruby>` rather than
 flattening them into the text or into brackets. Review search and
@@ -300,9 +305,10 @@ optional evidence as a complete heading review.
 Use the bounded [review workflow](review.md) for quality checks. Retrieve the whole
 HTML with `carlina_document_get(include_output=true)` only when the full artifact
 is needed (`output_format="markdown"` for Markdown). After completion, read
-`assembly_check` in `carlina_job_get`: advisories name lost inline markup,
-ambiguous table continuations, page-join spaces and repaired ids or links
-(`reference_repairs`, with their pages) to check against the scans. Successful
+`assembly_check` in `carlina_job_get`: advisories name lost inline markup, lost
+text, table rows or notes (`pages_with_losses`), ambiguous table continuations,
+page-join spaces and repaired ids or links (`reference_repairs`, with their
+pages) to check against the scans. Successful
 processing does not certify transcription or export quality.
 
 ## Recover the existing execution

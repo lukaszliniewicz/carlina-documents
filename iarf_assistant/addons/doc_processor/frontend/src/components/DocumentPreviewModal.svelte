@@ -41,7 +41,7 @@
   let metadataRequestGeneration = 0;
   let loadAbortController: AbortController | null = null;
   /** What the last save changed, so that it can be undone. */
-  let lastSave: { count: number; html: string; path: number[] } | null = null;
+  let lastSave: { count: number; html: string; path: number[]; tag: string } | null = null;
   let saveMessage = "";
   let saveStatus: HTMLElement | null = null;
   let previewPane: HTMLDivElement | null = null;
@@ -181,10 +181,10 @@
     saveMessage = "";
   }
   /** Bring the reader back to a place in the text, or to the message if the text is not shown. */
-  async function focusBlock(path: number[]) {
+  async function focusBlock(path: number[], tag: string) {
     await tick();
     const shown = activeTab === "html" ? previewPane : null;
-    const element = (shown && findBlockInPreview(shown, path)) || saveStatus;
+    const element = (shown && findBlockInPreview(shown, path, tag)) || saveStatus;
     if (!element) return;
     element.tabIndex = -1;
     element.scrollIntoView({ block: "center" });
@@ -246,10 +246,10 @@
       editing = false;
       blocks = [];
       patches = new Map();
-      lastSave = { count, html: before, path: first.path };
+      lastSave = { count, html: before, path: first.path, tag: first.tag };
       saveMessage = count === 1 ? "Correction saved." : `${count} corrections saved.`;
       dispatch("saved");
-      void focusBlock(pathAfter);
+      void focusBlock(pathAfter, first.tag);
     } catch (err) {
       if (open && targetId === documentId && generation === loadGeneration) {
         error = err instanceof Error ? err.message : "Failed to save edits.";
@@ -264,7 +264,7 @@
     if (!documentId || !lastSave || !revision || busy) return;
     const targetId = documentId;
     const generation = loadGeneration;
-    const { count, html, path } = lastSave;
+    const { count, html, path, tag } = lastSave;
     saving = true;
     error = "";
     try {
@@ -275,7 +275,7 @@
       forgetSave();
       saveMessage = count === 1 ? "Correction undone." : `${count} corrections undone.`;
       dispatch("saved");
-      void focusBlock(path);
+      void focusBlock(path, tag);
     } catch (err) {
       if (open && targetId === documentId && generation === loadGeneration) {
         const conflict = err instanceof Error && "status" in err && Number(err.status) === 409;

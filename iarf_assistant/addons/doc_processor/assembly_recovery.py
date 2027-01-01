@@ -51,11 +51,16 @@ from .parsers.assembly_report import (
     finish_assembly_report,
 )
 from .parsers.pdf_utils import concatenate_html_pages, normalize_extracted_page_html
+from .parsers.semantic_validation import (
+    LITERAL_TEXT_POLICY_SETTING,
+    LITERAL_TEXT_POLICY_VERSION,
+)
 from .passive_preflight import validate_page_declaration
 from .pdf_recovery import is_complete_pdf_image_review_state
 from .reference_repair import (
     ReferenceRepair,
     canonicalize_complete_document,
+    losses,
     with_repair_issues,
 )
 from .semantic_document import SemanticDocumentResult, semantic_settings
@@ -224,7 +229,16 @@ def _without_pictures(html: str) -> str:
     return "".join(str(soup).split())
 
 
-def _checkpoint_page(checkpoint: object, accepted: str, *, reviewed: bool) -> str:
+def _keeps_literal_text(settings: object) -> bool:
+    return (
+        isinstance(settings, dict)
+        and settings.get(LITERAL_TEXT_POLICY_SETTING) == LITERAL_TEXT_POLICY_VERSION
+    )
+
+
+def _checkpoint_page(
+    checkpoint: object, accepted: str, *, reviewed: bool, literal_text: bool
+) -> str:
     """Choose between a stored page and the same page from its accepted answer.
 
     The accepted answer is the evidence. A stored page counts when it is that
@@ -234,7 +248,9 @@ def _checkpoint_page(checkpoint: object, accepted: str, *, reviewed: bool) -> st
 
     if not isinstance(checkpoint, str) or not checkpoint.strip():
         return accepted
-    if normalize_extracted_page_html(checkpoint) == accepted or (
+    if normalize_extracted_page_html(
+        checkpoint, literal_text=literal_text
+    ) == accepted or (
         reviewed and _without_pictures(checkpoint) == _without_pictures(accepted)
     ):
         return checkpoint
@@ -377,7 +393,10 @@ class AssemblyRecoveryService:
             except (TypeError, ValueError) as exc:
                 raise _error("recovery_incomplete", "Accepted page response cannot be parsed.") from exc
             for number, page in parsed.items():
-                declaration = validate_page_declaration(page.html, declared_blank=page.blank)
+                declaration = validate_page_declaration(
+                    page.html, declared_blank=page.blank,
+                    literal_text=_keeps_literal_text(settings),
+                )
                 if not declaration.valid:
                     raise _error("recovery_incomplete", "Accepted page declaration is invalid.")
                 html = declaration.normalized_html or ""
@@ -393,7 +412,8 @@ class AssemblyRecoveryService:
             reviewed = is_complete_pdf_image_review_state(state)
             for number, accepted_page in pages.items():
                 pages[number] = _checkpoint_page(
-                    parts[number - 1], accepted_page, reviewed=reviewed
+                    parts[number - 1], accepted_page, reviewed=reviewed,
+                    literal_text=_keeps_literal_text(settings),
                 )
         pictures = sum(
             len(BeautifulSoup(html, "html.parser").find_all("img"))
@@ -426,7 +446,10 @@ class AssemblyRecoveryService:
             original = pages[number]
             if _hash(original) != repair["expected_sha256"]:
                 raise _error("revision_conflict", "A repaired page hash changed.")
-            declaration = validate_page_declaration(repair["html"], declared_blank=snap.blank[number])
+            declaration = validate_page_declaration(
+                repair["html"], declared_blank=snap.blank[number],
+                literal_text=_keeps_literal_text(snap.document.settings),
+            )
             if not declaration.valid:
                 raise _error("invalid_repair", "Repair violates the page declaration.")
             proposed = declaration.normalized_html or ""
@@ -467,13 +490,12 @@ class AssemblyRecoveryService:
         )
         if semantic.errors:
             raise _error("semantic_conflict", "Assembled document has unresolved semantic references.")
+        finished = finish_assembly_report(
+            report.to_inputs(), semantic.html,
+            [(repair.code, repair.page) for repair in reference_repairs],
+        )
         return _Candidate(
-            semantic, changed, reference_repairs,
-            finish_assembly_report(
-                report.to_inputs(), semantic.html,
-                [(repair.code, repair.page) for repair in reference_repairs],
-            ),
-            image_crops,
+            semantic, changed, (*reference_repairs, *losses(finished)), finished, image_crops
         )
 
     def _queue_pictures(
@@ -688,9 +710,12 @@ class AssemblyRecoveryService:
                          "repairs": [{"page_number": entry["page_number"],
                                       "original_sha256": _hash(snap.pages[entry["page_number"]]),
                                       "original_html": snap.pages[entry["page_number"]],
-                                      "new_html": normalize_extracted_page_html(entry["html"]),
-                                      "new_sha256": _hash(normalize_extracted_page_html(entry["html"]))}
-                                     for entry in normalized]}
+                                      "new_html": new_html, "new_sha256": _hash(new_html)}
+                                     for entry in normalized
+                                     for new_html in [normalize_extracted_page_html(
+                                         entry["html"],
+                                         literal_text=_keeps_literal_text(document.settings),
+                                     )]]}
                 encoded_audit = content_codec_from_context().encode_text(
                     _json(audit).decode("utf-8")
                 )

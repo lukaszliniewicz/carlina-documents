@@ -53,6 +53,7 @@ _CONFIG_KEYS = frozenset(
         "mcp_markup_vocabulary_policy",
         "mcp_table_continuation_policy",
         "mcp_page_join_policy",
+        "mcp_literal_text_policy",
         "mcp_execution_mode",
         "mcp_document_context",
         "document_metadata",

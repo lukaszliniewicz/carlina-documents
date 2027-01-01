@@ -69,16 +69,28 @@ readers without ruby support, and DOCX, PDF and Markdown show `base (reading)`,
 with fullwidth brackets after CJK. Retained executions without these markers
 keep their original prompts, schemas and fingerprints.
 
+New passive runs freeze `mcp_literal_text_policy=literal-text-v1`, and their
+packets name it. A printed `<` that the answer did not escape, as in `a<b and`,
+`List<String>` or `<Ctrl>`, stays text instead of hiding what follows it. Text
+that was escaped twice is decoded only where it holds a whole reference such as
+`&ndash;`, and never in `pre`, `code`, `kbd` or `samp`, so code listings and the
+`&section=2` of a web address keep their characters. Runs without the marker are
+read as before, because their accepted pages are normalised again on replay.
+
 When a PDF extraction completes, `carlina_job_get` adds `assembly_check`. Its
 `status` is `consistent`, or `advisories` with a list of what changed between the
 submitted pages and the canonical document: `inline_elements_lost` (with
-`lost_elements` counts), `table_row_continuation_ambiguous` (with the page pairs
-in `ambiguous_table_boundaries`), `text_changed_during_assembly` (letters
-missing or added), `space_inside_unspaced_text_at_page_join` and
+`lost_elements` counts), `rows_or_notes_lost` (also in `lost_elements`, as
+`table_row` and `note`), `table_row_continuation_ambiguous` (with the page pairs
+in `ambiguous_table_boundaries`), `text_changed_during_assembly` (the number of
+letters, digits and symbols missing or added in `characters`, those missing from
+the notes in `missing_from_notes`, and the first 50 pages that miss some in
+`pages_with_losses`), `space_inside_unspaced_text_at_page_join` and
 `references_repaired` (with the code and page of each repair in
 `reference_repairs`). Every batch can
 pass validation while assembly still changes the document, so check any listed
-boundaries against the page images before export. The report holds counts, tag
+boundaries against the page images before export. Missing text, rows and notes
+are also filed as issues of the document. The report holds counts, tag
 names and physical page numbers only, never extracted text.
 
 ## Extraction issue ledger

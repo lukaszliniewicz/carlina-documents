@@ -12,7 +12,14 @@ from urllib.parse import unquote
 from bs4 import BeautifulSoup, NavigableString, Tag
 from .pdf_rendering import get_optimal_scale_factor as get_optimal_scale_factor
 from .table_assembly import merge_continued_table, merge_split_row
-from .assembly_report import AssemblyReport, collecting, set_boundary
+from .assembly_report import (
+    AssemblyReport,
+    collecting,
+    record_joined_note,
+    record_repeated,
+    set_boundary,
+)
+from .literal_text import decode_escaped_references, escape_printed_angles
 from .page_content import arrange_notes, as_rest_of_note, split_page_roots
 from .page_seam import join_container, join_text, serialize_nodes
 from carlina.core.language import SENTENCE_FINAL_PUNCTUATION
@@ -48,9 +55,17 @@ def clean_markdown_artifacts(content: str) -> str:
     return (fenced.group(1) if fenced else content).strip()
 
 
-def normalize_extracted_page_html(content: str, toc_handling: str = "omit") -> str:
-    """Normalize an LLM page response to the extraction HTML contract."""
+def normalize_extracted_page_html(
+    content: str, toc_handling: str = "omit", *, literal_text: bool = True
+) -> str:
+    """Normalize an LLM page response to the extraction HTML contract.
+
+    Without ``literal_text``, an unescaped ``<`` can hide the text after it and
+    text in code is decoded twice. Runs that began that way are read that way.
+    """
     cleaned = clean_markdown_artifacts(content)
+    if literal_text:
+        cleaned = escape_printed_angles(cleaned)
     soup = BeautifulSoup(cleaned, "html.parser")
 
     for tag in list(
@@ -84,6 +99,9 @@ def normalize_extracted_page_html(content: str, toc_handling: str = "omit") -> s
     # cannot create active markup: BeautifulSoup escapes any resulting ``<``
     # again when serializing the document.
     for output_soup in (main_soup, footnote_soup):
+        if literal_text:
+            decode_escaped_references(output_soup)
+            continue
         for text_node in list(output_soup.find_all(string=True)):
             decoded = html_lib.unescape(str(text_node))
             if decoded != str(text_node):
@@ -260,6 +278,7 @@ def _merge_source_toc(first: Tag, second: Tag) -> None:
 
     repeated_title = _direct_source_toc_title(second)
     if repeated_title is not None:
+        record_repeated(repeated_title)
         repeated_title.decompose()
     for child in list(second.contents):
         first.append(child)
@@ -1411,6 +1430,7 @@ def _concatenate_html_pages(
         if assembly_report is not None:
             assembly_report.observe_page(
                 html,
+                page=page_index + 1,
                 remove_source_toc=remove_source_toc_blocks if omit_source_toc else None,
             )
         soup = BeautifulSoup(html, "html.parser")
@@ -1493,7 +1513,11 @@ def _concatenate_html_pages(
             merged_boundary = False
 
             if page_index == prev_page_index + 1 and top_tags_1 and top_tags_2:
-                set_boundary(prev_page_index + 1, page_index + 1)
+                set_boundary(
+                    prev_page_index + 1,
+                    page_index + 1,
+                    in_notes=section_name == "footnotes",
+                )
                 last_t1 = top_tags_1[-1]
                 first_t2 = top_tags_2[0]
 
@@ -1517,6 +1541,9 @@ def _concatenate_html_pages(
                     )
                 )
 
+                note_goes_on = _has_class(last_t1, "footnote") and _has_class(
+                    first_t2, "footnote"
+                )
                 if (
                     section_name == "footnotes"
                     and can_merge
@@ -1579,6 +1606,8 @@ def _concatenate_html_pages(
                 ):
                     if section_name == "main_content":
                         _move_pagebreak_into_boundary(soup, first_t2)
+                    if note_goes_on:
+                        record_joined_note()
                     merge_boundary(merge_nodes, last_t1, first_t2, force_text_merge)
                     merged_boundary = True
 

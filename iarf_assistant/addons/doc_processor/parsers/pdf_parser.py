@@ -111,6 +111,7 @@ from ..reasoning_snapshot import (
 from .assembly_report import AssemblyReport
 from .pdf_render_pool import RenderCancelled, RenderError, prepared_pages
 from .pdf_rendering import MAX_CROP_GUARD_EXPANSIONS, PdfImageRenderer
+from .literal_text import escape_printed_angles
 from .pdf_utils import (
     LEGACY_SENTENCE_FINAL_PUNCTUATION,
     ListContinuationError,
@@ -128,10 +129,13 @@ from .pdf_utils import (
 from .semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_SETTING,
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
+    LITERAL_TEXT_POLICY_SETTING,
+    LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_SETTING,
     MARKUP_VOCABULARY_POLICY_VERSION,
     extraction_note_input_contract,
     extraction_note_input_enabled,
+    literal_text_enabled,
     markup_vocabulary_enabled,
     page_join_policy_enabled,
     validate_evaluator_replacement,
@@ -2038,6 +2042,7 @@ class PdfParser(PdfImageRenderer):
             candidate = normalize_extracted_page_html(
                 content,
                 toc_handling="omit",
+                literal_text=literal_text_enabled(self.settings),
             )
             replacement_validation = validate_evaluator_replacement(
                 original_output, candidate
@@ -4037,6 +4042,7 @@ class PdfParser(PdfImageRenderer):
     ) -> str:
         strict_note_input = extraction_note_input_enabled(self.settings)
         strict_vocabulary = markup_vocabulary_enabled(self.settings)
+        literal_text = literal_text_enabled(self.settings)
         if allow_blank:
             declaration = validate_page_declaration(
                 content,
@@ -4044,6 +4050,7 @@ class PdfParser(PdfImageRenderer):
                 finish_reason=finish_reason,
                 strict_note_input=strict_note_input,
                 strict_vocabulary=strict_vocabulary,
+                literal_text=literal_text,
             )
             if not declaration.valid:
                 model_response_failure = bool(
@@ -4073,6 +4080,8 @@ class PdfParser(PdfImageRenderer):
                 raise _RetryablePageModelOutputError(
                     "model_response", response_validation.diagnostics, page_number
                 )
+            if literal_text:
+                content = escape_printed_angles(clean_markdown_artifacts(content))
             if strict_note_input:
                 note_input_validation = validate_extraction_note_input(content)
                 if not note_input_validation.valid:
@@ -4087,7 +4096,9 @@ class PdfParser(PdfImageRenderer):
                         page_number,
                     )
             source_toc_omitted = has_source_toc_omission_marker(content)
-            normalized = normalize_extracted_page_html(content, toc_handling="omit")
+            normalized = normalize_extracted_page_html(
+                content, toc_handling="omit", literal_text=literal_text
+            )
             normalized_validation = validate_normalized_page_output(normalized)
             if not normalized_validation.valid:
                 self._record_semantic_validation_rejection(
@@ -4415,6 +4426,10 @@ class PdfParser(PdfImageRenderer):
                     MARKUP_VOCABULARY_POLICY_VERSION
                 ):
                     dispatch["markup_vocabulary"] = MARKUP_VOCABULARY_POLICY_VERSION
+                if self.settings.get(LITERAL_TEXT_POLICY_SETTING) == (
+                    LITERAL_TEXT_POLICY_VERSION
+                ):
+                    dispatch["literal_text"] = LITERAL_TEXT_POLICY_VERSION
                 if boundary_input:
                     dispatch["boundary_input"] = boundary_input
                 try:
@@ -4615,6 +4630,10 @@ class PdfParser(PdfImageRenderer):
                     MARKUP_VOCABULARY_POLICY_VERSION
                 ):
                     dispatch["markup_vocabulary"] = MARKUP_VOCABULARY_POLICY_VERSION
+                if self.settings.get(LITERAL_TEXT_POLICY_SETTING) == (
+                    LITERAL_TEXT_POLICY_VERSION
+                ):
+                    dispatch["literal_text"] = LITERAL_TEXT_POLICY_VERSION
                 if page_num == page_indexes[0] and boundary_input is not None:
                     dispatch["boundary_input"] = boundary_input
                 try:

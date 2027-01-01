@@ -150,6 +150,7 @@
   async function reviewEpub(options: EpubOptions): Promise<EpubPreflight> {
     if (!documentId) throw new Error("Choose a document to review.");
     const reviewedDocumentId = documentId;
+    const current = run;
     const requestedImageMode = imageMode;
     if (coverMode === "pdf_page" && (!sourceIsPdf || !Number.isInteger(coverPage) || !coverPage || coverPage < 1 || coverPage > 1000000)) throw new Error("Choose a positive physical page number from the source PDF.");
     const cover = selectedCover();
@@ -160,6 +161,7 @@
       body: JSON.stringify({ epub_options: options, epub_cover: cover, epub_image_mode: requestedImageMode })
     }));
     if (documentId !== reviewedDocumentId) throw new Error("The selected book changed during review. Review the current book again.");
+    if (current !== run) throw new Error("The export window was closed during the review. Review again before exporting.");
     if (coverSignature !== selectedCoverSignature()) throw new Error("The cover changed during review. Review the selected cover again.");
     if (requestedImageMode !== imageMode) throw new Error("The image format changed during review. Review again before exporting.");
     if (!result.revision) throw new Error("The EPUB review has no source revision. Review again before exporting.");

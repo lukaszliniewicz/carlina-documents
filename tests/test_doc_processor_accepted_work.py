@@ -142,6 +142,31 @@ def test_a_dead_link_is_listed_as_an_issue_of_its_page(tmp_path):
         ] == [(1, "chapter 9")]
 
 
+def test_a_formula_survives_and_lost_text_is_listed(tmp_path, monkeypatch):
+    original = worker._store_semantic_output
+
+    def lossy(document, html, **options):
+        return original(document, html.replace("passage number 2", ""), **options)
+
+    with passive_run(
+        tmp_path,
+        pages=4,
+        batches=[(1, 4)],
+        settings={
+            "mcp_extraction_issues_policy": ISSUES_POLICY,
+            "mcp_literal_text_policy": "literal-text-v1",
+        },
+    ) as run:
+        monkeypatch.setattr(worker, "_store_semantic_output", lossy)
+        run.answers = {1: page_html(r"<p>Assume \(a<b \le c\) and continue.</p>")}
+        run.extract()
+        document, _ = run.state()
+        assert document.error_message is None
+        assert r"Assume \(a&lt;b \le c\) and continue." in document.output_html
+        listed = IssueLedgerService(run.service()).list("synthetic")["items"]
+        assert [item["page_number"] for item in listed] == [2]
+
+
 def test_a_locked_database_after_the_review_postpones_the_job(illustrated, monkeypatch):
     _book(illustrated, picture=True)
     illustrated.extract()

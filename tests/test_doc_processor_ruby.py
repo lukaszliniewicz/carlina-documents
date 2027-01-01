@@ -18,6 +18,8 @@ from iarf_assistant.addons.doc_processor.page_batch_response import (
     page_batch_response_schema,
 )
 from iarf_assistant.addons.doc_processor.parsers.semantic_validation import (
+    LITERAL_TEXT_POLICY_SETTING,
+    LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_SETTING,
     MARKUP_VOCABULARY_POLICY_VERSION,
     TABLE_CONTINUATION_POLICY_SETTING,
@@ -211,6 +213,7 @@ def test_new_contract_instructions_follow_frozen_markers() -> None:
         "mcp_execution_mode": "passive",
         MARKUP_VOCABULARY_POLICY_SETTING: MARKUP_VOCABULARY_POLICY_VERSION,
         TABLE_CONTINUATION_POLICY_SETTING: TABLE_CONTINUATION_POLICY_VERSION,
+        LITERAL_TEXT_POLICY_SETTING: LITERAL_TEXT_POLICY_VERSION,
     }
     assert extraction_contract_instruction(retained) == ""
     instruction = extraction_contract_instruction(frozen)

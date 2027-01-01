@@ -6,7 +6,7 @@
     "run",
     "build"
   ],
-  "built_at": "2027-01-01T11:26:10Z",
+  "built_at": "2027-01-01T12:40:39Z",
   "frontend_api_range": "^1.0",
   "lockfile_hash": "4862ca45d622f0018bc0aa7603ef1fba74cdb70d59af27c80de95806ee346a2c",
   "lockfile_paths": [
@@ -17,7 +17,7 @@
     "static/dist/workspace.css"
   ],
   "schema_version": 3,
-  "source_hash": "d7d6c94ca5ba868fda487230625562754ab279d037f1048117c7b8f036aec5fe",
+  "source_hash": "4ad7b0f81f6021552e0bd87cdcb8d4cc1047192662214aeed5dd47a78c903f55",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",

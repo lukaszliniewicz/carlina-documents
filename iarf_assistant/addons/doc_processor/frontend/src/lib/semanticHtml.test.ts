@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyContentPatches, changedContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findHeadingInPreview, headingNavigationTargets, pathWithout, previewHtmlWithListMarkers, removedBlocks, replaceTextRuns, scrollHeadingInPreview, textRuns, validateContentPatches } from "./semanticHtml";
+import { applyContentPatches, changedContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findBlockInPreview, findHeadingInPreview, headingNavigationTargets, pathWithout, previewHtmlWithListMarkers, removedBlocks, replaceTextRuns, scrollHeadingInPreview, textRuns, validateContentPatches } from "./semanticHtml";
 
 function patchFirstBlock(source: string, html: string) {
   const blocks = editableSemanticBlocks(source);
@@ -180,4 +180,17 @@ describe("removing a stray piece of text", () => {
     ]);
     expect(replaceTextRuns(original, ["A ", "b", " c", " d"])).toBe(original);
   });
+});
+
+it("finds a corrected block beside a drawn diagram", () => {
+  const preview = document.createElement("div");
+  preview.innerHTML = '<p>Before</p><figure class="diagram-rendered-v1"><figcaption>Caption</figcaption><img alt=""><p>Description</p></figure><p>After</p>';
+  const figure = preview.querySelector("figure");
+  // The source holds the template, the labels and then the caption.
+  expect(findBlockInPreview(preview, [1, 2], "figcaption")).toBe(figure?.querySelector("figcaption"));
+  expect(findBlockInPreview(preview, [1, 1, 0], "p")).toBe(figure);
+  expect(findBlockInPreview(preview, [2], "p")?.textContent).toBe("After");
+  expect(findBlockInPreview(preview, [3], "p")).toBeNull();
+  preview.querySelector("figure")?.removeAttribute("class");
+  expect(findBlockInPreview(preview, [1, 2], "p")?.textContent).toBe("Description");
 });

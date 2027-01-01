@@ -62,6 +62,8 @@ from .models import ProcessedDocument
 from .parsers.semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_SETTING,
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
+    LITERAL_TEXT_POLICY_SETTING,
+    LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_SETTING,
     MARKUP_VOCABULARY_POLICY_VERSION,
     PAGE_JOIN_POLICY_SETTING,
@@ -1291,6 +1293,7 @@ class DocProcessorMcpService:
                 settings[MARKUP_VOCABULARY_POLICY_SETTING] = MARKUP_VOCABULARY_POLICY_VERSION
                 settings[TABLE_CONTINUATION_POLICY_SETTING] = TABLE_CONTINUATION_POLICY_VERSION
                 settings[PAGE_JOIN_POLICY_SETTING] = PAGE_JOIN_POLICY_VERSION
+                settings[LITERAL_TEXT_POLICY_SETTING] = LITERAL_TEXT_POLICY_VERSION
                 settings[EXTRACTION_NOTE_INPUT_POLICY_SETTING] = (
                     EXTRACTION_NOTE_INPUT_POLICY_VERSION
                 )
@@ -1319,6 +1322,7 @@ class DocProcessorMcpService:
             settings.pop(MARKUP_VOCABULARY_POLICY_SETTING, None)
             settings.pop(TABLE_CONTINUATION_POLICY_SETTING, None)
             settings.pop(PAGE_JOIN_POLICY_SETTING, None)
+            settings.pop(LITERAL_TEXT_POLICY_SETTING, None)
             settings.pop(EXTRACTION_NOTE_INPUT_POLICY_SETTING, None)
             settings.pop("mcp_metadata_complete", None)
             settings.pop("mcp_document_context", None)

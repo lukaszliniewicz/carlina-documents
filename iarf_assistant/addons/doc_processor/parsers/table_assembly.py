@@ -8,7 +8,7 @@ from itertools import takewhile
 
 from bs4 import BeautifulSoup, Tag
 
-from .assembly_report import record_table_row
+from .assembly_report import record_repeated, record_table_row
 
 _BLOCK_TAGS = frozenset(
     {
@@ -141,12 +141,13 @@ def _incoming_rows(
     """Return the header rows, row groups and foot rows that ``second`` adds."""
 
     known = _header_keys(first)
-    header = [
-        row
-        for head in second.find_all("thead", recursive=False)
-        for row in _rows(head)
-        if not _repeats_header(row, known)
-    ]
+    header: list[Tag] = []
+    for head in second.find_all("thead", recursive=False):
+        for row in _rows(head):
+            if _repeats_header(row, known):
+                record_repeated(row)
+            else:
+                header.append(row)
     bodies: list[list[Tag]] = []
     foot: list[Tag] = []
     loose = False
@@ -166,13 +167,14 @@ def _incoming_rows(
             and _is_header(bodies[0][0])
             and _repeats_header(bodies[0][0], known)
         ):
-            bodies[0].pop(0)
+            record_repeated(bodies[0].pop(0))
 
     caption = second.find("caption", recursive=False)
-    if caption is not None and not _repeats_caption(
-        caption, first.find("caption", recursive=False)
-    ):
-        header.insert(0, _caption_row(first, second, caption))
+    if caption is not None:
+        if _repeats_caption(caption, first.find("caption", recursive=False)):
+            record_repeated(caption)
+        else:
+            header.insert(0, _caption_row(first, second, caption))
     return header, bodies, foot
 
 

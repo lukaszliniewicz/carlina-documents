@@ -175,8 +175,9 @@ def test_issues_list_what_a_reader_would_notice(reported):
     pages = worker.with_repair_issues(
         [{"page_number": 2, "issues": [{"key": "own"}] * reported}], repairs
     )
-    assert [page["page_number"] for page in pages] == [2]
-    added = pages[0]["issues"][reported:]
+    assert [page["page_number"] for page in pages] == [None, 2]
+    assert [issue["excerpt"] for issue in pages[0]["issues"]] == ["no page"]
+    added = pages[1]["issues"][reported:]
     assert [issue["excerpt"] for issue in added] == ([] if reported else ["chapter 9"])
 
 

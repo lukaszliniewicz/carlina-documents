@@ -15,6 +15,7 @@ from .note_arrangement import note_arrangement_enabled
 from .parsers.semantic_validation import (
     extraction_note_input_contract,
     extraction_note_input_enabled,
+    literal_text_enabled,
     markup_vocabulary_enabled,
     table_continuation_enabled,
 )
@@ -57,6 +58,7 @@ from .prompts import (
     PDF_IMAGE_ACCESSIBILITY_INSTRUCTION,
     PDF_METADATA_HEADING_STRUCTURE_INSTRUCTION,
     PDF_LIST_STRUCTURE_INSTRUCTION,
+    PDF_LITERAL_TEXT_INSTRUCTION,
     PDF_MARKUP_VOCABULARY_INSTRUCTION,
     PDF_TABLE_CONTINUATION_INSTRUCTION,
     PDF_MERMAID_DIAGRAM_INSTRUCTION,
@@ -125,6 +127,8 @@ def extraction_contract_instruction(settings: Mapping) -> str:
         parts.append(PDF_MARKUP_VOCABULARY_INSTRUCTION)
     if table_continuation_enabled(settings):
         parts.append(PDF_TABLE_CONTINUATION_INSTRUCTION)
+    if literal_text_enabled(settings):
+        parts.append(PDF_LITERAL_TEXT_INSTRUCTION)
     return "".join("\n\n" + part for part in parts)
 
 

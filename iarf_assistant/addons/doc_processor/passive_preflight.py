@@ -14,6 +14,7 @@ from .page_batch_response import (
     page_batch_response_schema,
     parse_page_batch_response_details,
 )
+from .parsers.literal_text import escape_printed_angles
 from .parsers.pdf_utils import (
     ListContinuationError,
     clean_markdown_artifacts,
@@ -23,6 +24,7 @@ from .parsers.pdf_utils import (
 )
 from .parsers.semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
+    LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_VERSION,
     validate_extraction_note_input,
     validate_markup_vocabulary,
@@ -90,6 +92,7 @@ def validate_page_declaration(
     finish_reason: object = "",
     strict_note_input: bool = False,
     strict_vocabulary: bool = False,
+    literal_text: bool = False,
 ) -> PageDeclarationValidation:
     """Validate a page's HTML and explicit visual blank declaration.
 
@@ -105,6 +108,9 @@ def validate_page_declaration(
     if not response.valid:
         return PageDeclarationValidation(False, diagnostics=response.diagnostics)
 
+    if literal_text:
+        content = escape_printed_angles(clean_markdown_artifacts(content))
+
     if strict_note_input:
         note_input = validate_extraction_note_input(content)
         if not note_input.valid:
@@ -118,7 +124,9 @@ def validate_page_declaration(
             return PageDeclarationValidation(False, diagnostics=vocabulary.diagnostics)
 
     source_toc_omitted = has_source_toc_omission_marker(content)
-    normalized = normalize_extracted_page_html(content, toc_handling="omit")
+    normalized = normalize_extracted_page_html(
+        content, toc_handling="omit", literal_text=literal_text
+    )
     validation_soup = BeautifulSoup(normalized, "html.parser")
     for comment in validation_soup.find_all(
         string=lambda value: isinstance(value, Comment)
@@ -300,6 +308,10 @@ def preflight_completion(
         isinstance(dispatch, Mapping)
         and dispatch.get("markup_vocabulary") == MARKUP_VOCABULARY_POLICY_VERSION
     )
+    literal_text = (
+        isinstance(dispatch, Mapping)
+        and dispatch.get("literal_text") == LITERAL_TEXT_POLICY_VERSION
+    )
     if not isinstance(response, Mapping):
         return _response_error("/content/pages", "page-response-contract")
     content = response.get("content")
@@ -336,6 +348,7 @@ def preflight_completion(
             declared_blank=page.blank,
             strict_note_input=strict_note_input,
             strict_vocabulary=strict_vocabulary,
+            literal_text=literal_text,
         )
         if not validation.valid:
             suffix, code = _diagnostic_code(validation.diagnostics)
@@ -366,7 +379,7 @@ def preflight_completion(
                 and last_page + 1 == expected_numbers[0]
             ):
                 predecessor = validate_page_declaration(
-                    last_page_html, declared_blank=False
+                    last_page_html, declared_blank=False, literal_text=literal_text
                 )
                 if predecessor.valid and predecessor.normalized_html is not None:
                     merge_pages.append((last_page, predecessor.normalized_html))

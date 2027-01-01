@@ -185,7 +185,7 @@ def test_completion_check_names_lost_markup_and_seam_spaces() -> None:
     assert check is not None
     assert check["lost_elements"] == {"rt": 1, "ruby": 1}
     assert check["spurious_seam_spaces"] == 1
-    assert check["letters"] == {"missing": 0, "added": 0}
+    assert check["characters"] == {"missing": 0, "added": 0}
     assert set(check["advisories"]) == {
         "inline_elements_lost",
         "space_inside_unspaced_text_at_page_join",
