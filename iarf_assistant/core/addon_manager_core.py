@@ -3152,14 +3152,6 @@ class AddonManagerCore(
                     method = getattr(addon, f"on_{hook_name}")
                     method(**kwargs)
 
-    def collect_preserved_models(self):
-        """Aggregates models from all active addons that should be preserved during reset/backup."""
-        models = []
-        for addon in self.loaded_addons.values():
-            if hasattr(addon, "get_preserved_models"):
-                models.extend(addon.get_preserved_models())
-        return models
-
     def resolve_short_url(self, code, user):
         """Iterates active addons until one returns a URL for the short code."""
         for addon in self.loaded_addons.values():

@@ -19,25 +19,6 @@ class DocProcessorAddon(AddonBase):
         self.blueprint = blueprint
         self.blueprint.addon_context = context
 
-    def get_preserved_models(self) -> list:
-        from .models import (
-            DocumentMetadata,
-            DocumentProject,
-            ProcessedDocument,
-            ProjectDocument,
-            ProjectRun,
-            ProjectRunDocument,
-        )
-
-        return [
-            ProcessedDocument,
-            DocumentMetadata,
-            DocumentProject,
-            ProjectDocument,
-            ProjectRun,
-            ProjectRunDocument,
-        ]
-
     def on_activate(self):
         super().on_activate()
 

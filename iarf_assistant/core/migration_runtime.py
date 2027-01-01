@@ -14,7 +14,6 @@ _MIGRATION_COMMANDS = {
     "-h",
     "db",
     "init-app",
-    "reset-db",
 }
 
 

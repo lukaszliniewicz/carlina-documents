@@ -983,13 +983,6 @@ class AddonBase:
         The addon should iterate its own models and flag sensitive fields as modified.
         """
 
-    def get_preserved_models(self) -> list:
-        """
-        Returns a list of SQLAlchemy model classes that should be preserved during a database reset
-        or included in a backup.
-        """
-        return []
-
     def resolve_short_url(self, code: str, user) -> str | None:
         """
         Returns the long URL if the addon recognizes the short code, otherwise None.

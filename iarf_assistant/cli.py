@@ -9,13 +9,8 @@ from carlina.core.managed_target_recovery import (
 )
 from iarf_assistant.extensions import db
 from iarf_assistant.models import (
-    ApiKey,
-    CredentialDelegation,
     DataContext,
-    LLMModel,
     LLMProvider,
-    PluginCredential,
-    Setting,
     User,
 )
 
@@ -962,73 +957,6 @@ def register_cli(app, *, assistant_services: bool = True):
                 click.echo("Successfully cleared migration history table (alembic_version).")
             except Exception as e:
                 click.echo(f"An error occurred: {e}")
-
-    @app.cli.command("reset-db")
-    def reset_db_command():
-        """
-        Resets the database, preserving users, settings, credentials, and other key configurations.
-        All transactional data like emails and chats will be deleted.
-        """
-        if click.confirm('Are you sure you want to reset the database? All non-essential data (chats, emails, etc.) will be lost.'):
-            from flask_migrate import upgrade as migrate_upgrade
-
-            from iarf_assistant.core.migration_runtime import migrations_directory
-
-            with app.app_context():
-                click.echo("Backing up preserved data...")
-                
-                # Core models to preserve
-                core_models = [LLMProvider, User, Setting, PluginCredential, ApiKey, LLMModel, CredentialDelegation]
-                # Addon models to preserve
-                addon_models = app.addon_manager.collect_preserved_models()
-                
-                all_preserved_models = core_models + addon_models
-                preserved_data = {}
-
-                for model in all_preserved_models:
-                    table_name = model.__tablename__
-                    preserved_data[table_name] = [r.__dict__ for r in model.query.all()]
-                    for record in preserved_data[table_name]:
-                        record.pop('_sa_instance_state', None)
-
-                click.echo("Dropping all tables...")
-                db.drop_all()
-                
-                click.echo("Recreating all tables from migrations...")
-                migrate_upgrade(directory=str(migrations_directory()))
-
-                click.echo("Restoring preserved data...")
-                
-                # Restore core models first (order matters for FKs)
-                restore_order_core = [
-                    'llm_providers', 'users', 'settings', 'plugin_credentials', 
-                    'api_keys', 'llm_models', 'credential_delegations'
-                ]
-                
-                # Restore core tables
-                model_map = {m.__tablename__: m for m in all_preserved_models}
-                
-                for table_name in restore_order_core:
-                    if table_name in preserved_data:
-                        model = model_map[table_name]
-                        records = preserved_data[table_name]
-                        if records:
-                            for record_data in records:
-                                db.session.add(model(**record_data))
-                            db.session.commit()
-                            click.echo(f"Restored {len(records)} records for {table_name}.")
-                
-                # Restore addon tables (order is less guaranteed here, assuming addons handle their own internal dependencies or order doesn't matter as much for these specific preserved models)
-                for table_name, records in preserved_data.items():
-                    if table_name not in restore_order_core and records:
-                        model = model_map.get(table_name)
-                        if model:
-                            for record_data in records:
-                                db.session.add(model(**record_data))
-                            db.session.commit()
-                            click.echo(f"Restored {len(records)} records for {table_name}.")
-
-                click.echo("Database reset complete. Preserved data has been restored.")
 
     @app.cli.command("nuke-db")
     def nuke_db_command():
