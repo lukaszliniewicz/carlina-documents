@@ -496,6 +496,36 @@
     }
   }
 
+  // The server refused a change because the entry is no longer what the form shows.
+  const GLOSSARY_CONFLICTS = [
+    "glossary-active-conflict",
+    "glossary-proposal-conflict",
+    "glossary-suggestion-concept",
+    "glossary-suggestion-meaning",
+    "glossary-suggestion-sense"
+  ];
+
+  async function showGlossaryFailure(caught, fallback) {
+    if (isAbortError(caught)) return;
+    if (!GLOSSARY_CONFLICTS.includes(caught?.payload?.code)) {
+      glossaryError = caught.message || fallback;
+      return;
+    }
+    glossaryLoaded = false;
+    try {
+      const payload = await workspaceClient.loadGlossary({ signal: lifecycleController.signal });
+      glossaryEntries = payload.entries;
+      glossaryProposals = payload.proposals;
+      glossarySuggestions = payload.suggestions;
+      glossaryLoaded = true;
+      glossaryError = "This term changed elsewhere. The latest version is shown; review it before editing again.";
+    } catch (reloadError) {
+      glossaryError = isAbortError(reloadError)
+        ? ""
+        : "This term changed elsewhere, and the latest glossary could not be loaded. Close and reopen this page before editing again.";
+    }
+  }
+
   async function saveGlossaryEntry(entry) {
     if (accessRole !== "owner" || glossaryBusy) return false;
     glossaryBusy = true;
@@ -509,25 +539,7 @@
       qaPayload = null;
       return true;
     } catch (caught) {
-      if (!isAbortError(caught)) {
-        if (["glossary-active-conflict", "glossary-proposal-conflict"].includes(caught?.payload?.code)) {
-          glossaryLoaded = false;
-          try {
-            const payload = await workspaceClient.loadGlossary({ signal: lifecycleController.signal });
-            glossaryEntries = payload.entries;
-            glossaryProposals = payload.proposals;
-            glossarySuggestions = payload.suggestions;
-            glossaryLoaded = true;
-            glossaryError = "This term changed elsewhere. The latest version is shown; review it before editing again.";
-          } catch (reloadError) {
-            glossaryError = isAbortError(reloadError)
-              ? ""
-              : "This term changed elsewhere, and the latest glossary could not be loaded. Close and reopen this page before editing again.";
-          }
-        } else {
-          glossaryError = caught.message || "Unable to save the glossary entry.";
-        }
-      }
+      await showGlossaryFailure(caught, "Unable to save the glossary entry.");
       return false;
     } finally {
       glossaryBusy = false;
@@ -560,7 +572,7 @@
       qaPayload = null;
       return await loadGlossary();
     } catch (caught) {
-      if (!isAbortError(caught)) glossaryError = caught.message || "Unable to resolve the glossary suggestion.";
+      await showGlossaryFailure(caught, "Unable to resolve the glossary suggestion.");
       return false;
     } finally {
       glossaryBusy = false;

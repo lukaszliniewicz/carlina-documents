@@ -934,7 +934,18 @@ def scholarly_create_glossary_suggestion(project_id: str):
     return jsonify({"suggestion": glossary_suggestion(result)}), 201
 
 
-_APPROVAL_CHOICES = ("kind", "verification", "accepted_target_forms", "concept_id", "sense")
+_APPROVAL_FIELDS = (
+    "source_term",
+    "target_term",
+    "notes",
+    "kind",
+    "verification",
+    "accepted_target_forms",
+    "concept_id",
+    "sense",
+    "expected_active_version",
+    "expected_proposal_id",
+)
 
 
 def scholarly_resolve_glossary_suggestion(project_id: str, suggestion_id: str):
@@ -943,7 +954,7 @@ def scholarly_resolve_glossary_suggestion(project_id: str, suggestion_id: str):
         return role_error
     body = _json_body_optional(
         required={"action", "expected_version"},
-        optional={"source_term", "target_term", "notes", *_APPROVAL_CHOICES},
+        optional=set(_APPROVAL_FIELDS),
         # Up to 128 accepted renderings may come with an approval.
         maximum_bytes=64 * 1024,
     )
@@ -951,17 +962,14 @@ def scholarly_resolve_glossary_suggestion(project_id: str, suggestion_id: str):
         return body
     if body["action"] not in {"approve", "reject"}:
         return _error_response("glossary-suggestion-decision", 400)
-    approved = None
-    if any(key in body for key in ("source_term", "target_term", "notes")):
-        approved = {key: body.get(key) for key in ("source_term", "target_term", "notes")}
-        approved.update({key: body[key] for key in _APPROVAL_CHOICES if key in body})
+    approved = {key: body[key] for key in _APPROVAL_FIELDS if key in body}
     result, error = _call_service(
         lambda: scholarly_review.resolve_glossary_suggestion(
             g.project,
             suggestion_id,
             body["expected_version"],
             "accepted" if body["action"] == "approve" else "rejected",
-            approved_payload=approved,
+            approved_payload=approved or None,
             actor=g.review_actor,
         ),
         mutation=True,

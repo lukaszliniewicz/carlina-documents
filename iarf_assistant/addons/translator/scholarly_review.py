@@ -3857,8 +3857,10 @@ def create_glossary_suggestion(
     return _suggestion_projection(row)
 
 
-# What the owner may state on approval beside the term itself. ``concept_id``
-# names the entry to revise, and null asks for a new one with its own ``sense``.
+# What the owner may state on approval; the suggestion supplies the rest of the
+# term. ``concept_id`` names the entry to revise, and null asks for a new one
+# with its own ``sense``. The expected version or proposal is the one that the
+# owner saw of that entry.
 _APPROVAL_FIELDS = frozenset(
     {
         "source_term",
@@ -3869,6 +3871,8 @@ _APPROVAL_FIELDS = frozenset(
         "accepted_target_forms",
         "concept_id",
         "sense",
+        "expected_active_version",
+        "expected_proposal_id",
     }
 )
 _APPROVAL_MISTAKES = frozenset(
@@ -3908,8 +3912,22 @@ def _approved_entry(
         return bare
     for entry in entries:
         if entry.concept.id == payload["concept_id"]:
+            _require_entry_as_seen(entry, payload)
             return entry
     raise ScholarlyReviewError("glossary-suggestion-concept")
+
+
+def _require_entry_as_seen(
+    entry: CurrentGlossaryEntry, payload: Mapping[str, Any]
+) -> None:
+    """Refuse an approval that would undo a change the owner has not seen."""
+
+    version = payload.get("expected_active_version")
+    if version is not None and version != entry.active_version:
+        raise ScholarlyReviewError("glossary-active-conflict")
+    proposal = payload.get("expected_proposal_id")
+    if proposal is not None and (entry.active_version or proposal != entry.revision_id):
+        raise ScholarlyReviewError("glossary-proposal-conflict")
 
 
 def _approved_usage(
@@ -3974,17 +3992,15 @@ def resolve_glossary_suggestion(
         )
     accepted_revision_id = None
     if decision == "accepted":
-        payload = dict(
-            approved_payload
-            or {
-                "source_term": _get(row, "source_term"),
-                "target_term": _get(row, "target_term"),
-                "notes": _get(row, "notes"),
-            }
-        )
+        stated = dict(approved_payload or {})
+        payload = {
+            "source_term": _get(row, "source_term"),
+            "target_term": _get(row, "target_term"),
+            "notes": _get(row, "notes"),
+            **stated,
+        }
         if (
-            not {"source_term", "target_term", "notes"} <= set(payload)
-            or set(payload) - _APPROVAL_FIELDS
+            set(payload) - _APPROVAL_FIELDS
             or ("sense" in payload and payload.get("concept_id", "") is not None)
         ):
             raise ScholarlyReviewError("glossary-suggestion-payload")
@@ -3993,7 +4009,7 @@ def resolve_glossary_suggestion(
         )
         try:
             entry = _approved_entry(source_plan, payload)
-            if entry and approved_payload is None and payload["notes"] is None:
+            if entry and "notes" not in stated and payload["notes"] is None:
                 payload["notes"] = entry.payload.notes
             glossary_payload = GlossaryPayload(
                 source_term=payload["source_term"],

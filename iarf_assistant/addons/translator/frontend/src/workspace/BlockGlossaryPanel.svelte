@@ -67,18 +67,30 @@
     }
   }
 
-  const plain = (value) => String(value || "").normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  // The server compares terms casefolded: ß as ss, and both forms of sigma alike.
+  const plain = (value) => String(value || "").trim().replace(/\s+/g, " ").toLowerCase()
+    .replace(/[^ -~]/g, (letter) => letter.toUpperCase().length > letter.length ? letter.toUpperCase().toLowerCase() : letter)
+    .replace(/ς/g, "σ");
 
   // Entries that already use this headword. A suggestion names no meaning, so
   // the owner says which of them it revises, or that it is another one.
-  function entriesFor(sourceTerm) {
-    return [...entries, ...proposals.filter((proposal) => proposal.usage)]
+  function entriesFor(sourceTerm, locked, proposed) {
+    return [...locked, ...proposed.filter((proposal) => proposal.usage)]
       .filter((item) => plain(item.source_term) === plain(sourceTerm));
   }
 
-  $: meanings = editing?.suggestion_id && canLock ? entriesFor(editing.source_term) : [];
+  const versionOf = (item) => item.proposal_id || item.active_version;
+
+  // The form holds what the chosen entry said. Once that changes, the owner chooses again.
+  $: if (editing?.chosen_version && !entriesFor(editing.source_term, entries, proposals)
+    .some((item) => item.concept_id === editing.meaning && versionOf(item) === editing.chosen_version)) {
+    editing = { ...editing, meaning: "", chosen_version: null };
+  }
+  $: meanings = editing?.suggestion_id && canLock ? entriesFor(editing.source_term, entries, proposals) : [];
+  $: senseTaken = editing?.meaning === "new"
+    && meanings.some((item) => plain((item.usage?.sense || "").normalize("NFKC")) === plain(editing.sense.normalize("NFKC")));
   $: meaningChosen = !meanings.length
-    || (editing.meaning === "new" ? Boolean(editing.sense.trim()) : meanings.some((item) => item.concept_id === editing.meaning));
+    || (editing.meaning === "new" ? Boolean(editing.sense.trim()) && !senseTaken : meanings.some((item) => item.concept_id === editing.meaning));
 
   function chooseMeaning(meaning, item) {
     // Show the entry's note too: what the form leaves out is replaced.
@@ -86,6 +98,7 @@
     editing = {
       ...editing,
       meaning,
+      chosen_version: item ? versionOf(item) : null,
       notes: [...new Set(notes)].join("\n"),
       kind: item?.usage?.kind || "term",
       verification: item?.usage?.verification || "",
@@ -124,7 +137,7 @@
       sense: "",
       suggested_notes: suggestion.notes || ""
     };
-    const same = entriesFor(suggestion.source_term).filter((item) => plain(item.target_term) === plain(suggestion.target_term));
+    const same = entriesFor(suggestion.source_term, entries, proposals).filter((item) => plain(item.target_term) === plain(suggestion.target_term));
     if (same.length === 1) chooseMeaning(same[0].concept_id, same[0]);
   }
 
@@ -159,7 +172,7 @@
   async function submit(event) {
     event.preventDefault();
     if (busy || (!canLock && !canSuggest) || !editing || !meaningChosen) return;
-    const { meaning, sense, suggested_notes: _suggestedNotes, ...fields } = editing;
+    const { meaning, sense, suggested_notes: _suggestedNotes, chosen_version: _chosenVersion, ...fields } = editing;
     const payload = {
       ...fields,
       source_term: editing.source_term.trim(),
@@ -175,10 +188,13 @@
       verification: canLock && editing.verification ? editing.verification : undefined
     };
     if (editing.suggestion_id) {
-      delete payload.concept_id;
-      if (meanings.length) {
-        payload.concept_id = meaning === "new" ? null : meaning;
-        if (meaning === "new") payload.sense = sense.trim();
+      const chosen = meanings.find((item) => item.concept_id === meaning);
+      payload.concept_id = chosen ? chosen.concept_id : null;
+      if (chosen) {
+        payload.expected_active_version = chosen.active_version || 0;
+        payload.expected_proposal_id = chosen.proposal_id || null;
+      } else if (meanings.length) {
+        payload.sense = sense.trim();
       }
     }
     const saved = editing.suggestion_id
@@ -204,7 +220,7 @@
       </p>
       <div class="panel-body">
       <div class="panel-intro">
-        <p>Locked terms are binding in every translation run. A run under way keeps the ones it started with: terms you lock meanwhile reach its later batches, and changes to a locked term wait for the next run. Suggestions are advice until you approve them.</p>
+        <p>Locked terms are binding in every translation run. A run under way keeps the ones it started with, so changes to those wait for the next run. Terms you lock meanwhile reach its later batches. Suggestions are advice until you approve them.</p>
         {#if canLock || canSuggest}
           <button type="button" class="btn" disabled={busy || !loaded} on:click={beginNew}>{canLock ? "Add term" : "Suggest term"}</button>
         {/if}
@@ -233,7 +249,7 @@
               {#each meanings as item (item.concept_id)}
                 <label>
                   <input type="radio" name="meaning" checked={editing.meaning === item.concept_id} on:change={() => chooseMeaning(item.concept_id, item)} />
-                  <span>{plain(item.target_term) === plain(editing.target_term) ? "Keep" : "Replace"} <strong>{item.target_term}</strong> ({item.usage?.sense || "general sense"})</span>
+                  <span>{item.target_term === editing.target_term.trim() ? "Keep" : "Replace"} <strong>{item.target_term}</strong> ({item.usage?.sense || "general sense"})</span>
                 </label>
               {/each}
               <label>
@@ -245,6 +261,7 @@
                   <span>Meaning <small>A few words that tell it apart</small></span>
                   <input bind:value={editing.sense} required maxlength="1000" />
                 </label>
+                {#if senseTaken && editing.sense.trim()}<p class="form-hint">This meaning is already listed above.</p>{/if}
               {/if}
             </fieldset>
           {/if}

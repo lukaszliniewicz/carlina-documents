@@ -132,9 +132,10 @@ class _Glossary:
         )
         db.session.commit()
 
-    def approve(self, index=0, **choices):
+    def approve(self, index=0, only=False, **choices):
         row = self.page()["suggestions"][index]
-        payload = {key: row[key] for key in ("source_term", "target_term", "notes")}
+        stated = () if only else ("source_term", "target_term", "notes")
+        payload = {key: row[key] for key in stated}
         result = self.act(
             self.project,
             _scholarly_review.resolve_glossary_suggestion,
@@ -274,6 +275,14 @@ def test_a_run_keeps_the_locked_terms_it_started_with(run, owner):
         later.append(packet)
     assert len(later) >= 2
     assert all("akapit" in packet and "ustep" not in packet for packet in later)
+
+
+def test_a_term_locked_during_a_run_brings_its_accepted_forms(run, owner):
+    run.packet()
+    _lock(run, owner, accepted_target_forms=["ust\u0119p"])
+    packet = run.packet()
+    assert "akapit" in packet
+    assert "ust\u0119p" in packet
 
 
 def _setup_client(run):
@@ -433,6 +442,52 @@ def test_an_approval_can_add_a_second_meaning(glossary):
         "source_forms": ["Gemeinde"],
         "accepted_target_forms": ["municipalities"],
     }
+
+
+def test_an_approval_knows_a_meaning_in_another_notation(glossary):
+    glossary.save(_curated(sense="caf\u00e9"))
+    glossary.research(("Gemeinde", "municipality", None, 0))
+    with pytest.raises(_scholarly_review.ScholarlyReviewError) as refused:
+        glossary.approve(concept_id=None, sense="Cafe\u0301")
+    assert refused.value.code == "glossary-suggestion-sense"
+
+
+def test_an_approval_is_refused_when_the_entry_changed_meanwhile(glossary):
+    (entry,) = glossary.save(_curated())
+    seen = glossary.page()["proposals"][0]
+    glossary.research(("Gemeinde", "congregation", None, 0))
+    glossary.save(
+        _curated(
+            verification="unverified",
+            concept_id=entry["concept_id"],
+            expected_revision=entry["revision"],
+        ),
+        key="two",
+    )
+    choices = {"concept_id": entry["concept_id"], "verification": "verified"}
+    with pytest.raises(_scholarly_review.ScholarlyReviewError) as refused:
+        glossary.approve(**choices, expected_proposal_id=seen["proposal_id"])
+    assert refused.value.code == "glossary-proposal-conflict"
+    db.session.rollback()
+
+    current = glossary.page()["proposals"][0]
+    glossary.approve(**choices, expected_proposal_id=current["proposal_id"])
+    glossary.research(("Gemeinde", "parish", None, 0), key="second")
+    with pytest.raises(_scholarly_review.ScholarlyReviewError) as refused:
+        glossary.approve(**choices, expected_active_version=0)
+    assert refused.value.code == "glossary-active-conflict"
+    db.session.rollback()
+    glossary.approve(**choices, expected_active_version=1)
+    assert [entry["target_term"] for entry in glossary.entries().values()] == ["parish"]
+
+
+def test_an_approval_may_state_only_what_it_changes(glossary):
+    (entry,) = glossary.save(_curated())
+    glossary.research(("Gemeinde", "congregation", "from research", 0))
+    glossary.approve(only=True, verification="unverified")
+    approved = glossary.entries()[entry["concept_id"]]
+    assert approved["verification"] == "unverified"
+    assert approved["notes"] == "from research"
 
 
 def test_an_approval_refuses_a_concept_of_another_term(glossary):

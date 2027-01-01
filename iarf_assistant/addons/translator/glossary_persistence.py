@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -1187,6 +1188,7 @@ class CurrentGlossaryEntry:
     concept: TranslationGlossaryConcept
     payload: GlossaryPayload
     active_version: int
+    revision_id: str
 
     @property
     def curated(self) -> bool:
@@ -1199,7 +1201,10 @@ class CurrentGlossaryEntry:
 
 
 def normalized_sense(value: object) -> str:
-    return " ".join(str(value).casefold().split())
+    """Compare senses as the working glossary does; nothing stored depends on it."""
+
+    text = unicodedata.normalize("NFKC", str(value))
+    return " ".join(text.casefold().split())
 
 
 def current_glossary_entries_for_term(
@@ -1235,6 +1240,7 @@ def current_glossary_entries_for_term(
                     concept=concept,
                     payload=payload,
                     active_version=active.version if active is not None else 0,
+                    revision_id=revision.id,
                 )
             )
     return tuple(entries)

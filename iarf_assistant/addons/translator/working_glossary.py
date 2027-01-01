@@ -633,6 +633,9 @@ def build_glossary_slot(record: Any, plan: Any, window: Any, *,
                 item["kind"] = entry["kind"]
             if entry.get("verification") is not None:
                 item["verification"] = entry["verification"]
+            # The baseline shows them for a locked term, so this has to as well.
+            if entry["authority"] == "human_locked" and entry["accepted_target_forms"]:
+                item["accepted_target_forms"] = entry["accepted_target_forms"]
             selected.append(item)
     if not selected:
         return None

@@ -90,9 +90,9 @@ describe("BlockGlossaryPanel", () => {
   describe("approving a suggestion for a term that is already there", () => {
     const usage = { sense: "religious", match_policy: "exact", source_forms: ["Gemeinde"], accepted_target_forms: ["congregations"], observations: [], provenance: "agent", kind: "name", verification: "verified" };
     const proposal = { proposal_id: "p-1", concept_id: "c-1", source_term: "Gemeinde", target_term: "congregation", notes: "As in the charter.", scope: "document", proposed_at: null, usage };
-    const open = async (target_term, proposals = [proposal]) => {
+    const open = async (target_term, proposals = [proposal], source_term = "gemeinde") => {
       const onResolveSuggestion = vi.fn().mockResolvedValue(true);
-      const suggestion = { id: "s-1", version: 1, source_term: "gemeinde", target_term, notes: "Seen in chapter 2.", state: "pending", created_at: "", author: { type: "external", label: "Research" } };
+      const suggestion = { id: "s-1", version: 1, source_term, target_term, notes: "Seen in chapter 2.", state: "pending", created_at: "", author: { type: "external", label: "Research" } };
       const view = render(BlockGlossaryPanel, { props: { entries: [], proposals, suggestions: [suggestion], loaded: true, accessRole: "owner", onResolveSuggestion } });
       await fireEvent.click(view.getAllByRole("button", { name: "Review" })[0]);
       const approve = view.getByRole("button", { name: "Approve term" });
@@ -100,7 +100,7 @@ describe("BlockGlossaryPanel", () => {
     };
 
     it("keeps the entry with the same translation and what it says", async () => {
-      const { view, approve, sent } = await open("Congregation");
+      const { view, approve, sent } = await open("congregation");
       expect(view.getByRole("radio", { name: "Keep congregation (religious)" }).checked).toBe(true);
       expect(view.getByLabelText("Verification").value).toBe("verified");
       await fireEvent.click(approve);
@@ -115,12 +115,48 @@ describe("BlockGlossaryPanel", () => {
       await fireEvent.click(view.getByRole("radio", { name: "Replace congregation (religious)" }));
       expect(approve.disabled).toBe(false);
       await fireEvent.click(approve);
-      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", target_term: "municipality" }));
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", target_term: "municipality", expected_active_version: 0, expected_proposal_id: "p-1" }));
+    });
+
+    it("calls another spelling of the translation a replacement", async () => {
+      const { view, approve, sent } = await open("Congregation");
+      expect(view.getByRole("radio", { name: "Replace congregation (religious)" }).checked).toBe(true);
+      await fireEvent.click(approve);
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", target_term: "Congregation" }));
+    });
+
+    it("finds the term in the same spellings as the server", async () => {
+      for (const [entry, suggested] of [["Straße", "STRASSE"], ["ΟΔΟΣ", "οδος"], ["ﬁn", "FIN"]]) {
+        const { view } = await open("road", [{ ...proposal, source_term: entry }], suggested);
+        expect(view.getByRole("radio", { name: "Replace congregation (religious)" })).toBeTruthy();
+        view.unmount();
+      }
+      const { view } = await open("road", [{ ...proposal, source_term: "ısı" }], "isi");
+      expect(view.queryByRole("radio")).toBeNull();
+    });
+
+    it("offers an entry that appears while the form is open", async () => {
+      const { view, approve } = await open("municipality", []);
+      expect(view.queryByRole("radio")).toBeNull();
+      await view.rerender({ entries: [{ ...proposal, proposal_id: undefined, active_version: 1 }] });
+      expect(view.getByRole("radio", { name: "Replace congregation (religious)" })).toBeTruthy();
+      expect(approve.disabled).toBe(true);
+    });
+
+    it("asks again when the chosen entry changed meanwhile", async () => {
+      const { view, approve } = await open("municipality");
+      await fireEvent.click(view.getByRole("radio", { name: "Replace congregation (religious)" }));
+      await view.rerender({ proposals: [{ ...proposal, proposal_id: "p-2", target_term: "parish" }] });
+      expect(view.getByRole("radio", { name: "Replace parish (religious)" }).checked).toBe(false);
+      expect(approve.disabled).toBe(true);
     });
 
     it("adds another meaning once it has a label", async () => {
       const { view, approve, sent } = await open("municipality");
       await fireEvent.click(view.getByRole("radio", { name: "Add another meaning" }));
+      expect(approve.disabled).toBe(true);
+      await fireEvent.input(view.getByRole("textbox", { name: /^Meaning/ }), { target: { value: "Religious" } });
+      expect(view.getByText("This meaning is already listed above.")).toBeTruthy();
       expect(approve.disabled).toBe(true);
       await fireEvent.input(view.getByRole("textbox", { name: /^Meaning/ }), { target: { value: " administrative " } });
       await fireEvent.click(approve);
@@ -131,7 +167,8 @@ describe("BlockGlossaryPanel", () => {
       const { view, approve, sent } = await open("municipality", [{ ...proposal, usage: undefined }]);
       expect(view.queryByRole("radio")).toBeNull();
       await fireEvent.click(approve);
-      expect(sent()).not.toHaveProperty("concept_id");
+      // Null asks for a new entry, so the server refuses if there is one by now.
+      expect(sent().concept_id).toBeNull();
     });
   });
 });

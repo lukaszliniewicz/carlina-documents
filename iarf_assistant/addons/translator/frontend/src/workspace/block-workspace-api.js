@@ -473,7 +473,7 @@ export function createBlockWorkspaceClient(client, projectId) {
         throw new Error("Choose a valid glossary suggestion action.");
       }
       const choices = {};
-      for (const key of ["kind", "verification", "accepted_target_forms", "concept_id", "sense"]) {
+      for (const key of ["kind", "verification", "accepted_target_forms", "concept_id", "sense", "expected_active_version", "expected_proposal_id"]) {
         if (entry?.[key] !== undefined) choices[key] = entry[key];
       }
       return client.fetchJson(`/addons/translator/api/projects/${encodedProjectId}/glossary-suggestions/${encodeURIComponent(suggestionId)}/resolve`, {

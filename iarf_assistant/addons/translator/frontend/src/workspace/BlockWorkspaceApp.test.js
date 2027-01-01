@@ -851,8 +851,37 @@ describe("BlockWorkspaceApp presentation", () => {
       target_term: "Merkawa",
       notes: "Reviewer proposal.",
       kind: "term",
-      accepted_target_forms: []
+      accepted_target_forms: [],
+      concept_id: null
     });
+  });
+
+  it("shows the latest glossary when the entry of a suggestion changed elsewhere", async () => {
+    const suggestion = { id: "suggestion-1", version: 1, source_term: "Merkabah", target_term: "Merkawa", notes: null, state: "pending", created_at: "2026-09-05T07:00:00Z", author: { type: "external", label: "Research" } };
+    const entry = (target_term, active_version) => ({
+      concept_id: "concept-1", active_version, source_term: "Merkabah", target_term, notes: null, scope: "document", updated_at: "2026-09-05T07:01:00Z",
+      usage: { sense: "", match_policy: "exact", source_forms: ["Merkabah"], accepted_target_forms: [], observations: [], provenance: "human-owner", kind: "term", verification: null }
+    });
+    let reads = 0;
+    vi.stubGlobal("fetch", vi.fn((url, options = {}) => {
+      const value = String(url);
+      if (value.includes("/block-workspace")) return Promise.resolve(jsonResponse(workspace(verifiedBlock())));
+      if (value.endsWith("/resolve") && options.method === "POST") {
+        return Promise.resolve(jsonResponse({ error: "glossary-active-conflict", code: "glossary-active-conflict" }, 409));
+      }
+      if (value.includes("/block-glossary")) {
+        reads += 1;
+        return Promise.resolve(jsonResponse({ contract: "translator-block-glossary-v3", project_id: "project-1", source_plan_id: "plan-1", entries: [reads === 1 ? entry("Chariot", 1) : entry("Throne", 2)], proposals: [], suggestions: [suggestion] }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    const view = render(BlockWorkspaceApp, { props: { project: { id: "project-1", name: "Blocks", engine_contract: "document-block-v1" }, bootstrapData: { projectId: "project-1" } } });
+    await fireEvent.click(await view.findByRole("button", { name: /^Glossary/ }));
+    await fireEvent.click(await view.findByRole("button", { name: "Review" }));
+    await fireEvent.click(view.getByRole("radio", { name: "Replace Chariot (general sense)" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approve term" }));
+    await waitFor(() => expect(view.getByRole("radio", { name: "Replace Throne (general sense)" }).checked).toBe(false));
+    expect(view.container.textContent).toContain("This term changed elsewhere.");
   });
 });
 

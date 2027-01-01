@@ -6,9 +6,9 @@
     "run",
     "build"
   ],
-  "built_at": "2027-01-01T03:33:53Z",
+  "built_at": "2027-01-01T04:38:15Z",
   "frontend_api_range": "^1.0",
-  "lockfile_hash": "4d9f71c349b8583611052cc777786eb1ee0048cf5cc42e31d761a753525f7b46",
+  "lockfile_hash": "4862ca45d622f0018bc0aa7603ef1fba74cdb70d59af27c80de95806ee346a2c",
   "lockfile_paths": [
     "@workspace/package-lock.json"
   ],
@@ -17,7 +17,7 @@
     "static/dist/workspace.css"
   ],
   "schema_version": 3,
-  "source_hash": "0a47ea74fef2668a7312de1b38cc6dc2d112c7df57d61812dbebce54e67d975d",
+  "source_hash": "e8f1365061326df6951211624d44b6c043cec933c53f18987df7b8fbf0619575",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",

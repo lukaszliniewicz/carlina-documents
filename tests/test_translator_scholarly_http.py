@@ -348,18 +348,28 @@ def test_an_approval_forwards_only_what_the_owner_stated(app, project, monkeypat
         "accepted_target_forms": ["municipalities"],
         "concept_id": None,
         "sense": "administrative",
+        "expected_active_version": 1,
+        "expected_proposal_id": None,
     }
     url = f"/addons/translator/api/projects/{PROJECT_ID}/glossary-suggestions/s-1/resolve"
     with patch.object(http, "current_user", SimpleNamespace(is_authenticated=True, id=7)):
         client = app.test_client()
-        for extra, status in ((choices, 200), ({}, 200), ({"state": "x"}, 400)):
+        stated = {**term, **choices}
+        one = {"verification": "coined"}
+        for extra, status in (
+            (stated, 200),
+            (term, 200),
+            (one, 200),
+            ({}, 200),
+            ({"state": "x"}, 400),
+        ):
             response = client.post(
                 url,
-                json={"action": "approve", "expected_version": 1, **term, **extra},
+                json={"action": "approve", "expected_version": 1, **extra},
                 headers=_origin_headers(),
             )
             assert response.status_code == status, response.get_json()
-    assert received == [{**term, **choices}, term]
+    assert received == [stated, term, one, None]
 
 
 def test_viewer_can_inspect_redacted_research_conclusions(app, project, monkeypatch):
