@@ -155,6 +155,7 @@ export type EditableMetadataForm = {
 
 export type DocumentSettings = {
   mcp_recovery?: { reason?: { error_code?: string } };
+  mcp_page_batch_protocol?: string;
   engine_id?: string;
   parsing_model?: string;
   metadata_model?: string;
@@ -176,6 +177,7 @@ export type ProcessedDocument = {
   status: string;
   settings?: DocumentSettings | null;
   error_message?: string | null;
+  finished_version_kept?: boolean;
   source_available?: boolean;
   created_at: string;
   updated_at?: string | null;
@@ -214,6 +216,13 @@ export type ProjectRun = {
   started_at?: string | null;
   completed_at?: string | null;
   documents?: ProjectRunDocument[];
+  skipped_documents?: SkippedDocument[];
+};
+
+export type SkippedDocument = {
+  id: string;
+  filename: string;
+  reason: string;
 };
 
 export type ProjectDocument = {

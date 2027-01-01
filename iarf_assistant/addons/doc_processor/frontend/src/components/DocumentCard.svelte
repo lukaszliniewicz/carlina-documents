@@ -12,6 +12,7 @@
   export let canMoveDown = false;
   export let removable = false;
   export let showDelete = true;
+  export let note = "";
 
   type OverflowAction = "moveUp" | "moveDown" | "export" | "pdfPreview" | "reviewImages" | "stop" | "remove" | "delete";
 
@@ -49,7 +50,9 @@
     (status === "missing_source" ? "Source file missing." : "") ||
     (status === "error" ? "Extraction error." : "");
   $: isCompleted = status === "completed" || status === "completed_with_errors";
+  $: canRestore = Boolean(document.finished_version_kept) && !["processing", "pausing"].includes(status);
   $: hasOverflowActions =
+    canRestore ||
     canMoveUp ||
     canMoveDown ||
     isCompleted ||
@@ -107,6 +110,7 @@
       <span class="dp-status-badge {tone}">{formatStatusLabel(status)}</span>
       <span>{formatDate(document.created_at)}</span>
       <MetricPills settings={document.settings} />
+      {#if note && !isCompleted}<span>{note}</span>{/if}
     </div>
   </div>
 
@@ -201,6 +205,12 @@
                 <Icon name="file" size={15} /> Preview original PDF
               </button>
             {/if}
+          {/if}
+
+          {#if canRestore}
+            <button class="button" type="button" on:click={() => triggerOverflowAction("stop")}>
+              <Icon name="refresh" size={15} /> Bring back finished version
+            </button>
           {/if}
 
           {#if (status === "processing" || status === "pausing") && document.settings?.engine_id === "llm_vision"}

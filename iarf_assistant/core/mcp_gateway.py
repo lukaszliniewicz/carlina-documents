@@ -953,6 +953,7 @@ def _create_document_execution(
     executor_profile: ExecutorProfile | None = None,
     batch_plan: Mapping[str, Any] | None = None,
     restart_from_scratch: bool = False,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     from ..addons.doc_processor.mcp_execution import start_mcp_execution
 
@@ -971,6 +972,7 @@ def _create_document_execution(
         executor_profile=executor_profile,
         batch_plan=batch_plan,
         restart_from_scratch=restart_from_scratch,
+        expected_revision=expected_revision,
     )
 
 
@@ -1096,6 +1098,7 @@ def _register_product_tools(
         executor_profile: ExecutorProfile | None = None,
         batch_plan: Mapping[str, Any] | None = None,
         restart_from_scratch: bool = False,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         return _create_document_execution(
             app,
@@ -1105,6 +1108,7 @@ def _register_product_tools(
             executor_profile=executor_profile,
             batch_plan=batch_plan,
             restart_from_scratch=restart_from_scratch,
+            expected_revision=expected_revision,
         )
 
     def normalize_document_executor_profile(

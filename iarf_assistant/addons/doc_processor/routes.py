@@ -55,6 +55,20 @@ from .image_crops import (
     retain_source_png,
     upload_url,
 )
+from .document_runs import (
+    FINISHED,
+    RUNNING,
+    STARTABLE,
+    STOPPABLE,
+    busy_reason,
+    has_finished_version,
+    lock_in_status,
+    lock_unchanged,
+    release_execution,
+    stop_document,
+    uses_passive_models,
+    without_passive_models,
+)
 from .image_crops import (
     build_page_image_payload as _build_pending_page_image_payload,
 )
@@ -1692,6 +1706,25 @@ def _has_pdf_recovery_state(document: ProcessedDocument) -> bool:
     )
 
 
+def _own_model_settings(document: ProcessedDocument) -> dict:
+    """Copy the settings, with a model for a document that only agents have read."""
+
+    if not uses_passive_models(document.settings):
+        return deepcopy(dict(document.settings or {}))
+    from ...core.model_router import ModelRouter
+
+    return without_passive_models(
+        document.settings,
+        ModelRouter.get_model_for_tier("medium", current_user.id),
+    )
+
+
+def _status_conflict(document: ProcessedDocument, message: str):
+    """Refuse an action that the document's present status does not allow."""
+
+    return jsonify({"error": message, "status": document.status}), 409
+
+
 def _retry_settings_with_explicit_overrides(
     document: ProcessedDocument,
     data: dict,
@@ -1705,7 +1738,7 @@ def _retry_settings_with_explicit_overrides(
     dictionary so runtime markers and future opaque settings survive.
     """
 
-    stored = deepcopy(dict(document.settings or {}))
+    stored = _own_model_settings(document)
     explicit = {
         key: value for key, value in data.items() if key in _RETRY_SETTINGS_KEYS
     }
@@ -3130,6 +3163,18 @@ def delete_document(document_id):
     return jsonify({"success": True})
 
 
+def _begin_processing(document: ProcessedDocument, settings: dict) -> None:
+    """Store a locked document as processing, with a claim for the job to come."""
+
+    document.settings = {
+        **settings,
+        "enqueue_claim": {"token": uuid.uuid4().hex, "created_at": time.time()},
+    }
+    flag_modified(document, "settings")
+    document.status = "processing"
+    db.session.commit()
+
+
 @blueprint.route("/api/documents/<document_id>/process", methods=["POST"])
 @login_required
 def process_document(document_id):
@@ -3245,6 +3290,13 @@ def process_document(document_id):
     if document.status == "reviewing_images":
         return jsonify({"error": "Document is waiting for image review."}), 409
 
+    if document.status in FINISHED:
+        return _status_conflict(
+            document,
+            "This document is finished. Processing it again would replace its text "
+            "and your corrections.",
+        )
+
     # Do not mutate settings/status or enqueue work for stale records.  The
     # canonical uploads root is independent of the installed package root.
     source_path = _resolve_local_path(document.file_path)
@@ -3259,10 +3311,17 @@ def process_document(document_id):
         # In particular, ignore browser model/options submitted by a refreshed
         # page so an interrupted run cannot silently change model halfway
         # through its page sequence.
-        candidate_settings, _ = (
-            (deepcopy(dict(document.settings or {})), False)
-            if resumable_pdf or recovery_pdf
-            else _retry_settings_with_explicit_overrides(document, data)
+        if not (resumable_pdf or recovery_pdf):
+            choices = data
+        elif uses_passive_models(document.settings):
+            # An agent read the saved pages, so the model is still open.
+            choices = {
+                key: data[key] for key in ("parsing_model", "metadata_model") if key in data
+            }
+        else:
+            choices = {}
+        candidate_settings, _ = _retry_settings_with_explicit_overrides(
+            document, choices
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -3276,14 +3335,13 @@ def process_document(document_id):
     if model_error:
         return jsonify({"error": model_error}), 400
 
+    if not lock_unchanged(document):
+        return _status_conflict(document, "This document has just been started.")
     document.settings = candidate_settings
-    document.settings["enqueue_claim"] = {
-        "token": uuid.uuid4().hex,
-        "created_at": time.time(),
-    }
-    flag_modified(document, "settings")
-    document.status = "processing"
-    db.session.commit()
+    if document.status == "cancelled":
+        # Stop used to leave the run of an agent open behind a cancelled document.
+        release_execution(document)
+    _begin_processing(document, document.settings)
 
     from iarf_assistant.addons.doc_processor.project_service import (
         attach_manual_review_job,
@@ -3602,6 +3660,10 @@ def set_pdf_crop(document_id):
     document = ProcessedDocument.query.filter_by(
         id=document_id, user_id=current_user.id
     ).first_or_404()
+    if document.status not in STARTABLE | {"needs_cropping"}:
+        return _status_conflict(
+            document, "This document is no longer waiting for its crop review."
+        )
     data = request.get_json(silent=True) or {}
     crop_box = _sanitize_crop_box(data.get("crop_box"))
     raw_crop_boxes = (
@@ -3638,22 +3700,21 @@ def set_pdf_crop(document_id):
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
-    if document.settings is None:
-        document.settings = {}
-    document.settings["crop_box"] = crop_box
-    document.settings["crop_boxes"] = crop_boxes
-    pdf_options = dict(document.settings.get("pdf_options", {}) or {})
+    settings = _own_model_settings(document)
+    settings["crop_box"] = crop_box
+    settings["crop_boxes"] = crop_boxes
+    pdf_options = dict(settings.get("pdf_options", {}) or {})
     pdf_options["excluded_pages"] = excluded_pages
     pdf_options["metadata_review_applied"] = True
     if pdf_options.get("metadata_exclude_flagged_pages"):
         pdf_options["metadata_exclude_flagged_pages"] = False
     if pdf_options.get("metadata_delete_flagged_pages"):
         pdf_options["metadata_delete_flagged_pages"] = False
-    document.settings["pdf_options"] = pdf_options
-    document.settings["engine_id"] = "llm_vision"
-    flag_modified(document, "settings")
-    document.status = "processing"
-    db.session.commit()
+    settings["pdf_options"] = pdf_options
+    settings["engine_id"] = "llm_vision"
+    if not lock_unchanged(document):
+        return _status_conflict(document, "This document has just been started.")
+    _begin_processing(document, settings)
 
     payload = {"document_id": document.id, "engine_id": "llm_vision"}
     from iarf_assistant.addons.doc_processor.project_service import (
@@ -3674,6 +3735,8 @@ def set_pdf_crop(document_id):
         return jsonify(
             {"error": "Processing is temporarily unavailable. Please try again."}
         ), 503
+
+    _persist_active_job_marker(document.id, job_id)
 
     if entry_id:
         from iarf_assistant.addons.doc_processor.project_service import (
@@ -3706,6 +3769,10 @@ def update_pdf_images(document_id):
     source_path = _resolve_local_path(document.file_path)
     if source_path is None or not source_path.is_file():
         return jsonify({"error": "Source file missing."}), 409
+    if document.status not in STARTABLE | {"reviewing_images"}:
+        return _status_conflict(
+            document, "This document is no longer waiting for its picture review."
+        )
     state = (document.settings or {}).get("pdf_state", {})
     if not _has_resumable_pdf_state(document):
         return jsonify(
@@ -3735,10 +3802,12 @@ def update_pdf_images(document_id):
         except ImageReviewError as exc:
             return jsonify({"error": f"Page {idx + 1}: {exc}"}), 400
 
-    document.settings["pdf_state"]["html_parts"] = reviewed_parts
-    flag_modified(document, "settings")
-    document.status = "processing"
-    db.session.commit()
+    if not lock_unchanged(document):
+        return _status_conflict(document, "This review has already been saved.")
+    _begin_processing(
+        document,
+        {**document.settings, "pdf_state": {**state, "html_parts": reviewed_parts}},
+    )
 
     payload = {"document_id": document.id}
     from iarf_assistant.addons.doc_processor.project_service import (
@@ -3759,6 +3828,8 @@ def update_pdf_images(document_id):
         return jsonify(
             {"error": "Processing is temporarily unavailable. Please try again."}
         ), 503
+
+    _persist_active_job_marker(document.id, job_id)
 
     if entry_id:
         from iarf_assistant.addons.doc_processor.project_service import (
@@ -4628,8 +4699,17 @@ def control_document_processing(document_id):
     if action not in ["pause", "stop"]:
         return jsonify({"error": "Invalid action."}), 400
 
+    if action == "stop" and document.status == "cancelled":
+        return jsonify({"success": True, "action": "stop", "idempotent": True})
+    allowed = RUNNING | {"suspended"}
+    if action == "stop":
+        # Stopping also gives up a failed run that was to replace a finished version.
+        allowed = STOPPABLE | ({"error"} if has_finished_version(document) else set())
+    if document.status not in allowed:
+        return _status_conflict(document, "This document is not being processed.")
+
     queue = _get_task_queue()
-    job_id = document.settings.get("active_job_id")
+    job_id = (document.settings or {}).get("active_job_id")
 
     if action == "pause":
         execution_id = (document.settings or {}).get("mcp_execution_id")
@@ -4653,6 +4733,8 @@ def control_document_processing(document_id):
                 return jsonify({"success": True, "action": "pause"})
         if job_id:
             queue.set_status(job_id, {"status": "pausing", "pause_requested": True})
+        if not lock_in_status(document, RUNNING):
+            return _status_conflict(document, "This document is not being processed.")
         if not document.settings:
             document.settings = {}
         document.settings["progress_msg"] = "Pausing processing..."
@@ -4666,11 +4748,9 @@ def control_document_processing(document_id):
             queue.request_cancel(
                 job_id, requested_by=current_user.id, reason="User requested stop"
             )
-        if not document.settings:
-            document.settings = {}
-        document.settings["progress_msg"] = "Stopping..."
-        document.status = "cancelled"
-        flag_modified(document, "settings")
+        if not lock_in_status(document, allowed):
+            return _status_conflict(document, "This document is not being processed.")
+        stop_document(document, "Stopping...")
         db.session.commit()
         return jsonify({"success": True, "action": "stop"})
 
@@ -4896,6 +4976,7 @@ def start_project_run(project_id):
     from iarf_assistant.addons.doc_processor.project_service import (
         build_effective_settings,
         schedule_project_run,
+        skip_entry,
     )
 
     project = DocumentProject.query.filter_by(
@@ -4946,6 +5027,38 @@ def start_project_run(project_id):
             {"error": "Missing source files", "missing_documents": missing_docs}
         ), 409
 
+    planned = []
+    skipped = []
+    for proj_doc in project.documents:
+        document = proj_doc.document
+        if document.status in FINISHED:
+            planned.append((document, "completed", {}, None))
+            continue
+        reason = busy_reason(document)
+        if reason is not None:
+            skipped.append(
+                {"id": document.id, "filename": document.filename, "reason": reason}
+            )
+            planned.append((document, "cancelled", {}, reason))
+            continue
+        try:
+            effective_settings = build_effective_settings(
+                _own_model_settings(document),
+                proj_doc.settings_overrides,
+                user=current_user,
+            )
+        except ValueError as exc:
+            return jsonify({"error": f"{document.filename}: {exc}"}), 400
+        planned.append((document, "queued", effective_settings, None))
+    if skipped and not any(status == "queued" for _, status, _, _ in planned):
+        return jsonify(
+            {
+                "error": "There is nothing to process: every other document in this "
+                "project is busy or waiting for you.",
+                "skipped_documents": skipped,
+            }
+        ), 409
+
     project_settings = project.settings if isinstance(project.settings, dict) else {}
     concurrency_limit = _normalize_project_concurrency(
         project_settings.get("document_concurrency", 2)
@@ -4960,27 +5073,16 @@ def start_project_run(project_id):
     db.session.add(run)
     db.session.flush()
 
-    for position, proj_doc in enumerate(project.documents):
-        document = proj_doc.document
-        effective_settings = build_effective_settings(
-            document.settings,
-            proj_doc.settings_overrides,
-            user=current_user,
-        )
-        initial_status = (
-            "completed"
-            if document.status in {"completed", "completed_with_errors"}
-            else "queued"
-        )
+    for position, (document, status, settings, reason) in enumerate(planned):
         run_doc = ProjectRunDocument(
             run_id=run.id,
             document_id=document.id,
             position=position,
-            status=initial_status,
-            effective_settings=effective_settings,
+            status=status,
+            effective_settings=settings,
         )
-        if initial_status == "completed":
-            run_doc.completed_at = utc_now_db()
+        if status != "queued":
+            skip_entry(run_doc, reason)
         db.session.add(run_doc)
 
     db.session.commit()
@@ -4990,7 +5092,7 @@ def start_project_run(project_id):
     schedule_project_run(run.id, queue)
     db.session.commit()
 
-    return jsonify(run.to_dict()), 201
+    return jsonify({**run.to_dict(), "skipped_documents": skipped}), 201
 
 
 @blueprint.route("/api/project-runs/<run_id>/control", methods=["POST"])
@@ -5059,10 +5161,17 @@ def control_project_run(run_id):
                 reason="User requested project stop",
             )
         if entry.status in {"queued", "needs_cropping", "reviewing_images"}:
+            # A queued entry has no claim yet on a document that others work on.
+            was_waiting = entry.status != "queued"
             entry.status = "cancelled"
             entry.completed_at = entry.completed_at or now
-            if entry.document:
-                entry.document.status = "cancelled"
+            document = entry.document
+            if (
+                document is not None
+                and document.status not in FINISHED
+                and (was_waiting or busy_reason(document) is None)
+            ):
+                document.status = "cancelled"
     db.session.commit()
     refreshed = refresh_project_run(run.id)
     return jsonify(refreshed.to_dict() if refreshed else run.to_dict())

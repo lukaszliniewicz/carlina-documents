@@ -70,6 +70,13 @@ from iarf_assistant.core.worker_runtime import build_worker_node, run_worker_nod
 from iarf_assistant.extensions import db
 from iarf_assistant.llm_service import LLMService
 from ...core.task_queue import JobRetryLaterError
+from .document_runs import (
+    FINISHED,
+    FINISHED_VERSION,
+    has_finished_version,
+    keep_chosen_models,
+    lock_unless_finished,
+)
 from .page_batch_response import PageBatchValidationError
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
 from .performance_metrics import safe_preparation_timings
@@ -86,6 +93,7 @@ _EXTRACTION_ISSUES_POLICY = "issues-v1"
 _EXTRACTION_ISSUES_CHECKPOINT_KEY = "extraction_issues_checkpoint"
 _EXTRACTION_ISSUES_CHECKPOINT_SCHEMA = "doc-processor-extraction-issues-v1"
 _MAX_EXTRACTION_ISSUES_TOTAL = 10_000
+_ENDED = FINISHED | {"cancelled"}
 
 worker = build_worker_node("doc_processor", idle_timeout=60)
 
@@ -510,6 +518,8 @@ def _make_document_progress_callback(doc: ProcessedDocument, task_queue, job_id:
             )
         if _reserve_passive_write(doc, job_id):
             db.session.refresh(doc)
+        elif doc.status in _ENDED:
+            return  # Stopped meanwhile: leave the document as it is.
         doc.settings = doc.settings or {}
         doc.settings["progress"] = normalized_pct
         doc.settings["progress_msg"] = msg
@@ -795,6 +805,9 @@ def _store_semantic_output(
     """Establish canonical output before Markdown/knowledge synchronization."""
 
     repairs: tuple[ReferenceRepair, ...] = ()
+    if not completed and has_finished_version(doc):
+        # Part of a new reading never replaces the finished one.
+        return repairs
     if completed:
         result, repairs = canonicalize_complete_document(
             html_content, user_id=doc.user_id, source_file_path=doc.file_path
@@ -818,6 +831,7 @@ def _store_semantic_output(
     if completed and image_crop_sources is not None:
         doc.settings["image_crops"] = dict(image_crop_sources)
     if completed:
+        doc.settings.pop(FINISHED_VERSION, None)
         # A completed run either records its own assembly check or none; a
         # report left by an earlier run must not describe this output.
         assembly_report = finish_assembly_report(
@@ -1100,10 +1114,22 @@ def _process_with_native_parser(
         )
         raise
 
-    _reserve_passive_write(doc, job_id)
+    if (
+        not _reserve_passive_write(doc, str(job_id))
+        and sa_inspect(doc, raiseerr=False) is not None
+        and not lock_unless_finished(doc)
+    ):
+        # The run was cancelled meanwhile and the finished document is back.
+        return {"interrupted": True, "control_action": "stop", "html": ""}
     parser_settings = getattr(parser, "settings", None)
     if isinstance(parser_settings, dict):
-        doc.settings = parser_settings
+        from ...core.mcp_completion import passive_execution_context
+
+        doc.settings = (
+            keep_chosen_models(doc.settings, parser_settings)
+            if passive_execution_context() is not None
+            else parser_settings
+        )
         flag_modified(doc, "settings")
     extraction_issue_pages = []
     if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
@@ -1157,18 +1183,16 @@ def _process_with_native_parser(
             "message": "Paused for human image bounding box review.",
         }
 
+    partial = status in {"PARTIAL_ERROR", "PAUSED_USER", "STOPPED_USER"}
+    partial_state = (html_content or {}) if partial else {}
     doc.settings = doc.settings or {}
     doc.settings["metrics"] = metrics
+    if partial:
+        doc.settings["pdf_state"] = partial_state
     flag_modified(doc, "settings")
     db.session.commit()
 
-    if status in {"PARTIAL_ERROR", "PAUSED_USER", "STOPPED_USER"}:
-        _reserve_passive_write(doc, job_id)
-        partial_state = html_content or {}
-        doc.settings["pdf_state"] = partial_state
-        flag_modified(doc, "settings")
-        db.session.commit()
-
+    if partial:
         partial_html, partial_markdown = _partial_output_from_state(partial_state, doc)
 
         return {
@@ -2153,6 +2177,17 @@ def export_document(
             raise
 
 
+def _ended_meanwhile(doc, payload: dict, task_queue) -> dict | None:
+    """Answer for a job whose document was stopped or finished before it began."""
+
+    if doc.status not in _ENDED:
+        return None
+    _sync_project_entry(
+        payload, "cancelled" if doc.status == "cancelled" else "completed", task_queue
+    )
+    return {"superseded": True, "message": "The document no longer waits for this job."}
+
+
 @worker.handler("prepare_crop_review")
 @_with_passive_execution
 def prepare_crop_review(payload: dict, task_queue, job_id: str):
@@ -2160,6 +2195,8 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
     doc = db.session.get(ProcessedDocument, document_id)
     if not doc:
         raise ValueError(f"Document {document_id} not found.")
+    if ended := _ended_meanwhile(doc, payload, task_queue):
+        return ended
 
     # Queued jobs can outlive the request's source check. Record a terminal
     # preflight failure before publishing processing progress.
@@ -2251,6 +2288,8 @@ def process_document(payload: dict, task_queue, job_id: str):
     # Check it before any progress callback can commit document settings.
     if not validate_delivery(doc, payload, job_id, None):
         return {"superseded": True, "message": "The extraction attempt is no longer current."}
+    if ended := _ended_meanwhile(doc, payload, task_queue):
+        return ended
 
     # Resolve before queue status or document state changes so stale records
     # fail closed without becoming falsely active.
@@ -2474,6 +2513,8 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
         raise ValueError(f"Document {document_id} not found.")
     if not validate_delivery(doc, payload, job_id, None):
         return {"superseded": True, "message": "The extraction attempt is no longer current."}
+    if ended := _ended_meanwhile(doc, payload, task_queue):
+        return ended
 
     review_state = (doc.settings or {}).get("pdf_state")
     if not is_complete_pdf_image_review_state(review_state):

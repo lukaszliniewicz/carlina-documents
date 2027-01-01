@@ -37,6 +37,7 @@ class DocumentExecutionStarter(Protocol):
         executor_profile: ExecutorProfile | None = None,
         batch_plan: Mapping[str, Any] | None = None,
         restart_from_scratch: bool = False,
+        expected_revision: str = ...,
     ) -> dict[str, Any]: ...
 
 
@@ -111,7 +112,10 @@ def register_document_tools(
             "budgets are rejected before queuing. include_details=true echoes the plan and settings."
             " Saved partial PDF checkpoints require explicit restart_from_scratch=true to discard; "
             "a new passive execution does not resume them. Use carlina_job_resume for a "
-            "suspended execution to retain its accepted work instead."
+            "suspended execution to retain its accepted work instead. A finished document is "
+            "extracted again, in either mode, only with restart_from_scratch=true and its current "
+            "revision as expected_revision; the finished version stays until the new run completes, "
+            "and carlina_job_cancel brings it back."
         ),
     )
     async def document_start(
@@ -121,6 +125,7 @@ def register_document_tools(
         batch_plan: DocumentBatchPlanInput | None = None,
         include_details: bool = False,
         restart_from_scratch: bool = False,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         principal = runtime.authorize("mcp.doc_processor")
         try:
@@ -132,9 +137,14 @@ def register_document_tools(
                 raise InvalidRequest(
                     "batch_plan is only accepted for passive execution."
                 )
-            if normalized_mode == "managed" and restart_from_scratch:
+            if (
+                normalized_mode == "managed"
+                and restart_from_scratch
+                and expected_revision is None
+            ):
                 raise InvalidRequest(
-                    "restart_from_scratch is only accepted for passive execution."
+                    "restart_from_scratch is only accepted for passive execution. To extract "
+                    "a finished document again with a provider, add expected_revision."
                 )
 
             try:
@@ -146,6 +156,11 @@ def register_document_tools(
                     "Passive PDF batch_plan is invalid; derive its ranges from source.page_count.",
                     code="invalid_batch_plan",
                 ) from exc
+            revision = (
+                {}
+                if expected_revision is None
+                else {"expected_revision": expected_revision}
+            )
             result = await runtime.run(
                 lambda: start_execution(
                     runtime.app,
@@ -155,6 +170,7 @@ def register_document_tools(
                     executor_profile=normalized_profile,
                     batch_plan=normalized_batch_plan,
                     restart_from_scratch=restart_from_scratch,
+                    **revision,
                 )
             )
             if include_details:

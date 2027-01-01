@@ -33,7 +33,7 @@
     PromptEditorSection,
     PromptSettings
   } from "./lib/types";
-  import { isActiveDocumentStatus, isActiveProjectStatus, needsDocumentAttention, selectDefaultModels } from "./lib/utils";
+  import { isActiveDocumentStatus, isActiveProjectStatus, needsDocumentAttention, runStartedMessage, selectDefaultModels } from "./lib/utils";
   import CropModal from "./components/CropModal.svelte";
   import DocumentPreviewModal from "./components/DocumentPreviewModal.svelte";
   import ExportModal from "./components/ExportModal.svelte";
@@ -303,10 +303,13 @@
 
   async function handleControlDocument(documentId: string, action: "pause" | "stop") {
     if (action === "stop") {
+      const replacing = documents.find((document) => document.id === documentId)?.finished_version_kept;
       requestConfirmation({
-        title: "Stop extraction?",
-        description: "The worker will stop at the next safe boundary. Any recoverable partial output remains available for a later retry.",
-        confirmLabel: "Stop extraction",
+        title: replacing ? "Bring back the finished version?" : "Stop extraction?",
+        description: replacing
+          ? "The new extraction ends and its pages are discarded. The document returns as it was before, with your corrections."
+          : "The worker will stop at the next safe boundary. Any recoverable partial output remains available for a later retry.",
+        confirmLabel: replacing ? "Bring it back" : "Stop extraction",
         action: () => executeDocumentControl(documentId, action)
       });
       return;
@@ -366,7 +369,8 @@
 
   async function handleRunProject(projectId: string) {
     await runAction(async () => {
-      await startProjectRun(projectId);
+      const run = await startProjectRun(projectId);
+      showNotice("info", runStartedMessage(run.skipped_documents));
       await refresh();
     }, "Failed to start project run.");
   }

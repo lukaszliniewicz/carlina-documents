@@ -108,10 +108,13 @@ class ProcessedDocument(db.Model):
                 if key not in {
                     "mcp_review_history",
                     "extraction_issues_checkpoint",
+                    "finished_version",
                     "mcp_assembly_recovery_audit",
                     "image_crops",
                 }
             },
+            # A new run is replacing a finished version that can still come back.
+            "finished_version_kept": "finished_version" in (self.settings or {}),
             "error_message": self.error_message,
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),

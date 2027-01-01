@@ -39,6 +39,14 @@ from ...core.executor_profile import (
     require_executor_profile,
 )
 from .api_client import DocProcessorClient
+from .document_runs import (
+    FINISHED,
+    keep_finished_version,
+    lock_in_status,
+    lock_unchanged,
+    restore_finished_version,
+    without_passive_models,
+)
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, assembly_check_projection
 from .intake import (
     PROFILE_BOOK_QUALITY,
@@ -382,7 +390,7 @@ class DocProcessorMcpService:
         stored: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         incoming = _safe_setting_input(values)
-        previous = deepcopy(dict(stored or {}))
+        previous = without_passive_models(stored)
         requested = (
             str(
                 incoming.get(
@@ -899,6 +907,39 @@ class DocProcessorMcpService:
                 code="checkpoint_restart_required",
             )
 
+    @staticmethod
+    def _check_finished_document(
+        document: ProcessedDocument,
+        *,
+        restart_from_scratch: bool,
+        expected_revision: str | None,
+    ) -> None:
+        """A finished document is read again only by someone who saw it as it is."""
+
+        from .mcp_review import _revision
+
+        if document.status not in FINISHED or not document.output_html:
+            if expected_revision is not None:
+                raise DocProcessorMcpServiceError(
+                    "expected_revision is only accepted to start a finished document again.",
+                    code="invalid_restart_choice",
+                )
+            return
+        if not restart_from_scratch or expected_revision is None:
+            raise DocProcessorMcpServiceError(
+                "This document is finished. Extracting it again replaces its text and "
+                "every correction made since. To do that on purpose, pass "
+                "restart_from_scratch=true and, as expected_revision, its current "
+                "revision from carlina_document_get.",
+                code="finished_document",
+            )
+        if expected_revision != _revision(str(document.output_html)):
+            raise DocProcessorMcpServiceError(
+                "The document changed since that revision. Read it again before you "
+                "decide to replace it.",
+                code="revision_conflict",
+            )
+
     def import_document(
         self,
         source_path: Path,
@@ -1062,6 +1103,9 @@ class DocProcessorMcpService:
         document = db.session.get(ProcessedDocument, document_id)
         if document is None:
             return
+        if restore_finished_version(document):
+            db.session.commit()
+            return
         document.status = previous_status
         settings = dict(document.settings or {})
         settings.pop("active_job_id", None)
@@ -1075,7 +1119,7 @@ class DocProcessorMcpService:
 
     def preflight_passive_document(
         self, document_id: str, executor_profile: ExecutorProfile,
-        *, restart_from_scratch: bool = False,
+        *, restart_from_scratch: bool = False, expected_revision: str | None = None,
     ) -> None:
         """Reject an impossible initial image window before rendering or queuing.
 
@@ -1085,6 +1129,11 @@ class DocProcessorMcpService:
         from ...core.model_capabilities import FALLBACK_IMAGE_INPUT_TOKENS_HIGH
 
         document = self._document(document_id)
+        self._check_finished_document(
+            document,
+            restart_from_scratch=restart_from_scratch,
+            expected_revision=expected_revision,
+        )
         if Path(document.filename or "").suffix.lower() != ".pdf":
             return
         if document.status == "reviewing_images":
@@ -1130,8 +1179,9 @@ class DocProcessorMcpService:
         executor_profile: ExecutorProfile | Mapping[str, Any] | None = None,
         batch_plan: Mapping[str, Any] | None = None,
         restart_from_scratch: bool = False,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
-        document = self._document(document_id)
+        document = self._document(document_id, fresh=True)
         if document.status in _ACTIVE_DOCUMENT_STATUSES:
             raise DocProcessorMcpServiceError(
                 "Document processing is already active.", code="document_active"
@@ -1146,9 +1196,19 @@ class DocProcessorMcpService:
             raise DocProcessorMcpServiceError(
                 "Execution mode is invalid.", code="invalid_execution_mode"
             )
-        if restart_from_scratch and normalized_mode != "passive":
+        self._check_finished_document(
+            document,
+            restart_from_scratch=restart_from_scratch,
+            expected_revision=expected_revision,
+        )
+        if (
+            restart_from_scratch
+            and normalized_mode != "passive"
+            and document.status not in FINISHED
+        ):
             raise DocProcessorMcpServiceError(
-                "restart_from_scratch is only supported for passive PDF execution.",
+                "restart_from_scratch is only supported for passive PDF execution "
+                "and for finished documents.",
                 code="invalid_restart_choice",
             )
         if normalized_mode == "passive":
@@ -1279,7 +1339,8 @@ class DocProcessorMcpService:
         pdf_options = dict(settings.get("pdf_options") or {})
         if normalized_mode == "passive" and is_pdf:
             self.preflight_passive_document(
-                document_id, normalized_profile, restart_from_scratch=restart_from_scratch
+                document_id, normalized_profile, restart_from_scratch=restart_from_scratch,
+                expected_revision=expected_revision,
             )
             pdf_options["skip_cropping"] = True
             settings["pdf_options"] = pdf_options
@@ -1313,35 +1374,48 @@ class DocProcessorMcpService:
             document_state = "processing"
             response_state = "queued"
 
-        document.settings = settings
-        document.status = document_state
-        document.error_message = None
-        initial_job_id = None
+        execution = contract = None
         if normalized_mode == "passive" and is_pdf and task_name == "process_document":
             from .execution_recovery import freeze_recovery_contract, settings_fingerprint
 
             execution = db.session.get(McpExecution, normalized_execution_id)
             if execution is not None:
-                initial_job_id = str(uuid.uuid4())
-                execution.request_json = {
-                    **dict(execution.request_json or {}),
-                    "recovery": {
-                        **freeze_recovery_contract(document, source, settings),
-                        "initial_settings_sha256": settings_fingerprint(settings),
-                        "initial_attempt": {
-                            "job_id": initial_job_id,
-                            "payload": {
-                                "document_id": document.id,
-                                "user_id": self.owner_user_id,
-                                "mcp_execution_id": normalized_execution_id,
-                                "mcp_execution_mode": normalized_mode,
-                                **({"engine_id": engine_id} if engine_id else {}),
-                            },
+                # This reads the whole source, so it comes before the lock.
+                contract = {
+                    **freeze_recovery_contract(document, source, settings),
+                    "initial_settings_sha256": settings_fingerprint(settings),
+                }
+        keep_finished_version(document, settings)
+        if not lock_unchanged(document):
+            raise DocProcessorMcpServiceError(
+                "The document changed while it was being started. Read its current "
+                "state and try again.",
+                code="document_changed",
+            )
+        document.settings = settings
+        document.status = document_state
+        document.error_message = None
+        initial_job_id = None
+        if execution is not None and contract is not None:
+            initial_job_id = str(uuid.uuid4())
+            execution.request_json = {
+                **dict(execution.request_json or {}),
+                "recovery": {
+                    **contract,
+                    "initial_attempt": {
+                        "job_id": initial_job_id,
+                        "payload": {
+                            "document_id": document.id,
+                            "user_id": self.owner_user_id,
+                            "mcp_execution_id": normalized_execution_id,
+                            "mcp_execution_mode": normalized_mode,
+                            **({"engine_id": engine_id} if engine_id else {}),
                         },
                     },
-                }
-                execution.queue_job_id = initial_job_id
-                settings["active_job_id"] = initial_job_id
+                },
+            }
+            execution.queue_job_id = initial_job_id
+            settings["active_job_id"] = initial_job_id
         if task_name is not None:
             settings["enqueue_claim"] = {
                 "token": uuid.uuid4().hex,
@@ -1413,7 +1487,20 @@ class DocProcessorMcpService:
         """Cancel an exact MCP-bound document run without starting a worker."""
 
         document = self._document(document_id)
-        if document.status in {"completed", "error", "cancelled"}:
+        execution = db.session.get(McpExecution, str(execution_id or "").strip())
+        if execution is not None and execution.status == "cancelled":
+            return {"document_id": document.id, "state": "cancelled", "status": "cancelled"}
+        if document.status == "error":
+            failed = self.job_projection(document.id)
+            last = (document.settings or {}).get("mcp_last_execution_id")
+            if last == execution_id and lock_in_status(document, {"error"}):
+                # The run is over, but what it was going to replace is still here.
+                restored = restore_finished_version(document)
+                db.session.commit()
+                if restored:
+                    failed["finished_version_restored"] = True
+            return failed
+        if document.status in {"completed", "cancelled"}:
             return self.job_projection(document.id)
         observed_status = str(document.status)
         settings = dict(document.settings or {})
@@ -1452,31 +1539,7 @@ class DocProcessorMcpService:
                     code="queue_unavailable",
                 ) from exc
 
-        settings["progress_msg"] = "Cancelled through MCP."
-        for key in (
-            "active_job_id",
-            "enqueue_claim",
-            "mcp_execution_id",
-            "mcp_execution_mode",
-        ):
-            settings.pop(key, None)
-        with db.session.no_autoflush:
-            changed = db.session.execute(
-                update(ProcessedDocument)
-                .where(
-                    ProcessedDocument.id == document.id,
-                    ProcessedDocument.user_id == self.owner_user_id,
-                    ProcessedDocument.status == observed_status,
-                )
-                .values(
-                    status="cancelled",
-                    error_message=None,
-                    settings=settings,
-                )
-                .execution_options(synchronize_session=False)
-            ).rowcount
-        if changed != 1:
-            db.session.rollback()
+        if not lock_in_status(document, {observed_status}):
             fresh = self._document(document.id)
             if fresh.status in {"completed", "error", "cancelled"}:
                 return self.job_projection(fresh.id)
@@ -1484,12 +1547,32 @@ class DocProcessorMcpService:
                 "The document changed concurrently during cancellation.",
                 code="execution_conflict",
             )
+        restored = restore_finished_version(document)
+        if not restored:
+            settings = dict(document.settings or {})
+            settings["progress_msg"] = "Cancelled through MCP."
+            for key in (
+                "active_job_id",
+                "enqueue_claim",
+                "mcp_execution_id",
+                "mcp_execution_mode",
+            ):
+                settings.pop(key, None)
+            document.settings = settings
+            document.status = "cancelled"
+            document.error_message = None
         try:
             db.session.commit()
         except Exception:
             db.session.rollback()
             raise
-        return self.job_projection(document.id)
+        projection = self.job_projection(document.id)
+        if restored:
+            # The document is finished again, but this run is not.
+            projection.update(
+                state="cancelled", status="cancelled", finished_version_restored=True
+            )
+        return projection
 
     def get_document(
         self,

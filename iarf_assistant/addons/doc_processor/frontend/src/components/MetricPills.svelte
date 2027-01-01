@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { DocumentSettings } from "../lib/types";
-  import { formatDuration, formatModelsUsed } from "../lib/utils";
+  import { formatDuration, formatModelsUsed, readByAgent } from "../lib/utils";
 
   export let settings: DocumentSettings | null | undefined = null;
 
@@ -22,5 +22,6 @@
   {#if cachedTokens > 0}<span title="Prompt-cache hit tokens" class="cached"><i class="fa-solid fa-bolt"></i> Cached: {cachedTokens.toLocaleString()}</span>{/if}
   {#if boundaryReviews > 0}<span title="Boundaries reviewed by LLM" class="boundary"><i class="fa-solid fa-link"></i> Boundary: {boundaryReviews}</span>{/if}
   {#if failedPages > 0}<span title="Pages that failed because of filters or transient extraction errors" class="failed"><i class="fa-solid fa-triangle-exclamation"></i> {failedPages} Pg Failed</span>{/if}
-  {#if modelsUsed}<span title={modelsUsed} class="models"><i class="fa-solid fa-microchip"></i> Models used</span>{/if}
+  {#if readByAgent(settings)}<span class="models">Read by an agent</span>
+  {:else if modelsUsed}<span title={modelsUsed} class="models"><i class="fa-solid fa-microchip"></i> Models used</span>{/if}
 </span>

@@ -1,4 +1,5 @@
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -678,6 +679,7 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "_get_user_document", return_value=document),
                 patch.object(routes, "_get_task_queue", return_value=fake_queue),
                 patch.object(routes, "flag_modified"),
+                patch.object(routes, "lock_in_status", return_value=True),
                 patch.object(routes.db.session, "commit"),
             ):
                 response = routes.control_document_processing.__wrapped__("doc-1")
@@ -707,7 +709,10 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "current_user", SimpleNamespace(id=7)),
                 patch.object(routes, "_get_user_document", return_value=document),
                 patch.object(routes, "_get_task_queue", return_value=fake_queue),
-                patch.object(routes, "flag_modified"),
+                patch.object(routes, "lock_in_status", return_value=True),
+                patch.object(
+                    sys.modules[routes.stop_document.__module__], "flag_modified"
+                ),
                 patch.object(routes.db.session, "commit"),
             ):
                 response = routes.control_document_processing.__wrapped__("doc-1")

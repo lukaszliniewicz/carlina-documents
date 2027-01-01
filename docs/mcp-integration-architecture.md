@@ -404,6 +404,19 @@ fences checkpoint and error projection, so polling an earlier run cannot inherit
 a later run's progress or terminal state. When the identities differ, the later
 document state is labelled separately.
 
+A finished document is extracted again only on purpose. `carlina_document_start`
+then needs `restart_from_scratch=true` and the current revision as
+`expected_revision`, in both modes. The settings of the new run keep the finished
+version (`document_runs.py`) until that run completes. Cancelling the run, or
+giving up a failed one, brings the document back with its corrections, metadata
+and review history. Web processing and crop or picture reviews of an earlier tab
+refuse a finished document. A project run skips documents that are being
+processed, waiting for a review or held by an agent, and names them in
+`skipped_documents`. When the turn of a queued entry comes, the run applies its
+configuration to the settings the document has by then. Passive runs leave the
+chosen models in the settings; `carlina.passive.*` values of earlier runs are read
+as "no model chosen".
+
 Compact document reads expose checkpoint page and batch counts, without partial
 page text or images. A new passive start rejects an existing partial checkpoint
 unless `restart_from_scratch=true` explicitly permits discarding it, which

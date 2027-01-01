@@ -1,4 +1,10 @@
-import type { DocumentProject, ModelOption, ProcessedDocument } from "./types";
+import type {
+  DocumentProject,
+  ModelOption,
+  ProcessedDocument,
+  ProjectRunDocument,
+  SkippedDocument
+} from "./types";
 
 export function needsDocumentAttention(status: string): boolean {
   return ["error", "needs_cropping", "reviewing_images", "paused", "suspended", "completed_with_errors"].includes(status);
@@ -89,6 +95,12 @@ export function formatDuration(seconds: unknown): string | null {
   return hours > 0 ? `${pad(hours)}h ${pad(minutes)}m ${pad(secs)}s` : `${pad(minutes)}m ${pad(secs)}s`;
 }
 
+/** Agents read the pages themselves, so the chosen models were not used. */
+export function readByAgent(settings: ProcessedDocument["settings"]): boolean {
+  return Boolean(settings?.mcp_page_batch_protocol) ||
+    String(settings?.parsing_model || "").startsWith("carlina.passive.");
+}
+
 export function formatModelsUsed(settings: ProcessedDocument["settings"]): string {
   const parsingModel = settings?.parsing_model ? String(settings.parsing_model) : "";
   const metadataModel = settings?.metadata_model ? String(settings.metadata_model) : "";
@@ -102,6 +114,41 @@ export function isActiveDocumentStatus(status: string | undefined | null): boole
 
 export function isActiveProjectStatus(status: string | undefined | null): boolean {
   return ["queued", "running", "pausing", "paused", "waiting_for_review", "stopping"].includes(String(status || ""));
+}
+
+function wasSkipped(runEntry: ProjectRunDocument | undefined): boolean {
+  return runEntry?.status === "cancelled" && Boolean(runEntry.error_message);
+}
+
+/** Show a document as its project run sees it, or as it is if the run left it alone. */
+export function documentInRun(
+  document: ProcessedDocument,
+  runEntry: ProjectRunDocument | undefined,
+  runActive: boolean
+): ProcessedDocument {
+  if (document.source_available === false) {
+    return { ...document, status: "missing_source" };
+  }
+  if (!runEntry || wasSkipped(runEntry)) {
+    return document;
+  }
+  const finished = ["completed", "completed_with_errors"].includes(document.status);
+  return {
+    ...document,
+    status: runActive && !finished ? runEntry.status : document.status,
+    error_message: runEntry.error_message || document.error_message
+  };
+}
+
+export function skippedNote(runEntry: ProjectRunDocument | undefined): string {
+  return wasSkipped(runEntry) ? String(runEntry?.error_message) : "";
+}
+
+export function runStartedMessage(skipped: SkippedDocument[] | undefined): string {
+  const left = (skipped || []).map(
+    ({ filename, reason }) => ` ${filename} ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`
+  );
+  return `Project run started.${left.join("")}`;
 }
 
 export function projectHasCompletedDocument(project: DocumentProject | null | undefined): boolean {

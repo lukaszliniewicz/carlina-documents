@@ -55,3 +55,33 @@ it("offers resume for an interrupted execution even before a page checkpoint exi
   expect(resume.mock.calls[0][0].detail).toBe("interrupted");
   await unmount(component);
 });
+
+it.each([["error", true], ["paused", true], ["processing", false]])("offers the finished version behind a restarted document with status %s: %s", async (status, offered) => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const stop = vi.fn();
+  const component = mount(DocumentCard, {
+    target,
+    props: { document: { id: "restarted", filename: "Book.pdf", status, finished_version_kept: true, source_available: true, created_at: "2027-01-01", settings: {} } },
+    events: { stop }
+  });
+  await tick();
+  const action = [...target.querySelectorAll("button")].find(node => node.textContent?.includes("Bring back finished version"));
+  expect(Boolean(action)).toBe(offered);
+  action?.click();
+  expect(stop.mock.calls.map(([event]) => event.detail)).toEqual(offered ? ["restarted"] : []);
+  await unmount(component);
+});
+
+it("says why a project run skipped the document", async () => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const note = "Skipped: an agent is working on this document.";
+  const component = mount(DocumentCard, {
+    target,
+    props: { note, document: { id: "skipped", filename: "Book.pdf", status: "processing", source_available: true, created_at: "2027-01-01", settings: {} } }
+  });
+  await tick();
+  expect(target.textContent).toContain(note);
+  await unmount(component);
+});

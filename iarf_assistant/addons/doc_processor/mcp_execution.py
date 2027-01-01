@@ -24,6 +24,7 @@ def start_mcp_execution(
     executor_profile: ExecutorProfile | None = None,
     batch_plan: Mapping[str, Any] | None = None,
     restart_from_scratch: bool = False,
+    expected_revision: str | None = None,
 ) -> dict[str, Any]:
     from ...core.mcp_jobs import (
         bind_execution_queue_job,
@@ -36,7 +37,11 @@ def start_mcp_execution(
         request["executor_profile"] = executor_profile.to_dict()
     if batch_plan is not None:
         request["batch_plan"] = copy.deepcopy(dict(batch_plan))
-    restart_options = {"restart_from_scratch": True} if restart_from_scratch else {}
+    restart_options: dict[str, Any] = {}
+    if restart_from_scratch:
+        restart_options["restart_from_scratch"] = True
+    if expected_revision is not None:
+        restart_options["expected_revision"] = expected_revision
     service = service_factory()
     if mode == "passive" and batch_plan is None:
         document = cast(object, service.get_document(document_id))

@@ -3,7 +3,7 @@
   import { createEventDispatcher } from "svelte";
   import type { DocumentProject, ProcessedDocument, ProjectRunDocument } from "../lib/types";
   import { ACCEPTED_DOCUMENT_TYPES } from "../lib/options";
-  import { formatStatusLabel, projectHasCompletedDocument } from "../lib/utils";
+  import { documentInRun, formatStatusLabel, projectHasCompletedDocument, skippedNote } from "../lib/utils";
   import DocumentCard from "./DocumentCard.svelte";
 
   export let project: DocumentProject;
@@ -41,24 +41,6 @@
   $: availableDocuments = documents.filter((document) => !existingIds.has(document.id) && document.source_available !== false);
   $: hasCompleted = projectHasCompletedDocument(project);
   $: activeRun = run && !["completed", "completed_with_errors", "cancelled"].includes(runStatus);
-
-  function displayDocument(entryDocument: ProcessedDocument | null | undefined, documentId: string): ProcessedDocument | null {
-    if (!entryDocument) {
-      return null;
-    }
-
-    const runEntry = runDocuments.get(documentId);
-    const isRunActive = Boolean(activeRun);
-    const status = entryDocument.source_available === false
-      ? "missing_source"
-      : ["completed", "completed_with_errors"].includes(entryDocument.status)
-        ? entryDocument.status
-        : isRunActive && runEntry?.status
-          ? runEntry.status
-          : entryDocument.status || "created";
-
-    return { ...entryDocument, status, error_message: runEntry?.error_message || entryDocument.error_message };
-  }
 
   function addSelectedDocument() {
     if (selectedDocumentId) {
@@ -159,10 +141,11 @@
   <div class="dp-document-list">
     {#if project.documents.length}
       {#each project.documents as entry, index (entry.document_id)}
-        {@const displayDoc = displayDocument(entry.document, entry.document_id)}
-        {#if displayDoc}
+        {#if entry.document}
+          {@const runEntry = runDocuments.get(entry.document_id)}
           <DocumentCard
-            document={displayDoc}
+            document={documentInRun(entry.document, runEntry, Boolean(activeRun))}
+            note={skippedNote(runEntry)}
             {index}
             showDelete={false}
             removable={true}

@@ -47,6 +47,7 @@ class PassiveRun:
         self.application = application
         self.principal = principal
         self.execution_id = execution_id
+        self.job_id = "initial"
         self.queue = TaskQueue(application.instance_path, "doc_processor")
         self.answers: dict[int, str] = {}
         self.issues: dict[int, list[dict[str, Any]]] = {}
@@ -60,7 +61,7 @@ class PassiveRun:
         assert execution is not None
         return document, execution
 
-    def poll(self, job_id: str = "initial") -> dict[str, Any] | None:
+    def poll(self, job_id: str | None = None) -> dict[str, Any] | None:
         """Deliver the job once; return its result, or None while it waits."""
 
         db.session.remove()
@@ -74,7 +75,7 @@ class PassiveRun:
                     "engine_id": "llm_vision",
                 },
                 self.queue,
-                job_id,
+                job_id or self.job_id,
             )
         except ExternalWorkPending:
             return None
@@ -166,13 +167,15 @@ class PassiveRun:
         self.queue.queue.ack(claim)
         return self.queue.get_status(delivery["job_id"])
 
-    def service(self) -> DocProcessorMcpService:
-        context = SimpleNamespace(
+    def context(self) -> SimpleNamespace:
+        return SimpleNamespace(
             application=self.application,
             ensure_worker_pool=lambda *_args, **_kwargs: None,
             get_task_queue=lambda _addon: self.queue,
         )
-        return DocProcessorMcpService(context, 1)
+
+    def service(self) -> DocProcessorMcpService:
+        return DocProcessorMcpService(self.context(), 1)
 
 
 @contextmanager

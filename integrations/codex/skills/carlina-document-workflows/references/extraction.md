@@ -373,3 +373,12 @@ A new passive start does not resume a failed-run checkpoint;
 `restart_from_scratch=true` explicitly permits discarding it. Cancel only the
 exact execution when the work is intentionally abandoned. Enter the separate
 review/translation workflows when processing is complete.
+
+A finished document (`completed`) may hold corrections by the user or by another
+agent, and a new extraction replaces them all. `carlina_document_start` refuses it
+with `finished_document` unless you pass `restart_from_scratch=true` and its
+current revision as `expected_revision`. Do that only when the user asked for a new
+extraction of this document; to correct passages, use the review tools. The
+finished version stays until the new run completes. If the new run was a mistake or
+failed, `carlina_job_cancel` with its `execution_id` brings the finished version
+back and answers `finished_version_restored: true`.

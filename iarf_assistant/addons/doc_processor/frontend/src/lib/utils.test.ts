@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ModelOption } from "./types";
-import { selectDefaultModels } from "./utils";
+import type { ModelOption, ProcessedDocument, ProjectRunDocument } from "./types";
+import { documentInRun, readByAgent, runStartedMessage, selectDefaultModels, skippedNote } from "./utils";
 
 const model = (id: string, overrides: Partial<ModelOption> = {}): ModelOption => ({ id, name: id, ...overrides });
 
@@ -32,5 +32,43 @@ describe("selectDefaultModels", () => {
       metadataModel: "text-flash"
     });
     expect(selectDefaultModels([])).toEqual({ parsingModel: "", metadataModel: "" });
+  });
+});
+
+describe("documents in a project run", () => {
+  const document = (status: string) =>
+    ({ id: "book", filename: "book.pdf", status, error_message: null }) as ProcessedDocument;
+  const entry = (status: string, error_message: string | null = null) =>
+    ({ id: "entry", document_id: "book", position: 0, status, error_message }) as ProjectRunDocument;
+  const reason = "Skipped: an agent is working on this document.";
+
+  it("shows a skipped document as it is, with the reason", () => {
+    const skipped = entry("cancelled", reason);
+
+    expect(documentInRun(document("processing"), skipped, true).status).toBe("processing");
+    expect(skippedNote(skipped)).toBe(reason);
+  });
+
+  it("shows the progress of the run for its own documents", () => {
+    expect(documentInRun(document("created"), entry("queued"), true).status).toBe("queued");
+    expect(documentInRun(document("created"), entry("queued"), false).status).toBe("created");
+    expect(documentInRun(document("completed"), entry("queued"), true).status).toBe("completed");
+    expect(documentInRun(document("error"), entry("error", "Broken."), true).error_message).toBe("Broken.");
+    expect(skippedNote(entry("cancelled"))).toBe("");
+  });
+
+  it("names the documents that a new run leaves out", () => {
+    expect(runStartedMessage([])).toBe("Project run started.");
+    expect(runStartedMessage([{ id: "book", filename: "book.pdf", reason }])).toBe(
+      "Project run started. book.pdf skipped: an agent is working on this document."
+    );
+  });
+});
+
+describe("readByAgent", () => {
+  it("recognises agent runs from before and after the placeholder models", () => {
+    expect(readByAgent({ parsing_model: "carlina.passive.document" })).toBe(true);
+    expect(readByAgent({ parsing_model: "my-model", mcp_page_batch_protocol: "carlina.pdf-page-batch.v1" })).toBe(true);
+    expect(readByAgent({ parsing_model: "my-model" })).toBe(false);
   });
 });

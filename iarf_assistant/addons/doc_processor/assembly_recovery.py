@@ -37,6 +37,7 @@ from .execution_recovery import (
 )
 from .format_utils import html_to_markdown_on_the_fly
 from .issue_ledger import import_extraction_issues
+from .document_runs import FINISHED_VERSION
 from .knowledge_adapter import sync_processed_document_source
 from .mcp_review import _revision
 from .mcp_service import DocProcessorMcpService, DocProcessorMcpServiceError
@@ -686,7 +687,7 @@ class AssemblyRecoveryService:
                                              candidate.document, mode="completed")
                 for field in ("pdf_state", "active_job_id", "mcp_execution_id", "mcp_execution_mode",
                               "mcp_recovery", "progress", "progress_msg", "extraction_issues_checkpoint",
-                              ASSEMBLY_REPORT_SETTING, "image_crops"):
+                              ASSEMBLY_REPORT_SETTING, "image_crops", FINISHED_VERSION):
                     settings.pop(field, None)
                 if candidate.assembly_report is not None:
                     settings[ASSEMBLY_REPORT_SETTING] = candidate.assembly_report

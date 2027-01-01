@@ -4,6 +4,7 @@ import logging
 import uuid
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -11,6 +12,7 @@ from carlina.core.utc import utc_now_db
 from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_root
 from iarf_assistant.extensions import db
 
+from .document_runs import FINISHED, busy_reason, lock_unchanged
 from .intake import build_effective_settings as _build_effective_settings
 from .models import ProcessedDocument, ProjectRun, ProjectRunDocument
 
@@ -20,6 +22,20 @@ MANUAL_STATUSES = {"needs_cropping", "reviewing_images"}
 TERMINAL_STATUSES = {"completed", "error", "cancelled"}
 MAX_PROJECT_CONCURRENCY = 10
 SOURCE_MISSING_ERROR = "Source file missing."
+# What a run decides about a document when it is created. Everything else in the
+# settings belongs to the document and may have changed by the time it is its turn.
+RUN_CONFIGURATION = (
+    "engine_id",
+    "requested_engine_id",
+    "engine_options",
+    "parsing_model",
+    "metadata_model",
+    "reasoning_snapshot",
+    "processing_profile",
+    "pdf_options",
+    "crop_box",
+    "crop_boxes",
+)
 PROJECT_SCHEDULER_LEASE_SECONDS = 30.0
 PROJECT_SCHEDULER_SIGNAL_SECONDS = 30.0
 
@@ -91,6 +107,29 @@ def _mark_source_missing(entry: ProjectRunDocument, document: ProcessedDocument 
     if document is not None:
         clear_project_document_activity(document)
     db.session.commit()
+
+
+def skip_entry(entry: ProjectRunDocument, reason: str | None):
+    """Close an entry whose document is finished or has to be left alone."""
+
+    entry.status = "cancelled" if reason else "completed"
+    entry.error_message = reason
+    entry.job_id = None
+    entry.completed_at = utc_now_db()
+
+
+def _dispatch_settings(entry: ProjectRunDocument, document: ProcessedDocument) -> dict:
+    """Apply the run's configuration to the settings the document has now."""
+
+    chosen = entry.effective_settings or {}
+    settings = deepcopy(document.settings or {})
+    for key in RUN_CONFIGURATION:
+        if key in chosen:
+            settings[key] = deepcopy(chosen[key])
+        else:
+            settings.pop(key, None)
+    settings["active_project_run_document_id"] = entry.id
+    return settings
 
 
 def _restore_dispatch_snapshot(
@@ -265,7 +304,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
         original_entry_completed_at = candidate.completed_at
         original_entry_error_message = candidate.error_message
         original_entry_job_id = candidate.job_id
-        candidate_document = candidate.document
+        candidate_document: Any = candidate.document
         original_document_status = candidate_document.status if candidate_document else "created"
         original_document_settings = deepcopy(candidate_document.settings) if candidate_document else None
         original_document_error = candidate_document.error_message if candidate_document else None
@@ -275,6 +314,11 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
         # that can never be serviced.
         if candidate_document is None or _document_source_path(candidate_document) is None:
             _mark_source_missing(candidate, candidate_document)
+            continue
+        busy = busy_reason(candidate_document)
+        if busy or candidate_document.status in FINISHED:
+            skip_entry(candidate, busy)
+            db.session.commit()
             continue
 
         if heartbeat is not None and not heartbeat():
@@ -305,7 +349,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             return refresh_project_run(run_id)
 
         db.session.refresh(run)
-        entry = db.session.get(ProjectRunDocument, candidate.id)
+        entry: Any = db.session.get(ProjectRunDocument, candidate.id)
         if run.stop_requested or run.pause_requested:
             entry.status = "cancelled" if run.stop_requested else "queued"
             if run.stop_requested:
@@ -335,8 +379,14 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             )
             return refresh_project_run(run_id)
 
-        document.settings = deepcopy(entry.effective_settings or {})
-        document.settings["active_project_run_document_id"] = entry.id
+        if document.status != original_document_status or not lock_unchanged(document):
+            # Somebody else took the document. Look at the entry once more.
+            entry = db.session.get(ProjectRunDocument, candidate.id)
+            entry.status = "queued"
+            db.session.commit()
+            attempts_remaining += 1
+            continue
+        document.settings = _dispatch_settings(entry, document)
         task_name, status = _initial_task(entry)
         entry.status = status
         document.status = status
