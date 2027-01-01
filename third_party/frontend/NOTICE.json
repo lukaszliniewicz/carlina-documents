@@ -1,7 +1,7 @@
 {
   "format": "carlina.frontend-original-notices",
   "schema_version": 1,
-  "package_lock_sha256": "7703450d67887db27244a649721e694582d72b3389c4e9e4b1fae6bba6588bba",
+  "package_lock_sha256": "acccd6b5d4a2f2e7024d22a2dfdf0b8e62b364c556db661cdc9d036616e0cfe0",
   "coverage": {
     "selection": "Emitted package owners, generated JavaScript helpers and current/legacy Tailwind styles.",
     "nested_dependency_review_complete": false
@@ -390,7 +390,7 @@
     },
     {
       "name": "rolldown",
-      "version": "1.2.15",
+      "version": "1.2.19",
       "declared_license": "MIT",
       "selected_license": "MIT",
       "roles": [
@@ -398,19 +398,19 @@
       ],
       "origin": {
         "kind": "npm_archive",
-        "url": "https://registry.npmjs.org/rolldown/-/rolldown-1.2.15.tgz",
-        "integrity": "sha512-6odND+fel5zVw3I4Yc2e69gvguDnX0CAAGiNDZSq4ik5WUcaLrkD2GLuog0XcODbor31hZ5ayEMgVDno+KPV5g==",
-        "sha256": "0f4e689f37f168b87605f3b9756b150c63bd1cb52bd04ba5d90e156794625067"
+        "url": "https://registry.npmjs.org/rolldown/-/rolldown-1.2.19.tgz",
+        "integrity": "sha512-QIiV1J9d0pzN4jeeTH4sjPy0AZ6cAy2cG0ExeoE1+U8Rvj+hR3gYkokx0YbeUNGlZqiQJJ2utcETe0oKXwzsuA==",
+        "sha256": "f9a8f5065c938c361c9cc5cabc8da4e378fdd13d36bd63c56892a0fa2da9d43c"
       },
       "notices": [
         {
-          "path": "notices/rolldown--1.2.15--LICENSE",
+          "path": "notices/rolldown--1.2.19--LICENSE",
           "upstream_member": "package/LICENSE",
           "bytes": 1302,
           "sha256": "23ecfff35a5a2e80d92142f75228912c3b1abc4b5a8337a821ff4397e2f9f734"
         },
         {
-          "path": "notices/rolldown--1.2.15--THIRD-PARTY-LICENSE",
+          "path": "notices/rolldown--1.2.19--THIRD-PARTY-LICENSE",
           "upstream_member": "package/THIRD-PARTY-LICENSE",
           "bytes": 2209,
           "sha256": "a877291d800ed43692f3f9ae09d8e01cc6f7293ad39d43896059c188ffbb8b7c"
@@ -487,7 +487,7 @@
     },
     {
       "name": "vite",
-      "version": "8.2.4",
+      "version": "8.2.6",
       "declared_license": "MIT",
       "selected_license": "MIT",
       "roles": [
@@ -495,13 +495,13 @@
       ],
       "origin": {
         "kind": "npm_archive",
-        "url": "https://registry.npmjs.org/vite/-/vite-8.2.4.tgz",
-        "integrity": "sha512-lfauXnrf2x0p+UoA+wXh0dgFWnUjCyG6Js95KBkgaCwUU9k0DAHI4W6Q0WCx+h+5g+Alce1y4Zi2QjjK0UvGBw==",
-        "sha256": "1d132a84f4980b2cbb15e1c1c78728aed90f5eb81c70791ed0cf133a1211139a"
+        "url": "https://registry.npmjs.org/vite/-/vite-8.2.6.tgz",
+        "integrity": "sha512-+4YoQBpUCk8NeFrUV/sgmJA/5RFoj+IFkDazfvidLg/wrP8h1ujnCfg9+IS8TLPaP4O5BDPJehyi9mDSrrzezQ==",
+        "sha256": "adca171e7bca2f747318b2bb669da8815ecf7b99a4077db796554efc9bf61c58"
       },
       "notices": [
         {
-          "path": "notices/vite--8.2.4--LICENSE.md",
+          "path": "notices/vite--8.2.6--LICENSE.md",
           "upstream_member": "package/LICENSE.md",
           "bytes": 112425,
           "sha256": "387dd7baa307083401a27c58c362c30832f5ba1dba84f10cc22c33401523f45c"
