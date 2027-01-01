@@ -198,6 +198,29 @@ class McpAuthError(McpError):
     """Authentication or owner/scope authorization failed."""
 
 
+class PublicRefusal(Exception):
+    """A deliberate refusal whose whole message is written for the caller.
+
+    The message names what to change. It never contains document text, paths or
+    the text of another exception. The subclasses keep the built-in types that
+    the web routes already catch.
+    """
+
+    refusal_code = "request_refused"
+
+
+class InvalidRequest(PublicRefusal, ValueError):
+    refusal_code = "invalid_request"
+
+
+class MissingRecord(PublicRefusal, LookupError):
+    refusal_code = "not_found"
+
+
+class RequestConflict(PublicRefusal, RuntimeError):
+    refusal_code = "conflict"
+
+
 class McpWorkError(McpError):
     """An execution, work item, or submitted result was not accepted."""
 

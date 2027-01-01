@@ -24,6 +24,12 @@ from ...core.executor_profile import (
     ExecutorProfile,
     normalize_executor_profile,
 )
+from ...core.mcp_jobs import (
+    MCP_ACTIVE_EXECUTION_STATUSES,
+    InvalidRequest,
+    MissingRecord,
+    RequestConflict,
+)
 from ...core.model_readiness import require_model_ready
 from ...database_utils import run_transaction_with_retry
 from ...core.upload_paths import resolve_upload_reference, upload_web_path, uploads_root
@@ -221,7 +227,7 @@ class TranslatorClient:
 
     def _document_provider(self, reference: dict | None = None):
         if self._document_provider_factory is None:
-            raise RuntimeError("The document-processing capability is unavailable.")
+            raise RequestConflict("The document-processing capability is unavailable.")
         return self._document_provider_factory(dict(reference or {}))
 
     def _subtitle_provider(self, reference: dict | None = None):
@@ -231,7 +237,7 @@ class TranslatorClient:
 
     def _semantic_export_provider(self, reference: dict | None = None):
         if self._semantic_export_provider_factory is None:
-            raise RuntimeError("The semantic-export capability is unavailable.")
+            raise RequestConflict("The semantic-export capability is unavailable.")
         return self._semantic_export_provider_factory(dict(reference or {}))
 
     def _sentence_segmenter(self):
@@ -248,12 +254,12 @@ class TranslatorClient:
             segmenter = self._sentence_segmenter()
             split_text = getattr(segmenter, "split_text", None)
         except Exception:  # noqa: BLE001 - hide provider-internal setup details
-            raise RuntimeError(
+            raise RequestConflict(
                 "A working Sentence Segmenter is required for aligned-sentence "
                 "projects; choose block mode or check setup."
             ) from None
         if not callable(split_text):
-            raise RuntimeError(  # noqa: TRY004 - bounded capability setup error
+            raise RequestConflict(  # noqa: TRY004 - bounded capability setup error
                 "A working Sentence Segmenter is required for aligned-sentence "
                 "projects; choose block mode or check setup."
             )
@@ -266,13 +272,13 @@ class TranslatorClient:
     def _project(self, project_id: str) -> TranslationProject:
         normalized_id = str(project_id or "").strip()
         if not normalized_id:
-            raise ValueError("project_id is required.")
+            raise InvalidRequest("project_id is required.")
         project = TranslationProject.query.filter_by(
             id=normalized_id,
             user_id=self.user_id,
         ).one_or_none()
         if project is None:
-            raise LookupError("Translation project not found.")
+            raise MissingRecord("Translation project not found.")
         return project
 
     def delete_project(
@@ -488,15 +494,15 @@ class TranslatorClient:
         try:
             chunk_size = int(chunk_size_chars)
         except (TypeError, ValueError) as exc:
-            raise ValueError("chunk_size_chars must be a whole number.") from exc
+            raise InvalidRequest("chunk_size_chars must be a whole number.") from exc
         if not 500 <= chunk_size <= 20_000:
-            raise ValueError("chunk_size_chars must be between 500 and 20,000.")
+            raise InvalidRequest("chunk_size_chars must be between 500 and 20,000.")
         if isinstance(translation_max_block_chars, bool):
-            raise ValueError("translation_max_block_chars must be a whole number.")
+            raise InvalidRequest("translation_max_block_chars must be a whole number.")
         try:
             max_block_chars = int(translation_max_block_chars)
         except (TypeError, ValueError) as exc:
-            raise ValueError(
+            raise InvalidRequest(
                 "translation_max_block_chars must be a whole number."
             ) from exc
         if (
@@ -504,7 +510,7 @@ class TranslatorClient:
             <= max_block_chars
             <= MAX_TRANSLATION_MAX_BLOCK_CHARS
         ):
-            raise ValueError(
+            raise InvalidRequest(
                 "translation_max_block_chars must be between "
                 f"{MIN_TRANSLATION_MAX_BLOCK_CHARS:,} and {MAX_TRANSLATION_MAX_BLOCK_CHARS:,}."
             )
@@ -512,14 +518,14 @@ class TranslatorClient:
             batch_input_tokens = int(translation_batch_input_tokens)
             batch_max_blocks = int(translation_batch_max_blocks)
         except (TypeError, ValueError) as exc:
-            raise ValueError("Block batch settings must be whole numbers.") from exc
+            raise InvalidRequest("Block batch settings must be whole numbers.") from exc
         if not 2_048 <= batch_input_tokens <= 1_000_000:
-            raise ValueError("Translation batch input budget is out of range.")
+            raise InvalidRequest("Translation batch input budget is out of range.")
         if not 1 <= batch_max_blocks <= 256:
-            raise ValueError("Translation batch block limit is out of range.")
+            raise InvalidRequest("Translation batch block limit is out of range.")
         prompt = str(custom_prompt or "").strip()
         if len(prompt) > MAX_CUSTOM_PROMPT_CHARS:
-            raise ValueError(
+            raise InvalidRequest(
                 f"Custom prompt exceeds {MAX_CUSTOM_PROMPT_CHARS:,} characters."
             )
         normalized_execution_mode = self._execution_mode(execution_mode)
@@ -539,9 +545,9 @@ class TranslatorClient:
                 "analyzer_model": str(analyzer_model or "").strip(),
             }
             if not models["translator_model"]:
-                raise ValueError("A translator model is required.")
+                raise InvalidRequest("A translator model is required.")
             if any(len(value) > 255 for value in models.values()):
-                raise ValueError("Model identifiers must be at most 255 characters.")
+                raise InvalidRequest("Model identifiers must be at most 255 characters.")
         enable_analysis = self._parse_bool(
             (normalized_execution_mode == "managed")
             if enable_pre_analysis is None
@@ -550,13 +556,13 @@ class TranslatorClient:
         )
         research_enabled = self._parse_bool(enable_research, field="enable_research")
         if normalized_execution_mode == "passive" and research_enabled:
-            raise ValueError(
+            raise InvalidRequest(
                 "Carlina-managed research is disabled in passive mode. Inspect the source, research with your external tools, then submit and pin an optional research dossier."
             )
         plugin_ids = self._research_plugin_ids(research_plugin_ids)
         if normalized_execution_mode == "managed":
             if enable_analysis and not models["analyzer_model"]:
-                raise ValueError(
+                raise InvalidRequest(
                     "An analyzer model is required when pre-analysis is enabled."
                 )
             require_model_ready(
@@ -572,12 +578,12 @@ class TranslatorClient:
                 )
         if research_enabled:
             if not plugin_ids:
-                raise ValueError(
+                raise InvalidRequest(
                     "Select at least one research provider when research is enabled."
                 )
             if normalized_execution_mode == "managed":
                 if not models["researcher_model"]:
-                    raise ValueError(
+                    raise InvalidRequest(
                         "A researcher model is required when research is enabled."
                     )
                 require_model_ready(
@@ -616,7 +622,7 @@ class TranslatorClient:
 
         normalized = str(value).strip().lower() if isinstance(value, str) else value
         if normalized not in TRANSLATOR_EXECUTION_MODES:
-            raise ValueError("execution_mode must be either 'managed' or 'passive'.")
+            raise InvalidRequest("execution_mode must be either 'managed' or 'passive'.")
         return normalized
 
     @staticmethod
@@ -625,7 +631,7 @@ class TranslatorClient:
 
         normalized = str(value or "").strip()
         if not MCP_EXECUTION_ID_RE.fullmatch(normalized):
-            raise ValueError("execution_id must be a valid UUID-like identifier.")
+            raise InvalidRequest("execution_id must be a valid UUID-like identifier.")
         return str(uuid.UUID(normalized))
 
     @staticmethod
@@ -640,13 +646,13 @@ class TranslatorClient:
                 return False
         if isinstance(value, int) and value in {0, 1}:
             return bool(value)
-        raise ValueError(f"{field} must be a boolean.")
+        raise InvalidRequest(f"{field} must be a boolean.")
 
     @staticmethod
     def _research_plugin_ids(value: Any) -> list[str]:
         raw = [] if value is None else value
         if not isinstance(raw, list) or len(raw) > MAX_RESEARCH_PLUGIN_IDS:
-            raise ValueError(
+            raise InvalidRequest(
                 "research_plugin_ids must contain at most 20 provider IDs."
             )
         ids = []
@@ -657,10 +663,10 @@ class TranslatorClient:
                 )
             addon_id = item.strip()
             if not RESEARCH_PLUGIN_ID_RE.fullmatch(addon_id):
-                raise ValueError("research_plugin_ids contains an invalid provider ID.")
+                raise InvalidRequest("research_plugin_ids contains an invalid provider ID.")
             ids.append(addon_id)
         if len(ids) != len(set(ids)):
-            raise ValueError("research_plugin_ids must not contain duplicates.")
+            raise InvalidRequest("research_plugin_ids must not contain duplicates.")
         return sorted(ids)
 
     def _validate_existing_settings(
@@ -693,14 +699,14 @@ class TranslatorClient:
             if require_analysis or (
                 pre_analysis and project.engine_contract != DOCUMENT_BLOCK_ENGINE_CONTRACT
             ):
-                raise ValueError(
+                raise InvalidRequest(
                     "Passive pre-analysis is available for document-block projects only."
                 )
             research_enabled = self._parse_bool(
                 settings.get("enable_research", False), field="enable_research"
             )
             if research_enabled:
-                raise ValueError(
+                raise InvalidRequest(
                     "Carlina-managed research is disabled in passive mode. Inspect the source, research with your external tools, then submit and pin an optional research dossier."
                 )
             return
@@ -708,7 +714,7 @@ class TranslatorClient:
         require_selected_model = require_model_ready
         translator_model = str(settings.get("translator_model") or "").strip()
         if not translator_model:
-            raise ValueError("A translator model is required.")
+            raise InvalidRequest("A translator model is required.")
         require_selected_model(
             translator_model, user_id=self.user_id, required_model_type="chat"
         )
@@ -717,7 +723,7 @@ class TranslatorClient:
             settings.get("enable_pre_analysis", False), field="enable_pre_analysis"
         ):
             if not analyzer_model:
-                raise ValueError(
+                raise InvalidRequest(
                     "An analyzer model is required for terminology analysis."
                 )
             require_selected_model(
@@ -730,11 +736,11 @@ class TranslatorClient:
         if research_enabled:
             researcher_model = str(settings.get("researcher_model") or "").strip()
             if not researcher_model:
-                raise ValueError(
+                raise InvalidRequest(
                     "A researcher model is required when research is enabled."
                 )
             if not plugin_ids:
-                raise ValueError(
+                raise InvalidRequest(
                     "Select at least one research provider when research is enabled."
                 )
             require_selected_model(
@@ -759,11 +765,11 @@ class TranslatorClient:
         source_label = str(source_lang or "Auto-detect").strip()
         target_label = str(target_lang or "").strip()
         if not normalized_name or not target_label:
-            raise ValueError("Project name and target language are required.")
+            raise InvalidRequest("Project name and target language are required.")
         if len(normalized_name) > 255:
-            raise ValueError("Project name must be at most 255 characters.")
+            raise InvalidRequest("Project name must be at most 255 characters.")
         if len(source_label) > 50 or len(target_label) > 50:
-            raise ValueError("Language labels must be at most 50 characters.")
+            raise InvalidRequest("Language labels must be at most 50 characters.")
         if source_label.casefold() in {"auto", "auto-detect", "detect"}:
             normalized_source = "Auto-detect"
         else:
@@ -771,12 +777,12 @@ class TranslatorClient:
             if not normalized_source or not SAFE_LANGUAGE_RE.fullmatch(
                 normalized_source
             ):
-                raise ValueError(
+                raise InvalidRequest(
                     "source_lang must be Auto-detect, a language name, or a BCP 47 tag."
                 )
         normalized_target = normalize_language_tag(target_label)
         if not normalized_target or not SAFE_LANGUAGE_RE.fullmatch(normalized_target):
-            raise ValueError(
+            raise InvalidRequest(
                 "target_lang must be a language name or a BCP 47 tag."
             )
         project = TranslationProject(
@@ -810,7 +816,7 @@ class TranslatorClient:
                 request_payload=request_payload,
             )
         except TranslationProjectIdempotencyConflict as exc:
-            raise RuntimeError(
+            raise RequestConflict(
                 "The idempotency key is already bound to a different project request."
             ) from exc
 
@@ -1247,9 +1253,9 @@ class TranslatorClient:
         project = self._project(project_id)
         require_document_block_engine(project)
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("Coverage offset must be nonnegative and limit must be 1-100.")
+            raise InvalidRequest("Coverage offset must be nonnegative and limit must be 1-100.")
         if type(include_anchor_ids) is not bool:
-            raise ValueError("include_anchor_ids must be a boolean.")
+            raise InvalidRequest("include_anchor_ids must be a boolean.")
         manifest = review_coverage_manifest(project, block_ids=block_ids)
         blocks = manifest["blocks"]
         manifest["blocks"] = blocks[offset:offset + limit]
@@ -1414,7 +1420,7 @@ class TranslatorClient:
 
         try:
             if response_mode not in {"compact", "full"}:
-                raise ValueError("response_mode must be compact or full.")
+                raise InvalidRequest("response_mode must be compact or full.")
             if not isinstance(idempotency_key, str) or not idempotency_key.strip():
                 raise BlockWorkspaceIntegrityError("candidate-idempotency")
             project = self._project(project_id)
@@ -1902,6 +1908,19 @@ class TranslatorClient:
             operation_name="translator_research_dossier_submit",
         )
 
+    def _work_in_progress(self, project: TranslationProject) -> str:
+        """Say which execution already works on the project, if an agent runs it."""
+
+        message = "Project already has translator work in progress."
+        bound_id = str((project.settings or {}).get("mcp_execution_id") or "").strip()
+        execution = db.session.get(McpExecution, bound_id) if bound_id else None
+        if execution is None or execution.status not in MCP_ACTIVE_EXECUTION_STATUSES:
+            return message
+        return (
+            f"{message} Poll execution {execution.id} with carlina_job_get, or "
+            "cancel it before starting again."
+        )
+
     def set_mcp_execution(
         self,
         project_id: str,
@@ -1924,12 +1943,12 @@ class TranslatorClient:
         normalized_profile = None
         if normalized_mode == "passive":
             if executor_profile is None:
-                raise ValueError("Passive execution requires executor_profile.")
+                raise InvalidRequest("Passive execution requires executor_profile.")
             normalized_profile = normalize_executor_profile(executor_profile)
         elif executor_profile is not None:
-            raise ValueError("executor_profile is only accepted for passive execution.")
+            raise InvalidRequest("executor_profile is only accepted for passive execution.")
         if reconcile_expired_active_operation(project.id, self.user_id) is not None:
-            raise RuntimeError("Project already has translator work in progress.")
+            raise RequestConflict(self._work_in_progress(project))
         settings = dict(project.settings or {})
         if project.engine_contract == DOCUMENT_BLOCK_ENGINE_CONTRACT:
             settings["translation_unit_mode"] = normalize_translation_unit_mode(
@@ -2033,7 +2052,7 @@ class TranslatorClient:
         request_metadata = normalize_export_metadata(metadata)
         normalized_project_id = str(project_id or "").strip()
         if not normalized_project_id:
-            raise ValueError("project_id is required.")
+            raise InvalidRequest("project_id is required.")
 
         require_document_block_engine(self._project(normalized_project_id))
         request_metadata = pin_export_metadata_cover(request_metadata, user_id=self.user_id)
@@ -2055,7 +2074,7 @@ class TranslatorClient:
                 .values(updated_at=TranslationProject.updated_at)
             )
             if fence.rowcount != 1:
-                raise LookupError("Translation project not found.")
+                raise MissingRecord("Translation project not found.")
             db.session.flush()
             db.session.refresh(project)
 
@@ -2361,7 +2380,7 @@ class TranslatorClient:
                 resource_id=project.id,
             ).one_or_none()
             if execution is None:
-                raise LookupError(_MCP_EXECUTION_NOT_FOUND)
+                raise MissingRecord(_MCP_EXECUTION_NOT_FOUND)
             operation = (
                 operation_query.filter_by(queue_job_id=execution.queue_job_id).one_or_none()
                 if execution.queue_job_id else None
@@ -2527,7 +2546,7 @@ class TranslatorClient:
         if str(settings.get("mcp_execution_id") or "").strip() != str(
             execution_id or ""
         ).strip():
-            raise RuntimeError("The project is not bound to this MCP execution.")
+            raise RequestConflict("The project is not bound to this MCP execution.")
         normalized_job_id = str(queue_job_id or "").strip()
         if not normalized_job_id:
             return self._cancel_unbound_queued_operation(project)
@@ -2537,7 +2556,7 @@ class TranslatorClient:
             queue_job_id=normalized_job_id,
         ).one_or_none()
         if operation is None:
-            raise RuntimeError("The Translator queue binding changed before cancellation.")
+            raise RequestConflict("The Translator queue binding changed before cancellation.")
         if operation.state in {"completed", "partial", "failed", "cancelled"}:
             return self.mcp_job_projection(project.id)
 
@@ -2589,7 +2608,7 @@ class TranslatorClient:
             or str(active.state or "") != "queued"
             or (active.queue_job_id or None) is not None
         ):
-            raise RuntimeError(
+            raise RequestConflict(
                 "The Translator queue binding changed before cancellation."
             )
         operation_id = active.id
@@ -2631,13 +2650,13 @@ class TranslatorClient:
         from .source_planning import automatic_creation_key, freeze_planning_checkpoint, planning_payload
 
         if type(defer_source_planning) is not bool:
-            raise ValueError("defer_source_planning must be a boolean.")
+            raise InvalidRequest("defer_source_planning must be a boolean.")
         requested_document_id = str(document_id or "").strip()
         if (
             not requested_document_id
             or len(requested_document_id) > MAX_SOURCE_DOCUMENT_ID_CHARS
         ):
-            raise ValueError("Source document identifier must be 1-36 characters.")
+            raise InvalidRequest("Source document identifier must be 1-36 characters.")
         project_settings = self._settings(**settings, execution_mode=execution_mode)
         project_settings["source_type"] = "document"
         project = self._new_project(
@@ -2668,7 +2687,7 @@ class TranslatorClient:
         )
         if not created:
             if project.engine_contract != DOCUMENT_BLOCK_ENGINE_CONTRACT:
-                raise ValueError(
+                raise InvalidRequest(
                     "Existing Translator document projects must use the document-block engine."
                 )
             job_id = self._ensure_document_ingestion_delivery(project)
@@ -2684,7 +2703,7 @@ class TranslatorClient:
             )
             resolved_document_id = snapshot.document_id
             if resolved_document_id != requested_document_id:
-                raise ValueError(
+                raise InvalidRequest(
                     "Source document snapshot identifier does not match the request."
                 )
             project.engine_contract = DOCUMENT_BLOCK_ENGINE_CONTRACT
@@ -2993,11 +3012,11 @@ class TranslatorClient:
             if source_operation is not None and is_async_source_operation(source_operation):
                 raise SourcePlanningNotReady()
         if project.engine_contract != DOCUMENT_BLOCK_ENGINE_CONTRACT:
-            raise ValueError("Translator start supports document-block projects only.")
+            raise InvalidRequest("Translator start supports document-block projects only.")
         if context_mode is not None:
             normalize_translation_context_mode(context_mode)
         if reconcile_expired_active_operation(project.id, self.user_id) is not None:
-            raise RuntimeError("Project already has translator work in progress.")
+            raise RequestConflict("Project already has translator work in progress.")
         self._validate_existing_settings(project, require_analysis=False)
         settings = dict(project.settings or {})
         execution_mode = self._execution_mode(settings.get("execution_mode", "managed"))
@@ -3007,7 +3026,7 @@ class TranslatorClient:
         normalized_profile = None
         if execution_mode == "passive":
             if executor_profile is None:
-                raise ValueError("Passive block translation requires executor_profile.")
+                raise InvalidRequest("Passive block translation requires executor_profile.")
             try:
                 normalized_profile = normalize_executor_profile(executor_profile)
             except (TypeError, ValueError) as exc:
@@ -3039,10 +3058,10 @@ class TranslatorClient:
             )
         pointer = active_source_plan_pointer(project.id)
         if pointer is None:
-            raise RuntimeError("The active document-block source plan is missing.")
+            raise RequestConflict("The active document-block source plan is missing.")
         source_plan = db.session.get(TranslationSourcePlan, pointer.source_plan_id)
         if source_plan is None or source_plan.project_id != project.id:
-            raise RuntimeError("The active document-block source plan is invalid.")
+            raise RequestConflict("The active document-block source plan is invalid.")
         hydrated_source_plan = rehydrate_source_plan(source_plan)
         research_dossier = None
         if research_dossier_revision_id is not None:
@@ -3051,7 +3070,7 @@ class TranslatorClient:
             ) or self._parse_bool(
                 settings.get("enable_research", False), field="enable_research"
             ):
-                raise ValueError(
+                raise InvalidRequest(
                     "A pinned research dossier replaces Carlina's pre-analysis and research. "
                     "Turn pre-analysis off in the project settings, or start without the dossier."
                 )
@@ -3562,24 +3581,24 @@ class TranslatorClient:
 
         cover_options = normalize_epub_cover(epub_cover)
         if cover_options and export_format != "epub":
-            raise ValueError("Cover selection requires EPUB.")
+            raise InvalidRequest("Cover selection requires EPUB.")
         if review_requirement not in {"none", "structural", "target_reading", "bilingual"}:
-            raise ValueError("Unknown export review requirement.")
+            raise InvalidRequest("Unknown export review requirement.")
         if not isinstance(export_format, str) or export_format not in {"epub", "docx", "html", "pdf"}:
-            raise ValueError("Document export format must be epub, docx, html, or pdf.")
+            raise InvalidRequest("Document export format must be epub, docx, html, or pdf.")
         from .bilingual_export import validate_bilingual_layout
 
         validate_bilingual_layout(bilingual_layout, export_format)
         if type(start_h2_on_new_page) is not bool or (
             start_h2_on_new_page and export_format not in {"docx", "pdf"}
         ):
-            raise ValueError("start_h2_on_new_page requires a DOCX or PDF export boolean.")
+            raise InvalidRequest("start_h2_on_new_page requires a DOCX or PDF export boolean.")
         if (
             not isinstance(idempotency_key, str)
             or not idempotency_key.strip()
             or len(idempotency_key.strip()) > 128
         ):
-            raise ValueError("A nonblank document export idempotency key of at most 128 characters is required.")
+            raise InvalidRequest("A nonblank document export idempotency key of at most 128 characters is required.")
         normalized_key = _require_idempotency_key(idempotency_key)
         existing = TranslationOperation.query.filter_by(
             project_id=project.id,
@@ -3604,13 +3623,13 @@ class TranslatorClient:
             and normalized_image_mode != "auto"
             and export_format != "epub"
         ):
-            raise ValueError("EPUB image conversion requires an EPUB export.")
+            raise InvalidRequest("EPUB image conversion requires an EPUB export.")
         supplied_epub_options = epub_options is not _EPUB_OPTIONS_UNSET
         if supplied_epub_options and export_format != "epub":
-            raise ValueError("EPUB publishing options require an EPUB export.")
+            raise InvalidRequest("EPUB publishing options require an EPUB export.")
         supplied_epub_review_hash = epub_review_hash is not _EPUB_REVIEW_HASH_UNSET
         if supplied_epub_review_hash and export_format != "epub":
-            raise ValueError("EPUB review hashes require an EPUB export.")
+            raise InvalidRequest("EPUB review hashes require an EPUB export.")
         from .block_export import normalize_epub_review_hash
 
         normalized_epub_review_hash = None
@@ -3625,7 +3644,7 @@ class TranslatorClient:
                     saved["epub_review_hash"]
                 )
         if export_format == "epub" and bilingual_layout == "alternating" and normalized_epub_review_hash is None:
-            raise ValueError("Bilingual EPUB export requires a current preflight review hash.")
+            raise InvalidRequest("Bilingual EPUB export requires a current preflight review hash.")
         from carlina.core.epub_export import normalize_epub_options
 
         normalized_epub_options = None
@@ -3645,7 +3664,7 @@ class TranslatorClient:
         settings = project.settings or {}
         reference = settings.get("semantic_export_reference")
         if reference is not None and not isinstance(reference, dict):
-            raise ValueError("The saved semantic export provider reference is invalid.")
+            raise InvalidRequest("The saved semantic export provider reference is invalid.")
         provider = self._semantic_export_provider(reference)
         provider_reference = provider.provider_reference()
         export_metadata = normalize_export_metadata(settings.get("export_metadata", {}))
@@ -3706,7 +3725,7 @@ class TranslatorClient:
             idempotency_key=normalized_key,
         ).one_or_none()
         if operation is None or (job_id and operation.queue_job_id != job_id):
-            raise RuntimeError("The document export operation could not be found.")
+            raise RequestConflict("The document export operation could not be found.")
         return export_job_projection(project, operation)
 
     def export_document_get(
@@ -3730,7 +3749,7 @@ class TranslatorClient:
             kind="document_block_export",
         ).one_or_none()
         if operation is None:
-            raise LookupError("Document export operation not found.")
+            raise MissingRecord("Document export operation not found.")
         return read_export(
             project=project,
             operation=operation,

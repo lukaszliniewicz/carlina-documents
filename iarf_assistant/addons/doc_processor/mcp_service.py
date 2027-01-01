@@ -144,10 +144,15 @@ _REVIEW_DOCUMENT_STATUSES = frozenset({"needs_cropping", "reviewing_images"})
 
 
 class DocProcessorMcpServiceError(RuntimeError):
-    """Safe, typed failure at the Document Processor MCP boundary."""
+    """Safe, typed failure at the Document Processor MCP boundary.
+
+    The message reaches the agent, so it must not contain paths, document text
+    or the text of another exception.
+    """
 
     def __init__(self, message: str, *, code: str = "document_processor_error"):
         self.code = code
+        self.detail = message
         super().__init__(message)
 
 

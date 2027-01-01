@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from flask import Flask
 from pydantic import Field
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from carlina.core.application_distribution import (
     APPLICATION_COMPANIONS_RESOURCE,
@@ -31,6 +31,7 @@ from carlina.mcp_profiles import (
 )
 from iarf_assistant.extensions import db
 
+from ..database_utils import DatabaseBusyError
 from .executor_profile import (
     EXECUTOR_PROFILE_KEYS,
     EXECUTOR_PROFILE_SCHEMA_VERSION,
@@ -655,6 +656,17 @@ def _principal_from_request(
         raise _tool_failure(exc) from None
 
 
+def _execution_not_found() -> Exception:
+    from .mcp_jobs import McpWorkError
+
+    return McpWorkError(
+        "execution_not_found",
+        "This account has no MCP execution with this id. carlina_job_list shows "
+        "the existing ones.",
+        status_code=404,
+    )
+
+
 def _require_addon_scope(principal, addon_id: str) -> None:
     from iarf_assistant.core.mcp_jobs import MCP_ADDON_SCOPES, McpAuthError
 
@@ -775,25 +787,43 @@ async def _lean_payload_middleware(ctx: Any, call_next: Any) -> Any:
     return result
 
 
+_UNEXPECTED_FAILURE = "operation_failed: Carlina could not complete the operation."
+
+
 def _tool_failure(exc: BaseException) -> Exception:
+    """Turn an exception into the one line that an agent reads."""
     from mcp.server.mcpserver.exceptions import ToolError
+
+    from .mcp_jobs import PublicRefusal
 
     if isinstance(exc, ToolError):
         return exc
-    safe_code = str(getattr(exc, "code", "operation_failed"))[:64]
-    safe_detail = str(getattr(exc, "detail", "Carlina could not complete the operation."))
-    if not safe_detail or safe_detail == str(exc):
-        safe_detail = str(exc).strip() or "Carlina could not complete the operation."
-    if not hasattr(exc, "code"):
+    if _is_sqlite_write_contention(exc) or isinstance(exc, DatabaseBusyError):
+        return ToolError(
+            "database_busy: The database is busy with another job. Repeat the same "
+            "call in a moment. (retryable)"
+        )
+    if isinstance(exc, SQLAlchemyError):
+        # Its text and its own ``code`` describe the statement and its values.
+        logger.error("MCP tool failed with database error type=%s", type(exc).__name__)
+        return ToolError(_UNEXPECTED_FAILURE)
+    if isinstance(exc, PublicRefusal):
+        return ToolError(f"{exc.refusal_code}: {str(exc)[:512]}")
+    code = getattr(exc, "code", None)
+    if code is None:
         logger.exception("MCP tool failed with error type=%s", type(exc).__name__)
-        safe_detail = "Carlina could not complete the operation."
+        return ToolError(_UNEXPECTED_FAILURE)
+    safe_code = str(code)[:64]
+    safe_detail = str(getattr(exc, "detail", "")).strip()
     if safe_code == "html-text-limit":
         safe_detail = (
             "Source HTML exceeds the planner's text-node limit before translation. "
             "Inspect the document's entity encoding and structure; changing model "
             "or translation-batch token budgets cannot resolve this limit."
         )
-    return ToolError(f"{safe_code}: {safe_detail[:512]}")
+    safe_detail = safe_detail[:512] or "Carlina could not complete the operation."
+    suffix = " (retryable)" if getattr(exc, "retryable", False) is True else ""
+    return ToolError(f"{safe_code}: {safe_detail}{suffix}")
 
 
 def _review_edit_failure(exc: BaseException, document_id: str, expected_revision: str):
@@ -900,7 +930,9 @@ def _start_executor_profile(
 ) -> ExecutorProfile | None:
     normalized_mode = str(mode or "").strip().lower()
     if normalized_mode not in {"managed", "passive"}:
-        raise ValueError("Execution mode is invalid.")
+        from .mcp_jobs import InvalidRequest
+
+        raise InvalidRequest("mode must be managed or passive.")
     if normalized_mode == "managed":
         if value is not None:
             raise ExecutorProfileError(
@@ -1209,7 +1241,7 @@ def _register_job_tools(server, app: Flask) -> None:
 
             execution = get_execution(execution_id, owner_user_id=principal.owner_user_id)
             if execution is None:
-                raise LookupError("MCP execution was not found.")
+                raise _execution_not_found()
             _require_addon_scope(principal, execution.addon_id)
             if execution.addon_id != "doc_processor":
                 raise McpWorkError("resume_unsupported", "This execution does not support recovery.", status_code=409)
@@ -1254,7 +1286,7 @@ def _register_job_tools(server, app: Flask) -> None:
                 owner_user_id=principal.owner_user_id,
             )
             if execution is None:
-                raise LookupError("MCP execution was not found.")
+                raise _execution_not_found()
             _require_addon_scope(principal, execution.addon_id)
             if execution.addon_id == "doc_processor":
                 from ..addons.doc_processor.execution_recovery import reconcile_resume_dispatch
@@ -1424,6 +1456,7 @@ def _register_job_tools(server, app: Flask) -> None:
 
         def run() -> dict[str, Any]:
             from .mcp_jobs import (
+                McpWorkError,
                 cancel_execution,
                 get_execution,
                 transition_execution,
@@ -1434,7 +1467,7 @@ def _register_job_tools(server, app: Flask) -> None:
                 owner_user_id=principal.owner_user_id,
             )
             if execution is None:
-                raise LookupError("MCP execution was not found.")
+                raise _execution_not_found()
             _require_addon_scope(principal, execution.addon_id)
             if execution.addon_id == "doc_processor":
                 product = _doc_service(
@@ -1472,8 +1505,11 @@ def _register_job_tools(server, app: Flask) -> None:
                     "cancelled": False,
                 }
             if product_state != "cancelled":
-                raise RuntimeError(
-                    "The product did not reach a terminal state during cancellation."
+                raise McpWorkError(
+                    "cancellation_pending",
+                    "The job has not stopped yet. Poll carlina_job_get, then cancel again.",
+                    status_code=409,
+                    retryable=True,
                 )
             cancelled = cancel_execution(principal, execution.id)
             return {
@@ -1899,7 +1935,8 @@ def _work_delivery_failure(exc: BaseException, correlation_id: str):
     from .mcp_jobs import McpWorkError
 
     logger.warning("MCP work delivery failure correlation_id=%s error_type=%s", correlation_id, type(exc).__name__)
-    if not hasattr(exc, "code"):
+    unexpected = not hasattr(exc, "code") or isinstance(exc, SQLAlchemyError)
+    if unexpected and not _is_sqlite_write_contention(exc):
         exc = McpWorkError(
             "work_delivery_failed",
             "Work delivery failed. If claim_request_id was supplied, retry that ID with response_mode='minimal', "
@@ -2219,7 +2256,7 @@ def create_mcp_application(app: Flask, *, host: str, port: int):
                 owner_user_id=principal.owner_user_id,
             )
             if execution is None:
-                raise LookupError("MCP execution was not found.")
+                raise _execution_not_found()
             _require_addon_scope(principal, execution.addon_id)
             return json.dumps(_execution_payload(execution), ensure_ascii=False)
 

@@ -39,10 +39,15 @@ from iarf_assistant.core.mcp_gateway import (
     _start_executor_profile,
     _tool_failure,
     _work_claim_result,
+    _work_delivery_failure,
     require_executor_profile,
 )
 from iarf_assistant.core.mcp_gateway_runtime import start_mcp_gateway
 from iarf_assistant.core.mcp_jobs import (
+    InvalidRequest,
+    McpWorkError,
+    MissingRecord,
+    RequestConflict,
     bind_execution_queue_job,
     create_execution,
     get_execution,
@@ -65,6 +70,18 @@ EXECUTOR_PROFILE = {
     "supports_reasoning": True,
     "user_confirmed": True,
 }
+
+
+BATCH_PLAN = {
+    "scheduling_mode": "sequential",
+    "batches": [{"batch_id": "first", "start_page": 1, "end_page": 1}],
+}
+
+
+def _sqlite_error(code: int, message: str) -> sqlite3.OperationalError:
+    error = sqlite3.OperationalError(message)
+    error.sqlite_errorcode = code
+    return error
 
 
 def _full_executor_profile() -> dict:
@@ -454,6 +471,112 @@ def test_translator_job_poll_passes_exact_execution_to_product(gateway, monkeypa
     result = asyncio.run(poll())
     assert result["execution"]["execution_id"] == execution_id
     assert result["execution"]["status"] == result["product"]["state"] == "running"
+
+
+def _refusal(gateway, tool, arguments):
+    """Return the text a real client reads when the tool refuses the call."""
+
+    async def call():
+        async with (
+            httpx2.AsyncClient(headers={"authorization": f"Bearer {gateway.token}"}) as http,
+            Client(streamable_http_client(gateway.endpoint, http_client=http)) as client,
+        ):
+            result = await client.call_tool(tool, arguments)
+            assert result.is_error is True
+            return result.content[0].text
+
+    return asyncio.run(call())
+
+
+@pytest.mark.parametrize("tool", ["carlina_job_get", "carlina_job_cancel"])
+def test_an_unknown_execution_id_is_named_as_such(gateway, tool):
+    message = _refusal(gateway, tool, {"execution_id": "mistyped"})
+
+    assert "execution_not_found: " in message
+    assert "carlina_job_list" in message
+
+
+def test_a_document_refusal_reaches_the_client_in_full(gateway, monkeypatch):
+    class Service:
+        def __init__(self, *_):
+            raise mcp_review.DocProcessorMcpServiceError(
+                "Passive vision extraction requires a batch_plan; the PDF has 12 pages.",
+                code="missing_batch_plan",
+            )
+
+    gateway_module = sys.modules[_work_claim_result.__module__]
+    monkeypatch.setattr(gateway_module, "_doc_service", Service)
+
+    message = _refusal(gateway, "carlina_document_get", {"document_id": "doc-test"})
+
+    assert "missing_batch_plan: Passive vision extraction requires a batch_plan" in message
+    assert "12 pages" in message
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"batch_plan": BATCH_PLAN}, {"restart_from_scratch": True}]
+)
+def test_a_managed_start_names_the_passive_only_argument(gateway, arguments):
+    message = _refusal(
+        gateway,
+        "carlina_document_start",
+        {"document_id": "doc-test", "mode": "managed", **arguments},
+    )
+
+    assert f"{next(iter(arguments))} is only accepted for passive execution." in message
+
+
+def test_a_busy_database_asks_for_the_same_call_again(gateway, monkeypatch):
+    def locked(*_args, **_kwargs):
+        raise OperationalError(
+            "UPDATE private_table SET secret = ?",
+            ("private value",),
+            _sqlite_error(sqlite3.SQLITE_BUSY, "database is locked"),
+        )
+
+    gateway_module = sys.modules[_work_claim_result.__module__]
+    monkeypatch.setattr(gateway_module, "_doc_service", locked)
+
+    message = _refusal(gateway, "carlina_job_get", {"execution_id": gateway.execution_id})
+
+    assert "database_busy: " in message
+    assert "the same call" in message
+    assert "private" not in message
+
+
+def test_other_database_errors_stay_private():
+    broken = OperationalError(
+        "SELECT private_column", {}, _sqlite_error(sqlite3.SQLITE_ERROR, "no such column")
+    )
+    for failure in (_tool_failure(broken), _work_delivery_failure(broken, "correlation")):
+        message = str(failure)
+        assert "e3q8" not in message
+        assert "private_column" not in message
+        assert "no such column" not in message
+
+
+def test_a_passing_condition_is_marked_retryable():
+    conflict = McpWorkError("execution_conflict", "The run changed.", retryable=True)
+    assert str(_tool_failure(conflict)) == "execution_conflict: The run changed. (retryable)"
+    final = McpWorkError("execution_terminal", "The run has ended.")
+    assert str(_tool_failure(final)) == "execution_terminal: The run has ended."
+
+
+@pytest.mark.parametrize(
+    "refusal, expected",
+    [
+        (InvalidRequest("limit must be 1-100."), "invalid_request: limit must be 1-100."),
+        (MissingRecord("Translation project not found."), "not_found: Translation project not found."),
+        (RequestConflict("Work is in progress."), "conflict: Work is in progress."),
+    ],
+)
+def test_a_deliberate_refusal_keeps_its_message(refusal, expected):
+    assert str(_tool_failure(refusal)) == expected
+
+
+def test_an_unexpected_error_does_not_reach_the_client():
+    message = str(_tool_failure(ValueError("private document text")))
+    assert message == "operation_failed: Carlina could not complete the operation."
 
 
 def _install_retained_work_request(gateway):
@@ -3109,7 +3232,7 @@ def test_metadata_preflight_failure_creates_no_execution(gateway, monkeypatch):
 
     class DocumentService:
         def preflight_passive_document(self, document_id, executor_profile):
-            raise DocProcessorMcpServiceError("Metadata exceeds input budget.", code="metadata_input_budget_exceeded")
+            raise mcp_review.DocProcessorMcpServiceError("Metadata exceeds input budget.", code="metadata_input_budget_exceeded")
 
         def start_document(self, *_args, **_kwargs):
             raise AssertionError("An impossible window must not be queued")

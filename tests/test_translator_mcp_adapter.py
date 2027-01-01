@@ -34,6 +34,7 @@ from iarf_assistant.core import task_queue
 from iarf_assistant.core.encryption import EncryptionService, InstallationKeyStore
 from iarf_assistant.core.mcp_completion import build_passive_packet
 from iarf_assistant.core.mcp_jobs import (
+    RequestConflict,
     bind_execution_queue_job,
     claim_next_work,
     create_execution,
@@ -498,6 +499,27 @@ def test_set_mcp_execution_is_owner_scoped_and_refuses_active_work(app):
     db.session.refresh(project)
     assert project.settings["execution_mode"] == "passive"
     assert operation.state == "queued"
+
+
+def test_a_second_start_names_the_execution_that_is_running(app):
+    owner = _user("second-start@example.test")
+    project = _project(owner)
+    running = create_execution(
+        owner.id, "translator", "project", project.id, {"mode": "managed"}, mode="managed"
+    )
+    client = api_client.TranslatorClient(_Context(), {"current_user_id": owner.id})
+    client.set_mcp_execution(project.id, running.id, mode="managed")
+    operations.create_operation(
+        project, kind="translate", request_payload={}, idempotency_key="running"
+    )
+    db.session.commit()
+
+    with pytest.raises(RequestConflict) as refused:
+        client.set_mcp_execution(project.id, str(uuid.uuid4()), mode="managed")
+
+    message = str(refused.value)
+    assert running.id in message
+    assert "carlina_job_get" in message
 
 
 @pytest.mark.parametrize(

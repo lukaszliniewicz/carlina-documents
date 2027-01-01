@@ -9,6 +9,7 @@ from flask import Flask
 from pydantic import Field
 
 from ...core.executor_profile import ExecutorProfile, ExecutorProfileInput
+from ...core.mcp_jobs import InvalidRequest
 from ...core.mcp_tool_runtime import McpToolRuntime
 from .batching import DocumentBatchPlanInput, normalize_document_batch_plan
 from .mcp_issue_registration import register_issue_tools
@@ -128,9 +129,11 @@ def register_document_tools(
                 normalized_mode, executor_profile
             )
             if normalized_mode == "managed" and batch_plan is not None:
-                raise ValueError("batch_plan is only accepted for passive execution.")
+                raise InvalidRequest(
+                    "batch_plan is only accepted for passive execution."
+                )
             if normalized_mode == "managed" and restart_from_scratch:
-                raise ValueError(
+                raise InvalidRequest(
                     "restart_from_scratch is only accepted for passive execution."
                 )
 
