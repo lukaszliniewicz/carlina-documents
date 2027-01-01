@@ -295,10 +295,11 @@ old revision; omitted `source_forms` retain previous forms, while a supplied lis
 replaces them. Anchored quotes are added to the known forms. Historical revisions
 and their occurrence evidence remain unchanged.
 
-One entry that repeats an existing term in the same sense refuses the whole batch:
-`glossary-concept-exists` or `glossary-human-locked`. The message names the entry and
-the `concept_id`. Drop the entry, revise that concept if it is not locked, or give
-another meaning its own `sense`, and send the batch again with a new idempotency key.
+One wrong entry refuses the whole batch, for example one that repeats an existing term
+in the same sense (`glossary-concept-exists` or `glossary-human-locked`). The message
+names every entry at fault, with the `concept_id` and revision of a term that exists.
+Drop the entry, revise that concept if it is not locked, or give another meaning its
+own `sense`, and send the batch again with a new idempotency key.
 
 A dossier never changes an entry that is locked or that you described with
 `glossary_propose`; its term then only becomes a suggestion for the owner. To correct
@@ -501,7 +502,8 @@ After actually checking a block or specified source anchors, record the kind of
 coverage with `carlina_translator_review_coverage_record`: `structural`,
 `target_reading` or `bilingual`. Read for `target_reading` with
 `carlina_translator_review_fetch(view="target_only")`, which withholds the source.
-Supply current target versions and a stable key;
+Supply current target versions and a stable key. If blocks changed meanwhile, the
+refusal lists them with their versions: read them again before you record them;
 agent work uses `reviewer_kind="agent"`. A sample covers only its selected
 anchors, not the book. Coverage is distinct from approval and automatically
 becomes historical after prose changes. Use bounded coverage_get pages to report

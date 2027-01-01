@@ -1424,7 +1424,8 @@ entry holds 128 spellings; a new headword that would push one out is refused
 (`glossary-source-forms`).
 
 Duplicates are judged by current entries, so a headword that was corrected is free
-again. A refused batch names the entry and the concept that holds the term.
+again. A refused batch names every entry at fault and, for a term that exists, the
+concept that holds it.
 
 Completion, cancellation and restart keep project terminology. The older
 `translator_get(include_glossary=true)` review projection remains supported.

@@ -35,6 +35,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.export_problems import explained, known_problem
 from carlina.core.file_names import (
     attachment_headers,
     document_stem,
@@ -425,6 +426,10 @@ def _public_job_status(job_id: str, status: dict) -> dict:
     public_status = dict(status or {})
     for internal_key in ("traceback", "user_id", "cancel_requested_by"):
         public_status.pop(internal_key, None)
+    reason = public_status.pop("export_problem", None)
+    if public_status.get("status") == "failed" and isinstance(reason, dict):
+        if problem := known_problem(reason.get("code"), reason.get("target")):
+            public_status["error"] = problem.text
     result = public_status.get("result")
     if isinstance(result, dict) and result.get("kind") == "file_download":
         public_result = dict(result)
@@ -4501,7 +4506,13 @@ def preflight_document_epub(document_id):
 
     packager = EPUBPackager(document, "", options=options, cover=epub_cover, image_mode=epub_image_mode)
     metadata = get_canonical_document_metadata(document)
-    result = preflight_epub(packager._raw_content(), metadata, options, cover=epub_cover)
+    try:
+        result = preflight_epub(
+            packager._raw_content(), metadata, options, cover=epub_cover
+        )
+    except ValueError as exc:
+        message = explained(exc, "The EPUB preflight did not complete.")
+        return jsonify({"error": message}), 409
     quality = result.get("quality")
     if not isinstance(quality, dict):
         return jsonify({"error": "The EPUB preflight did not complete."}), 503

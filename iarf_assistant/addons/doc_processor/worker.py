@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import stat
 import tempfile
 import uuid
@@ -25,6 +26,7 @@ if not __package__:
         parent.name for parent in reversed(Path(__file__).resolve().parents[:3])
     )
 
+from carlina.core.export_problems import ExportContentError, export_problem
 from carlina.core.file_names import document_stem, safe_stem
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
 
@@ -1694,7 +1696,28 @@ def _mcp_export_document_snapshot(
     return snapshot
 
 
+def _names_its_problem(export):
+    """Store why an export failed, for the answer to whoever asked for it."""
+
+    @wraps(export)
+    def run(payload, task_queue, job_id, **options):
+        try:
+            return export(payload, task_queue, job_id, **options)
+        except Exception as exc:
+            if problem := export_problem(exc):
+                named = {"code": problem.code, "target": problem.target}
+                try:
+                    task_queue.set_status(job_id, {"export_problem": named})
+                except sqlite3.Error:
+                    # The export's own failure says more than a busy queue.
+                    logger.warning("Could not store why export %s failed.", job_id)
+            raise
+
+    return run
+
+
 @worker.handler("mcp_export_document")
+@_names_its_problem
 def mcp_export_document(payload: dict, task_queue, job_id: str):
     """Render an owner- and revision-fenced export into private storage."""
 
@@ -1781,7 +1804,9 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
     ):
         raise RuntimeError("The document export is no longer available.")
     if _revision(document.output_html) != expected_revision:
-        raise RuntimeError("The extraction changed before export rendering.")
+        raise ExportContentError(
+            "document-changed", "The extraction changed before export rendering."
+        )
 
     # Queue progress mirrors commit the worker's scoped SQLAlchemy session.
     # Keep the checked row values transient so those commits cannot refresh a
@@ -1801,7 +1826,9 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
             image_mode=epub_image_mode,
         ) != epub_review_hash:
             task_queue.set_status(job_id, {"error_code": "epub-review-stale"})
-            raise RuntimeError("The EPUB choices changed before rendering.")
+            raise ExportContentError(
+                "epub-review-stale", "The EPUB choices changed before rendering."
+            )
     download_name = f"{document_stem(document_snapshot.filename)}.{export_format}"
     prepared = _prepare_mcp_export_directory(str(job_id))
     if isinstance(prepared, WindowsArtifactDirectory):
@@ -1910,6 +1937,7 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
 
 
 @worker.handler("export_document")
+@_names_its_problem
 def export_document(
     payload: dict,
     task_queue,
@@ -1970,7 +1998,9 @@ def export_document(
             not isinstance(publishing_revision, str)
             or _revision(doc.output_html or "") != publishing_revision
         ):
-            raise RuntimeError("The extraction changed before export rendering.")
+            raise ExportContentError(
+                "document-changed", "The extraction changed before export rendering."
+            )
 
     epub_review_hash = payload.get("epub_review_hash")
     if epub_review_hash is not None and (
@@ -2008,7 +2038,9 @@ def export_document(
                 raise ValueError("Invalid EPUB review inputs.") from None
             if current_review_hash != epub_review_hash:
                 task_queue.set_status(job_id, {"error_code": "epub-review-stale"})
-                raise RuntimeError("The EPUB choices changed before rendering.")
+                raise ExportContentError(
+                    "epub-review-stale", "The EPUB choices changed before rendering."
+                )
         task_queue.set_status(
             job_id,
             {
@@ -2065,8 +2097,8 @@ def export_document(
                     str(output_path)
                 )
                 if not is_valid_epub:
-                    raise RuntimeError(
-                        f"EPUB validation failed: {validation_error}"
+                    raise ExportContentError(
+                        "epub-not-valid", f"EPUB validation failed: {validation_error}"
                     )
             else:
                 from flask import current_app, has_app_context
@@ -2078,7 +2110,7 @@ def export_document(
                     config=current_app.config if has_app_context() else None,
                 )
                 if not validation.passed:
-                    raise RuntimeError("EPUB validation failed.")
+                    raise ExportContentError("epub-not-valid", "EPUB validation failed.")
                 quality = packager.quality_report(
                     structure="passed",
                     epubcheck=validation.epubcheck,
@@ -2134,7 +2166,7 @@ def export_document(
             metadata["title"] = get_document_display_title(doc, metadata) or safe_name
             runner = getattr(_get_client(int(doc.user_id)).context, "run_managed_process", None)
             if not callable(runner):
-                raise RuntimeError("Document PDF export runtime is unavailable.")
+                raise RuntimeError("document-export-pdf-unavailable")
             output_path.write_bytes(render_pdf_export(
                 str(soup), metadata=metadata, run_managed_process=runner,
                 start_h2_on_new_page=start_h2_on_new_page,
@@ -2237,13 +2269,18 @@ def export_document(
             # Use the immutable styling reference shipped with the add-on.
             extra_args.append(f"--reference-doc={ensure_default_reference_doc()}")
 
-            pypandoc.convert_text(
-                preprocessed_html,
-                to="docx",
-                format="html",
-                outputfile=str(output_path),
-                extra_args=extra_args,
-            )
+            try:
+                pypandoc.convert_text(
+                    preprocessed_html,
+                    to="docx",
+                    format="html",
+                    outputfile=str(output_path),
+                    extra_args=extra_args,
+                )
+            except RuntimeError as exc:
+                raise ExportContentError(
+                    "docx-not-made", "Pandoc could not convert the document."
+                ) from exc
             from .docx_notes import preserve_repeated_docx_notes
             from .print_export import finish_docx_export
 
@@ -2772,6 +2809,7 @@ def recover_document(payload: dict, task_queue, job_id: str):
 
 
 @worker.handler("export_project")
+@_names_its_problem
 def export_project(payload: dict, task_queue, job_id: str):
     export_format = payload.get("format")
     if export_format not in ["epub", "docx", "pdf"]:
@@ -3005,7 +3043,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                 try:
                     runner = getattr(_get_client(int(project.user_id)).context, "run_managed_process", None)
                     if not callable(runner):
-                        raise RuntimeError("Project PDF export runtime is unavailable.")
+                        raise RuntimeError("document-export-pdf-unavailable")
                     output_path.write_bytes(render_pdf_export(
                         body_content, metadata=project_metadata,
                         run_managed_process=runner,
@@ -3229,7 +3267,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                         document_metadata["title"] = document_title
                         runner = getattr(_get_client(int(doc.user_id)).context, "run_managed_process", None)
                         if not callable(runner):
-                            raise RuntimeError("Document PDF export runtime is unavailable.")
+                            raise RuntimeError("document-export-pdf-unavailable")
                         individual_path.write_bytes(render_pdf_export(
                             str(soup), metadata=document_metadata,
                             run_managed_process=runner,

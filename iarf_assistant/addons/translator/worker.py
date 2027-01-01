@@ -62,11 +62,11 @@ from .block_workflow_runtime import (
 from .block_persistence import rehydrate_source_plan
 from .block_workspace_api import require_segment_engine
 from .export_cover import resolve_export_cover_path
+from .failure_messages import operation_failure
 from .mcp_exports import completed_export_delivery
 from . import scholarly_review
 from .source_providers import resolve_capability_provider
 from .text_left_out import text_left_out
-from .trial_render import assembly_message
 from iarf_assistant.addons.translator.operations import (
     TranslationOperationCancellation,
     TranslationOperationConflict,
@@ -250,21 +250,6 @@ def _safe_error(exc: Exception) -> str:
     return "Translator worker could not complete this operation."
 
 
-def _operation_failure(exc: Exception) -> tuple[str, str]:
-    """Return a bounded public message and stable code for one worker failure."""
-
-    if isinstance(exc, BlockContractError) and exc.code == "window-oversized-block":
-        message = (
-            "The translation batch budget is too small for the next complete "
-            "block and its required context. Raise the budget and try again."
-        )
-        return message, "translation_batch_too_small"
-    if isinstance(exc, BlockExportError) and exc.code.startswith("target-document-"):
-        message = f"This translation cannot be exported. {assembly_message(exc.code)}"
-        return message, "document_not_exportable"
-    return "Translator operation failed.", "worker_failed"
-
-
 def _clear_mcp_execution_binding(project_id: str) -> None:
     """Return a terminal project's default dispatch mode to managed."""
 
@@ -281,7 +266,7 @@ def _clear_mcp_execution_binding(project_id: str) -> None:
 
 
 def _publish_operation_failure(operation, task_queue, job_id: str, exc: Exception):
-    public_message, public_code = _operation_failure(exc)
+    public_message, public_code = operation_failure(exc)
     if operation is not None:
         operation_model, operation_id = type(operation), operation.id
 

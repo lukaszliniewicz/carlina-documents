@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ...database_utils import run_transaction_with_retry
 from ...extensions import db
-from . import document_review, review_records, scholarly_review
+from . import document_review, refusals, review_records, scholarly_review
 from .block_workspace_api import BlockWorkspaceIntegrityError, load_block_source_plan
 from .models import TranslationProject, TranslationShareGrant
 from .qa_diagnostics import QaDiagnosticsError, set_qa_disposition
@@ -326,6 +326,9 @@ def _role_required(*roles: str) -> tuple[Response, int] | None:
 
 _STALE_STATE_CODES = frozenset(
     {
+        "note-target-missing",
+        "review-coverage-target-missing",
+        "review-coverage-target-version",
         "review-target-version",
         "review-flag-transition",
         "glossary-suggestion-plan-superseded",
@@ -346,9 +349,21 @@ def _status_for_service_code(code: str) -> int:
         "retranslation-owner-required",
     }:
         return 403
+    if code == "note-anchor-missing":
+        return 400
     if any(part in code for part in ("missing", "not-found")):
         return 404
     return 400
+
+
+def _shown_reason(code: str, status: int) -> str:
+    """Say what the page shows for a code that would otherwise mislead."""
+
+    if status == 404:
+        return "This entry no longer exists. Load the page again."
+    if "missing" in code:
+        return refusals.advice(code) or code
+    return code
 
 
 def _service_error(
@@ -356,9 +371,9 @@ def _service_error(
 ) -> tuple[Response, int]:
     code = _safe_code(getattr(exc, "code", "scholarly-review-failed"))
     status = _status_for_service_code(code)
-    if status == 404:
+    if status == 404 and code == "review-project-missing":
         return _generic_not_found()
-    payload: dict[str, Any] = {"error": code, "code": code}
+    payload: dict[str, Any] = {"error": _shown_reason(code, status), "code": code}
     latest = getattr(exc, "latest", None)
     if status == 409 and latest is not None:
         try:

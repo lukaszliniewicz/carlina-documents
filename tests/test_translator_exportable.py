@@ -358,12 +358,12 @@ def test_a_new_project_notes_what_would_stop_its_export():
 
 
 def test_a_failed_export_says_why():
-    message, code = worker._operation_failure(
+    message, code = worker.operation_failure(
         BlockExportError("target-document-block-overlap")
     )
     assert code == "document_not_exportable"
     assert message.startswith("This translation cannot be exported. A block has text")
-    assert worker._operation_failure(BlockExportError("target-tampered")) == (
+    assert worker.operation_failure(BlockExportError("plan-hash")) == (
         "Translator operation failed.",
         "worker_failed",
     )

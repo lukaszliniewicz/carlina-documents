@@ -72,6 +72,15 @@ def _page(number, html, blank=False):
     return {"page_number": number, "html": html, "blank": blank}
 
 
+def _codes(result):
+    """Leave the advice out; it has tests of its own."""
+
+    return [
+        {key: value for key, value in error.items() if key not in {"hint", "detail"}}
+        for error in result["validation_errors"]
+    ]
+
+
 def _issue_report():
     return {
         "key": "name-1",
@@ -138,7 +147,7 @@ def test_preflight_reports_packet_list_style_conflict_without_page_content():
             ),
         )
 
-        assert result["validation_errors"] == [
+        assert _codes(result) == [
             {
                 "path": "/content/pages/1/html",
                 "code": "list-continuation-style-conflict",
@@ -166,7 +175,7 @@ def test_preflight_reports_packet_list_ordinal_conflict_without_page_content():
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {
             "path": "/content/pages/1/html",
             "code": "list-continuation-ordinal-conflict",
@@ -197,7 +206,7 @@ def test_preflight_checks_list_joins_in_footnotes_as_well_as_main_content():
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {
             "path": "/content/pages/1/html",
             "code": "list-continuation-style-conflict",
@@ -227,7 +236,7 @@ def test_preflight_joins_only_an_exact_packet_local_predecessor():
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {
             "path": "/content/pages/0/html",
             "code": "list-continuation-style-conflict",
@@ -294,7 +303,7 @@ def test_preflight_derives_page_order_from_leased_schema_and_hides_content():
         _response(_page(8, _roots(f"<p>{secret}</p>")), _page(7, _roots("<p>Two</p>"))),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/order", "code": "page-order"}
     ]
     assert secret not in repr(result)
@@ -306,7 +315,7 @@ def test_preflight_rejects_missing_blank_flag_for_empty_roots():
         {"content": json.dumps({"pages": [{"page_number": 7, "html": _roots()}]})},
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/blank", "code": "page-blank-required"}
     ]
 
@@ -316,7 +325,7 @@ def test_preflight_rejects_non_boolean_blank_without_echoing_value():
         _request((7,)), _response(_page(7, _roots("<p>private text</p>"), "yes"))
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/blank", "code": "page-blank-type"}
     ]
     assert "private text" not in repr(result)
@@ -336,7 +345,7 @@ def test_preflight_rejects_blank_true_with_any_content(body):
         _request((7,)), _response(_page(7, _roots(body), True))
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/blank", "code": "blank-requires-empty-html"}
     ]
 
@@ -346,7 +355,7 @@ def test_preflight_rejects_empty_roots_with_blank_false_regardless_of_ocr():
         _request((7,)), _response(_page(7, _roots(" \n<!-- comment -->\t"), False))
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/blank", "code": "blank-declaration-required"}
     ]
 
@@ -357,7 +366,7 @@ def test_preflight_requires_blank_declaration_for_empty_wrappers_and_breaks(body
         _request((7,)), _response(_page(7, _roots(body), False))
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/blank", "code": "blank-declaration-required"}
     ]
 
@@ -404,7 +413,7 @@ def test_page_declaration_allows_toc_omission_marker_with_blank_false():
 def test_preflight_rejects_unstructured_or_invalid_link_markup(html, code):
     result = preflight_completion(_request((7,)), _response(_page(7, html)))
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/html", "code": code}
     ]
 
@@ -431,7 +440,7 @@ def test_strict_preflight_rejects_output_only_footnote_references_early(marker):
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/html", "code": "footnote-input-shape"}
     ]
     assert private_note not in repr(result)
@@ -451,7 +460,7 @@ def test_strict_preflight_rejects_direct_link_to_known_note_body():
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/html", "code": "footnote-input-shape"}
     ]
 
@@ -575,7 +584,7 @@ def test_preflight_rejects_v2_packet_with_inconsistent_leased_schema():
 
     result = preflight_completion(request, _response(_page(7, _roots("<p>x</p>"))))
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {
             "path": "/request/response_format",
             "code": "page-batch-request-schema",
@@ -611,7 +620,7 @@ def test_preflight_rejects_invalid_v3_issue_reports_without_echoing_content():
         _response(_page_v3(7, _roots("<p>Visible</p>"), [issue])),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/issues", "code": "page-issues-invalid"}
     ]
     assert secret not in repr(result)
@@ -630,7 +639,7 @@ def test_preflight_rejects_nonempty_issue_array_for_blank_v3_page():
         ),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {"path": "/content/pages/0/issues", "code": "page-blank-issues"}
     ]
 
@@ -646,7 +655,7 @@ def test_preflight_rejects_inconsistent_v3_issue_schema():
         _response(_page_v3(7, _roots("<p>Visible</p>"))),
     )
 
-    assert result["validation_errors"] == [
+    assert _codes(result) == [
         {
             "path": "/request/response_format",
             "code": "page-batch-request-schema",

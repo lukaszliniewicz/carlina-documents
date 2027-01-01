@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 from bs4 import BeautifulSoup, Comment, Tag
 from bs4.element import ProcessingInstruction
 
+from carlina.core.export_problems import ExportContentError
 from carlina.core.semantic_diagrams import diagnose_mermaid_diagrams
 from carlina.core.semantic_html import (
     CONTROL_CHARACTER_RE,
@@ -444,13 +445,32 @@ def diagnose_semantic_export(soup: BeautifulSoup) -> list[str]:
     return errors
 
 
+# The diagnostics for which an export has a reason of its own.
+_EXPORT_PROBLEMS = {
+    "Duplicate HTML id": "id-duplicate",
+    "Unresolved internal EPUB link": "link-target-missing",
+}
+
+
 def validate_semantic_export(soup: BeautifulSoup, *, export_name: str) -> None:
     errors = diagnose_semantic_export(soup)
     if errors:
         detail = "; ".join(errors[:12])
         if len(errors) > 12:
             detail += f"; and {len(errors) - 12} more"
-        raise ValueError(f"{export_name} semantic diagnostics failed: {detail}")
+        named = re.search(r"'#?([^'\s]+)'", errors[0])
+        raise ExportContentError(
+            next(
+                (
+                    code
+                    for beginning, code in _EXPORT_PROBLEMS.items()
+                    if errors[0].startswith(beginning)
+                ),
+                "epub-source-invalid",
+            ),
+            f"{export_name} semantic diagnostics failed: {detail}",
+            target=named[1] if named else "",
+        )
 
 
 def canonicalize_document_html(

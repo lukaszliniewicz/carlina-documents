@@ -28,6 +28,7 @@ from carlina.core.epub_export import (
     normalize_epub_options,
 )
 from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.export_problems import ExportContentError, ExportImageMissingError
 from carlina.core.semantic_html import (
     SAFE_LANGUAGE_RE as _CONTRACT_LANGUAGE_RE,
 )
@@ -246,6 +247,21 @@ def _media_type(path: str) -> str:
     )
 
 
+def _require_usable_image(
+    media_type: str, size: int, *, generated_svg: bool = False
+) -> None:
+    """Refuse an image that an EPUB cannot hold, and say which limit it meets."""
+
+    if media_type not in SAFE_INPUT_IMAGE_MEDIA_TYPES and not generated_svg:
+        raise ExportContentError(
+            "image-unsupported", "Image format is outside the EPUB safety policy."
+        )
+    if size > MAX_INPUT_IMAGE_BYTES:
+        raise ExportContentError(
+            "image-too-large", "Image exceeds the EPUB safety policy."
+        )
+
+
 def _roman_to_int(value: str) -> int | None:
     roman = str(value or "").upper()
     if not roman or not re.fullmatch(r"[IVXLCDM]+", roman):
@@ -403,18 +419,16 @@ class EPUBPackager:
             file_size = resolved.stat().st_size
         except OSError:
             return None
-        if (
-            not resolved.is_file()
-            or file_size > MAX_INPUT_IMAGE_BYTES
-            or _media_type(resolved.name) not in SAFE_INPUT_IMAGE_MEDIA_TYPES
-        ):
+        if not resolved.is_file():
             return None
         for root in allowed_roots:
             try:
                 resolved.relative_to(root.resolve())
-                return resolved
             except OSError, ValueError:
                 continue
+            # Only a file of this document may be told apart from a missing one.
+            _require_usable_image(_media_type(resolved.name), file_size)
+            return resolved
         return None
 
     def _resolve_local_resource(self, source: str) -> Path | None:
@@ -519,8 +533,9 @@ class EPUBPackager:
 
     def _encode_webp(self, image: Image.Image, filename: str) -> bytes:
         if not features.check("webp"):
-            raise ValueError(
-                "WebP image export was requested, but this Pillow build has no WebP support."
+            raise ExportContentError(
+                "image-encoder-unavailable",
+                "WebP image export was requested, but this Pillow build has no WebP support.",
             )
 
         frames = []
@@ -534,8 +549,9 @@ class EPUBPackager:
                 int(frame.info.get("duration", image.info.get("duration", 0)) or 0)
             )
         if not frames:
-            raise ValueError(
-                f"Image resource {filename!r} contains no readable frames."
+            raise ExportContentError(
+                "image-invalid",
+                f"Image resource {filename!r} contains no readable frames.",
             )
 
         lossless = self._image_has_transparency(image) or self._image_is_low_color(
@@ -566,8 +582,9 @@ class EPUBPackager:
             not isinstance(profile, bytes)
             or len(profile) > JPEG_MODE_MAX_ICC_PROFILE_BYTES
         ):
-            raise ValueError(
-                "The image ICC profile is invalid or too large to preserve."
+            raise ExportContentError(
+                "image-not-convertible",
+                "The image ICC profile is invalid or too large to preserve.",
             )
         try:
             opened_profile = ImageCms.ImageCmsProfile(io.BytesIO(profile))
@@ -575,12 +592,14 @@ class EPUBPackager:
                 str(getattr(opened_profile.profile, "xcolor_space", "")).strip().upper()
             )
         except Exception as exc:
-            raise ValueError(
-                "The image ICC profile is invalid and cannot be preserved."
+            raise ExportContentError(
+                "image-not-convertible",
+                "The image ICC profile is invalid and cannot be preserved.",
             ) from exc
         if color_space not in {"RGB", "GRAY", "CMYK"}:
-            raise ValueError(
-                f"The image ICC profile color space {color_space!r} is unsupported."
+            raise ExportContentError(
+                "image-not-convertible",
+                f"The image ICC profile color space {color_space!r} is unsupported.",
             )
         return profile, color_space
 
@@ -625,8 +644,9 @@ class EPUBPackager:
                 subsampling=0,
             )
         except Exception as exc:
-            raise ValueError(
-                "Explicit JPEG mode could not encode the ICC-profiled image with Pillow."
+            raise ExportContentError(
+                "image-not-convertible",
+                "Explicit JPEG mode could not encode the ICC-profiled image with Pillow.",
             ) from exc
         return output.getvalue()
 
@@ -643,15 +663,17 @@ class EPUBPackager:
         elif color_space == "GRAY":
             converted = image.convert("LA" if has_transparency else "L")
         else:
-            raise ValueError(
-                "Explicit JPEG mode cannot preserve this ICC profile in a PNG conversion."
+            raise ExportContentError(
+                "image-not-convertible",
+                "Explicit JPEG mode cannot preserve this ICC profile in a PNG conversion.",
             )
         output = io.BytesIO()
         try:
             converted.save(output, "PNG", optimize=True, icc_profile=profile)
         except Exception as exc:
-            raise ValueError(
-                "Explicit JPEG mode could not preserve the transparent image as PNG."
+            raise ExportContentError(
+                "image-not-convertible",
+                "Explicit JPEG mode could not preserve the transparent image as PNG.",
             ) from exc
         return output.getvalue()
 
@@ -663,8 +685,9 @@ class EPUBPackager:
                 getattr(import_module("pyjpegli"), "encode", None),
             )
         except (ImportError, OSError) as exc:
-            raise ValueError(
-                "Explicit JPEG mode requires the pyjpegli==0.3.2 encoder."
+            raise ExportContentError(
+                "image-encoder-unavailable",
+                "Explicit JPEG mode requires the pyjpegli==0.3.2 encoder.",
             ) from exc
         rgb = image.convert("RGB")
         try:
@@ -672,12 +695,14 @@ class EPUBPackager:
                 rgb.tobytes(), rgb.width, rgb.height, quality=JPEG_MODE_QUALITY
             )
         except Exception as exc:
-            raise ValueError(
-                "Explicit JPEG mode failed while encoding with pyjpegli==0.3.2."
+            raise ExportContentError(
+                "image-not-convertible",
+                "Explicit JPEG mode failed while encoding with pyjpegli==0.3.2.",
             ) from exc
         if not isinstance(encoded, bytes) or not encoded:
-            raise ValueError(
-                "Explicit JPEG mode received no JPEG data from pyjpegli==0.3.2."
+            raise ExportContentError(
+                "image-not-convertible",
+                "Explicit JPEG mode received no JPEG data from pyjpegli==0.3.2.",
             )
         return encoded
 
@@ -701,8 +726,9 @@ class EPUBPackager:
                 if media_type == "image/jpeg" and max(opened.size) <= max_edge:
                     return data, filename, media_type
                 if opened.width * opened.height > JPEG_MODE_MAX_DECODED_PIXELS:
-                    raise ValueError(
-                        "Explicit JPEG mode rejects images above the 40-megapixel decode limit."
+                    raise ExportContentError(
+                        "image-too-large",
+                        "Explicit JPEG mode rejects images above the 40-megapixel decode limit.",
                     )
 
                 raw_profile = opened.info.get("icc_profile")
@@ -718,8 +744,9 @@ class EPUBPackager:
                     if not self._icc_matches_image_mode(opened, profile_space):
                         if media_type in CORE_IMAGE_MEDIA_TYPES:
                             return data, filename, media_type
-                        raise ValueError(
-                            "Explicit JPEG mode cannot preserve the image ICC profile with its pixel mode."
+                        raise ExportContentError(
+                            "image-not-convertible",
+                            "Explicit JPEG mode cannot preserve the image ICC profile with its pixel mode.",
                         )
 
                 opened.load()
@@ -743,8 +770,9 @@ class EPUBPackager:
                 if image.mode == "CMYK" and profile is None:
                     if media_type in CORE_IMAGE_MEDIA_TYPES:
                         return data, filename, media_type
-                    raise ValueError(
-                        "Explicit JPEG mode cannot convert an unprofiled CMYK image without losing color data."
+                    raise ExportContentError(
+                        "image-not-convertible",
+                        "Explicit JPEG mode cannot convert an unprofiled CMYK image without losing color data.",
                     )
 
                 image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
@@ -760,12 +788,14 @@ class EPUBPackager:
         except ValueError:
             raise
         except Image.DecompressionBombError as exc:
-            raise ValueError(
-                "Explicit JPEG mode rejects images above the 40-megapixel decode limit."
+            raise ExportContentError(
+                "image-too-large",
+                "Explicit JPEG mode rejects images above the 40-megapixel decode limit.",
             ) from exc
         except Exception as exc:
-            raise ValueError(
-                f"Unsupported EPUB image resource {filename!r} ({media_type}) for explicit JPEG mode."
+            raise ExportContentError(
+                "image-unsupported",
+                f"Unsupported EPUB image resource {filename!r} ({media_type}) for explicit JPEG mode.",
             ) from exc
 
     def _normalize_image_payload(
@@ -833,8 +863,9 @@ class EPUBPackager:
         except ValueError:
             raise
         except Exception as exc:
-            raise ValueError(
-                f"Unsupported EPUB image resource {filename!r} ({media_type})."
+            raise ExportContentError(
+                "image-unsupported",
+                f"Unsupported EPUB image resource {filename!r} ({media_type}).",
             ) from exc
 
     def _optimize_photograph(
@@ -843,7 +874,10 @@ class EPUBPackager:
         try:
             with Image.open(io.BytesIO(data)) as opened:
                 if opened.width * opened.height > 40_000_000:
-                    raise ValueError("EPUB photograph exceeds the decoded pixel limit.")
+                    raise ExportContentError(
+                        "image-too-large",
+                        "EPUB photograph exceeds the decoded pixel limit.",
+                    )
                 if getattr(
                     opened, "is_animated", False
                 ) or self._image_has_transparency(opened):
@@ -877,8 +911,8 @@ class EPUBPackager:
                     return data, filename, media_type
                 return optimized, f"{Path(filename).stem or 'image'}.jpg", "image/jpeg"
         except Image.DecompressionBombError as exc:
-            raise ValueError(
-                "EPUB photograph exceeds the decoded pixel limit."
+            raise ExportContentError(
+                "image-too-large", "EPUB photograph exceeds the decoded pixel limit."
             ) from exc
         except OSError:
             # Optimization is optional; an encoder failure must not discard a
@@ -893,20 +927,18 @@ class EPUBPackager:
                 r"data:(image/[A-Za-z0-9.+-]+);base64,(.+)", source, flags=re.DOTALL
             )
             if not match:
-                raise ValueError("Unsupported image data URL in document output.")
+                raise ExportContentError(
+                    "image-invalid", "Unsupported image data URL in document output."
+                )
             media_type, encoded = match.groups()
             data = base64.b64decode(encoded, validate=True)
             generated_svg = (
                 media_type == "image/svg+xml" and source in self._generated_svg_sources
             )
-            if (
-                media_type not in SAFE_INPUT_IMAGE_MEDIA_TYPES and not generated_svg
-            ) or len(data) > MAX_INPUT_IMAGE_BYTES:
-                raise ValueError("Embedded image exceeds the EPUB safety policy.")
+            _require_usable_image(media_type, len(data), generated_svg=generated_svg)
             if generated_svg:
                 data = validate_svg(data)
-            if len(data) > MAX_INPUT_IMAGE_BYTES:
-                raise ValueError("Embedded image exceeds the EPUB safety policy.")
+                _require_usable_image(media_type, len(data), generated_svg=True)
             filename = (
                 "diagram.svg"
                 if generated_svg
@@ -915,22 +947,19 @@ class EPUBPackager:
         else:
             parsed = urlparse(source)
             if parsed.scheme in {"http", "https"} or source.startswith("//"):
-                raise ValueError(
-                    f"Remote image resources are not supported in EPUB export: {source}"
+                raise ExportContentError(
+                    "image-remote",
+                    f"Remote image resources are not supported in EPUB export: {source}",
                 )
             path = self._resolve_local_resource(source)
             if path is None:
-                raise FileNotFoundError(
+                raise ExportImageMissingError(
                     f"Image referenced by the document could not be resolved for EPUB export: {source}"
                 )
             data = path.read_bytes()
             filename = path.name
             media_type = _media_type(path.name)
-            if (
-                len(data) > MAX_INPUT_IMAGE_BYTES
-                or media_type not in SAFE_INPUT_IMAGE_MEDIA_TYPES
-            ):
-                raise ValueError("Image exceeds the EPUB safety policy.")
+            _require_usable_image(media_type, len(data))
 
         self._source_image_sizes[hashlib.sha256(data).hexdigest()] = len(data)
         data, filename, media_type = self._normalize_image_payload(
@@ -1003,7 +1032,10 @@ class EPUBPackager:
             ):
                 covers.append(image)
         if len(covers) > 1:
-            raise ValueError("The document contains more than one designated cover.")
+            raise ExportContentError(
+                "cover-ambiguous",
+                "The document contains more than one designated cover.",
+            )
         image = covers[0].extract() if covers else soup.new_tag("img")
         for attribute in ("width", "height", "role", "epub:type"):
             image.attrs.pop(attribute, None)
@@ -1117,7 +1149,9 @@ class EPUBPackager:
                     self._all_images_have_alt = False
                 source = str(tag.get("src") or "").strip()
                 if not source:
-                    raise ValueError("An image in the document has no source.")
+                    raise ExportContentError(
+                        "image-invalid", "An image in the document has no source."
+                    )
                 is_cover = is_cover_image(tag, self.metadata)
                 photographic = str(tag.get("id") or "") in cast(
                     list[str], self.options.get("photographic_images", [])
@@ -1234,13 +1268,19 @@ class EPUBPackager:
                 if figure is None or "diagram-rendered-v1" not in figure.get(
                     "class", []
                 ):
-                    raise ValueError("EPUB diagram projection failed")
+                    raise ExportContentError(
+                        "diagram-not-drawn", "EPUB diagram projection failed"
+                    )
                 image = figure.find("img")
                 if image is None:
-                    raise ValueError("EPUB diagram projection failed")
+                    raise ExportContentError(
+                        "diagram-not-drawn", "EPUB diagram projection failed"
+                    )
                 source = str(image.get("src") or "")
                 if not source.startswith("data:image/svg+xml;base64,"):
-                    raise ValueError("EPUB diagram projection failed")
+                    raise ExportContentError(
+                        "diagram-not-drawn", "EPUB diagram projection failed"
+                    )
                 self._generated_svg_sources.add(source)
                 image["src"] = self._package_image(source)
                 self._has_images = True
@@ -1275,7 +1315,9 @@ class EPUBPackager:
                 key = label_id[len(original) + 2 :]
                 diagram_ids[label_id] = f"{normalized}--{key}"
         if len(set(diagram_ids.values())) != len(diagram_ids):
-            raise ValueError("EPUB diagram identifier collision")
+            raise ExportContentError(
+                "id-duplicate", "EPUB diagram identifier collision"
+            )
         seen_normalized: set[str] = set(diagram_ids.values())
         id_map: dict[str, str] = {}
 
@@ -1285,7 +1327,11 @@ class EPUBPackager:
                 del tag.attrs["id"]
                 continue
             if original in seen_original:
-                raise ValueError(f"Duplicate HTML id in EPUB content: {original}")
+                raise ExportContentError(
+                    "id-duplicate",
+                    f"Duplicate HTML id in EPUB content: {original}",
+                    target=original,
+                )
             seen_original.add(original)
             if original in diagram_ids:
                 normalized = diagram_ids[original]
@@ -1361,21 +1407,28 @@ class EPUBPackager:
                 original_target = unquote(href[1:])
                 target = id_map.get(original_target, original_target)
                 if target not in final_ids:
-                    raise ValueError(f"Unresolved internal EPUB link target: {href}")
+                    raise ExportContentError(
+                        "link-target-missing",
+                        f"Unresolved internal EPUB link target: {href}",
+                        target=original_target,
+                    )
                 anchor["href"] = f"#{target}"
                 continue
             parsed = urlparse(href)
             if href.startswith("//"):
-                raise ValueError(
-                    f"Native EPUB content contains an unsupported external link: {href}"
+                raise ExportContentError(
+                    "link-unsupported",
+                    f"Native EPUB content contains an unsupported external link: {href}",
                 )
             if not parsed.scheme:
-                raise ValueError(
-                    f"Native EPUB content contains an unsupported local link: {href}"
+                raise ExportContentError(
+                    "link-unsupported",
+                    f"Native EPUB content contains an unsupported local link: {href}",
                 )
             if parsed.scheme.lower() not in SAFE_EXTERNAL_LINK_SCHEMES:
-                raise ValueError(
-                    f"Native EPUB content contains an unsafe link scheme: {parsed.scheme}"
+                raise ExportContentError(
+                    "link-unsupported",
+                    f"Native EPUB content contains an unsafe link scheme: {parsed.scheme}",
                 )
 
     def _content_blocks(self, soup: BeautifulSoup) -> list:
@@ -1700,8 +1753,10 @@ class EPUBPackager:
             for node in chunk_soup.find_all(id=True):
                 node_id = str(node.get("id"))
                 if node_id in id_locations:
-                    raise ValueError(
-                        f"Duplicate HTML id across EPUB content documents: {node_id}"
+                    raise ExportContentError(
+                        "id-duplicate",
+                        f"Duplicate HTML id across EPUB content documents: {node_id}",
+                        target=node_id,
                     )
                 id_locations[node_id] = href
 
@@ -1719,7 +1774,10 @@ class EPUBPackager:
                             id_locations.get(identifier) != href
                             for identifier in value.split()
                         ):
-                            raise ValueError("epub-relationship-cross-document")
+                            raise ExportContentError(
+                                "relationship-across-files",
+                                "epub-relationship-cross-document",
+                            )
                 attributes = ("href", "cite") if tag.name == "a" else ("cite",)
                 for attribute in attributes:
                     target = str(tag.get(attribute) or "")
@@ -1727,8 +1785,10 @@ class EPUBPackager:
                         target_id = target[1:]
                         target_href = id_locations.get(target_id)
                         if not target_href:
-                            raise ValueError(
-                                f"Unresolved internal EPUB link target: {target}"
+                            raise ExportContentError(
+                                "link-target-missing",
+                                f"Unresolved internal EPUB link target: {target}",
+                                target=target_id,
                             )
                         prefix = (
                             ""

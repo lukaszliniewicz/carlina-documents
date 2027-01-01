@@ -662,3 +662,43 @@ def test_flag_and_qa_disposition_routes_forward_actor_and_map_errors(
             headers={**key, http.SHARE_TOKEN_HEADER: "trg-secret"},
         )
     assert viewer.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "words"),
+    [
+        ("note-anchor-missing", 400, "phrase does not stand in the text"),
+        ("note-target-missing", 409, "no translation yet"),
+        ("review-coverage-target-missing", 409, "no translation yet"),
+        ("note-missing", 404, "no longer exists"),
+        ("note-version-conflict", 409, "note-version-conflict"),
+        ("review-project-missing", 404, "Project not found"),
+    ],
+)
+def test_a_refused_note_is_not_reported_as_a_missing_project(
+    app, project, monkeypatch, code, status, words
+):
+    monkeypatch.setattr(http, "_project", lambda _value: project)
+    refusal = http.scholarly_review.ScholarlyReviewError(code)
+    with (
+        patch.object(http, "current_user", SimpleNamespace(is_authenticated=True, id=7)),
+        patch.object(http.scholarly_review, "create_reader_note", side_effect=refusal),
+        patch.object(http.db.session, "rollback"),
+    ):
+        response = app.test_client().post(
+            f"/addons/translator/api/projects/{PROJECT_ID}/blocks/b-1/reader-notes",
+            json={
+                "body": "A note.",
+                "anchor": {
+                    "kind": "block",
+                    "anchor_text": None,
+                    "occurrence_index": None,
+                    "target_version": None,
+                },
+                "citation_ids": [],
+            },
+            headers={http.IDEMPOTENCY_HEADER: "note-create-2"},
+        )
+    assert response.status_code == status
+    assert words in response.get_json()["error"]
+    assert response.get_json().get("code") == (None if words.startswith("P") else code)

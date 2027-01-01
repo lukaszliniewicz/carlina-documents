@@ -673,6 +673,33 @@ and nonregular files. As with Translator's secure chunk reader, platforms
 without no-follow directory-descriptor access fail closed. These tools require
 `mcp.doc_processor`.
 
+## Refusals
+
+A refused call answers with a stable code and a sentence that says what to do. No
+answer repeats text of a document, a prompt or a path.
+
+- **Exports.** The reasons of a failed export and their sentences stand in one list,
+  `carlina/core/export_problems.py`, for both products, the tools and the pages. The
+  worker stores only the code and the id of the element. `carlina_document_export_get`
+  then returns `reason`, `html_id` (the `id` attribute, which is not the
+  `element_id` of the review tools) and the sentence, if the reason is known; `error_code` stays
+  `export_failed`.
+- **Submitted pages.** Each rule of a page that is broken gives an entry in
+  `validation_errors` with a `code` and a `hint`. Entries about the envelope or about
+  JSON that cannot be read have no `hint`.
+  `detail` names the exact rule where `code` stands for several, and `element` names an
+  element that is not allowed. The table is
+  `addons/doc_processor/page_problems.py`. Feedback that is stored in the
+  next packet of a run has its own wording, because a changed packet would no longer
+  match its fingerprint.
+- **Batches.** A glossary or coverage batch is saved as a whole or not at all. The
+  refusal names every entry at fault, with the current revision or version where there
+  is one. Advice for other Translator codes stands in
+  `addons/translator/refusals.py`.
+- **Claims.** A claim without work returns `execution_status` and `next_action`. If the
+  run has ended, is paused or waits for a review, it answers at once and does not use
+  up `wait_seconds`.
+
 ## End-to-end flows
 
 ### Document Processor

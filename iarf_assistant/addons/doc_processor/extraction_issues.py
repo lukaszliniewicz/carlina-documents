@@ -33,7 +33,7 @@ _REPORT_KEYS = (
     "references",
 )
 _REFERENCE_KEYS = ("url", "title", "note")
-_KEY_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
+KEY_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
 _SAFE_TEXT_PATTERN = r"^[^\x00-\x09\x0b-\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]*$"
 _HTTP_URL_PATTERN = r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s\\/?#]+(?:[/?#][^\s\\]*)?$"
 
@@ -50,7 +50,7 @@ def _invalid(code: str = "invalid_issue_report") -> NoReturn:
     raise IssueReportValidationError(code)
 
 
-def _text(value: object, maximum: int, *, nonempty: bool = False) -> str:
+def checked_text(value: object, maximum: int, *, nonempty: bool = False) -> str:
     if not isinstance(value, str):
         _invalid()
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
@@ -71,10 +71,10 @@ def _text(value: object, maximum: int, *, nonempty: bool = False) -> str:
     return normalized
 
 
-def _reference(value: object) -> dict[str, str]:
-    if not isinstance(value, dict) or set(value) != set(_REFERENCE_KEYS):
-        _invalid()
-    url = _text(value["url"], 2048, nonempty=True)
+def checked_reference_url(value: object) -> str:
+    """Return a complete web address or raise the error of a report."""
+
+    url = checked_text(value, 2048, nonempty=True)
     if "\\" in url or any(character.isspace() for character in url):
         _invalid()
     try:
@@ -89,10 +89,16 @@ def _reference(value: object) -> dict[str, str]:
         or (port is not None and not 1 <= port <= 65535)
     ):
         _invalid()
+    return url
+
+
+def _reference(value: object) -> dict[str, str]:
+    if not isinstance(value, dict) or set(value) != set(_REFERENCE_KEYS):
+        _invalid()
     return {
-        "url": url,
-        "title": _text(value["title"], 300),
-        "note": _text(value["note"], 1000),
+        "url": checked_reference_url(value["url"]),
+        "title": checked_text(value["title"], 300),
+        "note": checked_text(value["note"], 1000),
     }
 
 
@@ -129,15 +135,15 @@ def validate_issue_reports(value: object) -> list[dict[str, Any]]:
         kind = report["kind"]
         if not isinstance(kind, str) or kind not in ISSUE_KINDS:
             _invalid()
-        excerpt = _text(report["excerpt"], 2000)
-        reason = _text(report["reason"], 2000, nonempty=True)
+        excerpt = checked_text(report["excerpt"], 2000)
+        reason = checked_text(report["reason"], 2000, nonempty=True)
 
         suggestions = report["suggested_readings"]
         if not isinstance(suggestions, list):
             _invalid()
         if len(suggestions) > MAX_SUGGESTED_READINGS:
             _invalid("issue_report_limit")
-        normalized_suggestions = [_text(item, 500) for item in suggestions]
+        normalized_suggestions = [checked_text(item, 500) for item in suggestions]
 
         references = report["references"]
         if not isinstance(references, list):
@@ -182,7 +188,7 @@ def issue_reports_schema() -> dict[str, Any]:
             "additionalProperties": False,
             "required": list(_REPORT_KEYS),
             "properties": {
-                "key": {"type": "string", "pattern": f"^{_KEY_PATTERN}$"},
+                "key": {"type": "string", "pattern": f"^{KEY_PATTERN}$"},
                 "kind": {"type": "string", "enum": sorted(ISSUE_KINDS)},
                 "excerpt": {
                     "type": "string",

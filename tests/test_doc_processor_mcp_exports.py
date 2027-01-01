@@ -18,6 +18,7 @@ from flask import Flask
 from sqlalchemy import inspect
 
 from carlina.core.epub_export import epub_value_sha256, normalize_epub_options
+from carlina.core.export_problems import ExportContentError
 from iarf_assistant.addons.doc_processor import mcp_exports, worker
 from iarf_assistant.addons.doc_processor.epub_quality import direct_epub_review_sha256
 from iarf_assistant.addons.doc_processor.mcp_review import _revision
@@ -503,7 +504,7 @@ def test_direct_publishing_worker_rejects_source_revision_change_before_render(
         monkeypatch.setattr(packager_module, "EPUBPackager", UnexpectedPackager)
         output_path = tmp_path / "stale-direct-export.epub"
         with pytest.raises(
-            RuntimeError, match=r"The extraction changed before export rendering\."
+            ExportContentError, match=r"The extraction changed before export rendering\."
         ):
             worker.export_document(
                 {
@@ -569,7 +570,7 @@ def test_direct_publishing_worker_binds_and_rechecks_review_witness(
             set_status=lambda _job, value: stale_statuses.append(value)
         )
         stale_path = tmp_path / "stale-direct.epub"
-        with pytest.raises(RuntimeError, match="choices changed"):
+        with pytest.raises(ExportContentError, match="choices changed"):
             worker.export_document(
                 {
                     "document_id": document.id,
@@ -584,7 +585,7 @@ def test_direct_publishing_worker_binds_and_rechecks_review_witness(
                 "stale-direct",
                 output_path=stale_path,
             )
-        assert stale_statuses == [{"error_code": "epub-review-stale"}]
+        assert stale_statuses[0] == {"error_code": "epub-review-stale"}
         assert not stale_path.exists()
 
 
@@ -1357,7 +1358,7 @@ def test_mcp_epub_worker_rechecks_review_witness_before_rendering(app, monkeypat
         db.session.commit()
         _patch_binary_renderer(monkeypatch, "epub")
         claim, delivery = queue.queue.claim(lease_seconds=30)
-        with pytest.raises(RuntimeError, match="choices changed"):
+        with pytest.raises(ExportContentError, match="choices changed"):
             worker.mcp_export_document(delivery["payload"], queue, operation_id)
         status = queue.get_status(operation_id)
         assert status["error_code"] == "epub-review-stale"
@@ -1576,6 +1577,34 @@ def test_reader_validates_exact_queue_identity_and_sanitizes_failure(app):
         queue.close()
 
 
+def test_a_failed_export_says_why_and_where(app):
+    with app.app_context():
+        document = _document()
+        document.output_html = (
+            "<main><h1>Private title</h1>"
+            '<p id="twice">One.</p><p id="twice">Two.</p></main>'
+        )
+        db.session.commit()
+        queue = TaskQueue(app.instance_path, "doc_processor")
+        service, _context = _service(app, queue)
+        operation_id = service.export_document(
+            document.id,
+            idempotency_key="why",
+            expected_revision=_revision(document.output_html),
+        )["operation_id"]
+        _claim, delivery = queue.queue.claim(lease_seconds=30)
+        with pytest.raises(ExportContentError):
+            worker.mcp_export_document(delivery["payload"], queue, operation_id)
+        queue.set_status(operation_id, {"status": "failed", "error": "/private/path"})
+        failed = service.export_document_get(document.id, operation_id)
+        assert failed["error_code"] == "export_failed"
+        assert failed["reason"] == "id-duplicate"
+        assert failed["html_id"] == "twice"
+        assert "Correct it in the document" in failed["message"]
+        assert "rivate" not in repr(failed)
+        queue.close()
+
+
 def _completed_status(service, queue, document, *, key="reader-artifact"):
     revision = _revision(document.output_html)
     started = service.export_document(
@@ -1750,7 +1779,7 @@ def test_worker_rejects_stale_revision_and_symlink_root_before_staging(app, tmp_
         document.output_html = HTML + "<p>new extraction</p>"
         db.session.commit()
         queue = TaskQueue(app.instance_path, "doc_processor")
-        with pytest.raises(RuntimeError, match="changed before export"):
+        with pytest.raises(ExportContentError, match="changed before export"):
             worker.mcp_export_document(payload, queue, operation_id)
         assert not (Path(app.instance_path) / "doc_processor_exports").exists()
 

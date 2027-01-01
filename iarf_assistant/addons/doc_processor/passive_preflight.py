@@ -14,6 +14,7 @@ from .page_batch_response import (
     page_batch_response_schema,
     parse_page_batch_response_details,
 )
+from .page_problems import advice, page_problem
 from .parsers.literal_text import escape_printed_angles
 from .parsers.pdf_utils import (
     ListContinuationError,
@@ -245,33 +246,6 @@ def _response_error(path: str, code: str) -> dict[str, Any]:
     }
 
 
-def _diagnostic_code(diagnostics: tuple[str, ...]) -> tuple[str, str]:
-    detail = diagnostics[0].casefold() if diagnostics else ""
-    if detail.startswith("footnote input shape:"):
-        return "/html", "footnote-input-shape"
-    if detail.startswith("blank declaration requires"):
-        return "/blank", "blank-requires-empty-html"
-    if detail.startswith("blank declaration required"):
-        return "/blank", "blank-declaration-required"
-    if detail.startswith("required roots"):
-        return "/html", "semantic-roots"
-    if detail.startswith("unstructured text"):
-        return "/html", "unstructured-text"
-    if detail.startswith("footnote reference"):
-        return "/html", "footnote-reference"
-    if detail.startswith("unsafe link"):
-        return "/html", "unsafe-link"
-    if detail.startswith("source_toc_"):
-        return "/html", "source-toc-contract"
-    if detail.startswith("duplicate id="):
-        return "/html", "duplicate-id"
-    if detail.startswith("unsupported element"):
-        return "/html", "unsupported-element"
-    if detail.startswith("terminal failure"):
-        return "/html", "terminal-model-response"
-    return "/html", "page-semantic-contract"
-
-
 def preflight_completion(
     request: Mapping[str, Any], response: Mapping[str, Any]
 ) -> dict[str, Any] | None:
@@ -351,12 +325,8 @@ def preflight_completion(
             literal_text=literal_text,
         )
         if not validation.valid:
-            suffix, code = _diagnostic_code(validation.diagnostics)
-            error: dict[str, str] = {"path": f"/content/pages/{index}{suffix}", "code": code}
-            if code == "unsupported-element":
-                # An element name is markup, not extracted text.
-                error["element"] = validation.diagnostics[0].split("<", 1)[-1].rstrip(">")
-            errors.append(error)
+            field, problem = page_problem(validation.diagnostics)
+            errors.append({"path": f"/content/pages/{index}/{field}", **problem})
         elif validation.normalized_html is not None:
             validated_pages.append((index, page_number, validation.normalized_html))
         if len(errors) >= _MAX_DIAGNOSTICS:
@@ -407,6 +377,7 @@ def preflight_completion(
                         {
                             "path": f"/content/pages/{incoming_index}/html",
                             "code": exc.reason_code,
+                            "hint": advice(exc.reason_code),
                         }
                     )
 

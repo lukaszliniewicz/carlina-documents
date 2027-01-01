@@ -136,10 +136,18 @@ _REVIEW_REVISION_RECEIPT_FIELDS = (
 class ScholarlyReviewError(ValueError):
     """Safe, stable failure at the scholarly-review persistence boundary."""
 
-    def __init__(self, code: str, message: str | None = None, *, latest: Any = None):
+    def __init__(
+        self,
+        code: str,
+        message: str | None = None,
+        *,
+        latest: Any = None,
+        detail: str = "",
+    ):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,95}", code):
             code = "scholarly-review-invalid"
         self.code = code
+        self.detail = detail
         self.latest = latest
         super().__init__(message or code.replace("-", " "))
 

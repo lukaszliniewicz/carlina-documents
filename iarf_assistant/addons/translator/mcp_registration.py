@@ -13,6 +13,7 @@ from .mcp_glossary_registration import register_glossary_tools
 from .mcp_project_registration import register_project_tools
 from .mcp_registration_types import SourcePageRenderer, TranslatorExecutionStarter
 from .mcp_review_registration import register_review_tools
+from .refusals import with_advice
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -38,6 +39,7 @@ def register_translator_tools(
 ) -> None:
     """Register Translator tools in their established catalog order."""
 
+    runtime = with_advice(runtime)
     register_project_tools(
         server,
         runtime,

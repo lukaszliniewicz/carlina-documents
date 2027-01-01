@@ -421,6 +421,33 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
             ),
         )
 
+    def test_epub_preflight_names_what_the_epub_cannot_hold(self):
+        app = self._app()
+        document = SimpleNamespace(
+            id="doc-1",
+            user_id=7,
+            filename="Example Book.pdf",
+            file_path=None,
+            status="completed",
+            settings={"document_metadata": {"title": "Example Book", "language": "en"}},
+            output_html='<main><p id="twice">A.</p><p id="twice">B.</p></main>',
+            output_markdown=None,
+            metadata_record=None,
+        )
+        with (
+            app.test_request_context(
+                "/addons/doc_processor/api/documents/doc-1/epub/preflight",
+                method="POST",
+                json={"epub_options": {}, "epub_cover": None},
+            ),
+            patch.object(routes, "current_user", SimpleNamespace(id=7)),
+            patch.object(routes, "_get_user_document", return_value=document),
+        ):
+            response, status_code = routes.preflight_document_epub.__wrapped__("doc-1")
+        self.assertEqual(status_code, 409)
+        self.assertIn("ids that do not fit", response.get_json()["error"])
+        self.assertIn("twice", response.get_json()["error"])
+
     def test_epub_export_route_passes_webp_image_mode(self):
         app = self._app()
         fake_queue = FakeQueue()

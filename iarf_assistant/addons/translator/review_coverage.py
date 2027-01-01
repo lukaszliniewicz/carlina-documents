@@ -23,15 +23,30 @@ from .block_workspace_api import (
     _rehydrate_workspace_objects,
 )
 from .models import TranslationReviewCoverage, TranslationTargetBlockActive
+from .refusals import EntryFailures
 
 _CONTRACT = "translator-review-coverage-v1"
 _EXPORT_CONTRACT = "translator-export-review-snapshot-v1"
 _KINDS = ("structural", "target_reading", "bilingual")
 _COVERAGE_PK = "pk_translation_review_coverage"
+_ENTRY_KEYS = {
+    "block_id",
+    "expected_target_version",
+    "scope",
+    "source_anchor_ids",
+}
 
 
 def _error(code: str) -> scholarly_review.ScholarlyReviewError:
     return scholarly_review.ScholarlyReviewError(code)
+
+
+def _refused(
+    failures: EntryFailures, *, latest: object = None
+) -> scholarly_review.ScholarlyReviewError:
+    return scholarly_review.ScholarlyReviewError(
+        failures.code, latest=latest, detail=failures.detail
+    )
 
 
 def _anchor_ids(block: Any) -> list[str]:
@@ -59,57 +74,62 @@ def _normalize_entries(entries: object, blocks: Sequence[Any]) -> list[dict[str,
     blocks_by_id = scholarly_review._block_map(blocks)
     seen_blocks: set[str] = set()
     normalized: list[dict[str, Any]] = []
-    required_keys = {
-        "block_id",
-        "expected_target_version",
-        "scope",
-        "source_anchor_ids",
-    }
-    for raw in entries:
-        if not isinstance(raw, Mapping) or set(raw) != required_keys:
-            raise _error("review-coverage-entry")
-        block_id = scholarly_review._safe_id(
-            raw.get("block_id"), "review-coverage-block"
-        )
-        if block_id not in blocks_by_id or block_id in seen_blocks:
-            raise _error("review-coverage-block")
-        seen_blocks.add(block_id)
-        expected_version = raw.get("expected_target_version")
-        if (
-            isinstance(expected_version, bool)
-            or not isinstance(expected_version, int)
-            or expected_version < 1
-        ):
-            raise _error("review-coverage-target-version")
-        scope = raw.get("scope")
-        if not isinstance(scope, str) or scope not in {"block", "anchors"}:
-            raise _error("review-coverage-scope")
-        raw_anchor_ids = raw.get("source_anchor_ids")
-        if isinstance(raw_anchor_ids, (str, bytes)) or not isinstance(
-            raw_anchor_ids, Sequence
-        ):
-            raise _error("review-coverage-source-anchors")
-        anchor_ids = [
-            scholarly_review._safe_id(item, "review-coverage-source-anchor")
-            for item in raw_anchor_ids
-        ]
-        if len(anchor_ids) != len(set(anchor_ids)):
-            raise _error("review-coverage-source-anchors")
-        block_anchor_ids = _anchor_ids(blocks_by_id[block_id])
-        if scope == "block":
-            if anchor_ids:
-                raise _error("review-coverage-source-anchors")
-        elif not anchor_ids or not set(anchor_ids).issubset(block_anchor_ids):
-            raise _error("review-coverage-source-anchors")
-        normalized.append(
-            {
-                "block_id": block_id,
-                "expected_target_version": expected_version,
-                "scope": scope,
-                "source_anchor_ids": anchor_ids,
-            }
-        )
+    failures = EntryFailures()
+    for index, raw in enumerate(entries):
+        try:
+            normalized.append(_normalized_entry(raw, blocks_by_id, seen_blocks))
+        except scholarly_review.ScholarlyReviewError as exc:
+            failures.add(exc.code, index)
+    if failures:
+        raise _refused(failures)
     return normalized
+
+
+def _normalized_entry(
+    raw: object, blocks_by_id: Mapping[str, Any], seen_blocks: set[str]
+) -> dict[str, Any]:
+    if not isinstance(raw, Mapping) or set(raw) != _ENTRY_KEYS:
+        raise _error("review-coverage-entry")
+    block_id = scholarly_review._safe_id(
+        raw.get("block_id"), "review-coverage-block"
+    )
+    if block_id not in blocks_by_id or block_id in seen_blocks:
+        raise _error("review-coverage-block")
+    seen_blocks.add(block_id)
+    expected_version = raw.get("expected_target_version")
+    if (
+        isinstance(expected_version, bool)
+        or not isinstance(expected_version, int)
+        or expected_version < 1
+    ):
+        # The other code for versions means that the translation has moved on.
+        raise _error("review-coverage-entry")
+    scope = raw.get("scope")
+    if not isinstance(scope, str) or scope not in {"block", "anchors"}:
+        raise _error("review-coverage-scope")
+    raw_anchor_ids = raw.get("source_anchor_ids")
+    if isinstance(raw_anchor_ids, (str, bytes)) or not isinstance(
+        raw_anchor_ids, Sequence
+    ):
+        raise _error("review-coverage-source-anchors")
+    anchor_ids = [
+        scholarly_review._safe_id(item, "review-coverage-source-anchor")
+        for item in raw_anchor_ids
+    ]
+    if len(anchor_ids) != len(set(anchor_ids)):
+        raise _error("review-coverage-source-anchors")
+    block_anchor_ids = _anchor_ids(blocks_by_id[block_id])
+    if scope == "block":
+        if anchor_ids:
+            raise _error("review-coverage-source-anchors")
+    elif not anchor_ids or not set(anchor_ids).issubset(block_anchor_ids):
+        raise _error("review-coverage-source-anchors")
+    return {
+        "block_id": block_id,
+        "expected_target_version": expected_version,
+        "scope": scope,
+        "source_anchor_ids": anchor_ids,
+    }
 
 
 def _actor_values(actor: scholarly_review.ReviewActor) -> dict[str, Any]:
@@ -300,18 +320,23 @@ def record_review_coverage(
 
     blocks_by_id = scholarly_review._block_map(blocks)
     snapshots: list[dict[str, Any]] = []
-    for entry in normalized:
+    failures = EntryFailures()
+    current: dict[str, int] = {}
+    for index, entry in enumerate(normalized):
         block_id = entry["block_id"]
         pointer, target_revision, _target = scholarly_review._load_current_target(
             project, source_plan, block_id
         )
         if pointer is None or target_revision is None:
-            raise _error("review-coverage-target-missing")
-        if (
-            int(scholarly_review._get(pointer, "version", default=0))
-            != entry["expected_target_version"]
-        ):
-            raise _error("review-coverage-target-version")
+            failures.add("review-coverage-target-missing", index)
+            continue
+        version = int(scholarly_review._get(pointer, "version", default=0))
+        if version != entry["expected_target_version"]:
+            current[block_id] = version
+            failures.add(
+                "review-coverage-target-version", index, f"version {version}"
+            )
+            continue
         if (
             str(scholarly_review._get(pointer, "source_plan_id")) != str(source_plan.id)
             or str(scholarly_review._get(pointer, "block_id")) != block_id
@@ -327,6 +352,8 @@ def record_review_coverage(
                 "source_anchor_snapshot": _anchor_ids(blocks_by_id[block_id]),
             }
         )
+    if failures:
+        raise _refused(failures, latest={"target_versions": current})
 
     payload = {
         "contract": _CONTRACT,

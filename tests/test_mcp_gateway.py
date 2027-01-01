@@ -8,6 +8,7 @@ import logging
 import socket
 import sqlite3
 import sys
+import time
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -486,6 +487,45 @@ def _refusal(gateway, tool, arguments):
             return result.content[0].text
 
     return asyncio.run(call())
+
+
+@pytest.mark.parametrize(
+    ("status", "words"),
+    [
+        ("completed", "finished"),
+        ("failed", "failed"),
+        ("cancelled", "cancelled"),
+        ("suspended", "carlina_job_resume"),
+        ("waiting_review", "review"),
+        ("running", "Claim again"),
+    ],
+)
+def test_a_claim_says_why_there_is_no_work(gateway, status, words):
+    with gateway.app.app_context():
+        execution = create_execution(
+            1, "doc_processor", "document", f"doc-{status}",
+            {"mode": "passive", "executor_profile": EXECUTOR_PROFILE}, mode="passive",
+        )
+        execution.status = status
+        db.session.commit()
+        execution_id = str(execution.id)
+    wait = 0 if status == "running" else 30
+
+    async def claim():
+        async with (
+            httpx2.AsyncClient(headers={"authorization": f"Bearer {gateway.token}"}) as http,
+            Client(streamable_http_client(gateway.endpoint, http_client=http)) as client,
+        ):
+            return await client.call_tool("carlina_work_claim", {
+                "worker_id": "worker", "execution_id": execution_id, "wait_seconds": wait,
+            })
+
+    started = time.monotonic()
+    answer = asyncio.run(claim()).structured_content
+    assert time.monotonic() - started < 15
+    assert answer["claimed"] is False
+    assert (answer["execution_id"], answer["execution_status"]) == (execution_id, status)
+    assert words in answer["next_action"]
 
 
 @pytest.mark.parametrize("tool", ["carlina_job_get", "carlina_job_cancel"])

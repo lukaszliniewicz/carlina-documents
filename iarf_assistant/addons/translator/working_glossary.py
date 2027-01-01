@@ -50,6 +50,7 @@ from .models import (
     TranslationResearchDossierGlossaryProposal,
     TranslationWindowAttempt,
 )
+from .refusals import EntryFailures
 from .source_plan_carry import PlanCarryMap
 from .window_contract import ContextSlot
 
@@ -289,34 +290,26 @@ def _map_collision(mapping: dict[tuple[str, str], dict[str, str]],
 
 
 class GlossaryEntryConflict(BlockContractError):
-    """One entry of a batch names a term that another concept already holds."""
+    """Entries of a batch that cannot be saved, each named without its text."""
 
-    def __init__(self, code: str, detail: str):
-        super().__init__(code)
-        self.detail = detail
+    def __init__(self, failures: EntryFailures):
+        super().__init__(failures.code)
+        self.detail = failures.detail
 
 
-def _entry_conflict(index: int, code: str, concept_id: str,
-                    batch: dict[str, int]) -> GlossaryEntryConflict:
-    """Say which entry is refused and what can be sent instead, without its text."""
+def _about_conflict(code: str, concept_id: str, batch: dict[str, int]) -> str:
+    """Name the other holder of a term: an entry of this batch or a saved concept."""
     if concept_id in batch:
-        return GlossaryEntryConflict(code, (
-            f"Entry {index + 1} names the same term in the same sense as entry "
-            f"{batch[concept_id] + 1} of this call. Nothing was saved. Merge the two, "
-            "or give another meaning its own sense."))
+        return f"same term and sense as entry {batch[concept_id] + 1} of this call"
     if code == "glossary-human-locked":
-        return GlossaryEntryConflict(code, (
-            f"Entry {index + 1}: the owner locked this term (concept_id {concept_id}). "
-            "Nothing was saved. Send the batch without the entry, or give another "
-            "meaning its own sense."))
-    revision = db.session.scalar(
+        return f"concept_id {concept_id}"
+    return f"concept_id {concept_id}, revision {_latest_revision_number(concept_id)}"
+
+
+def _latest_revision_number(concept_id: str) -> int | None:
+    return db.session.scalar(
         select(func.max(TranslationGlossaryRevision.revision_number))
         .where(TranslationGlossaryRevision.concept_id == concept_id))
-    return GlossaryEntryConflict(code, (
-        f"Entry {index + 1}: concept_id {concept_id}, revision {revision}, already holds "
-        "this term in this sense. Nothing was saved. Send the batch without the entry, "
-        "with that concept_id and expected_revision to change it, or with another sense "
-        "for another meaning."))
 
 
 def _map_upsert(mapping: dict[tuple[str, str], dict[str, str]], *,
@@ -486,7 +479,15 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
     # Verify source/resolve quotes before obtaining the SQLite writer lock.
     # The subsequent active-plan fence prevents a source transition mid-edit.
     plan = rehydrate_source_plan(record) if any(term.occurrences for term in terms) else None
-    resolved = [_observations(plan, term) if term.occurrences else ([], []) for term in terms]
+    failures = EntryFailures()
+    resolved: list[tuple[list[dict[str, Any]], list[dict[str, Any]]] | None] = []
+    for index, term in enumerate(terms):
+        try:
+            resolved.append(_observations(plan, term) if term.occurrences else ([], []))
+        except BlockContractError as exc:
+            failures.add(exc.code, index)
+            resolved.append(None)
+    # The entries are also compared with the glossary before any is refused.
     require_active_source_plan(project.id, source_plan_id, lock=True)
     saved: list[dict[str, Any]] = []
     request = {"source_plan_id": record.id,
@@ -512,7 +513,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
         for index, term in enumerate(terms):
             if term.concept_id is not None:
                 if term.concept_id in seen_concepts:
-                    raise BlockContractError("glossary-revision-conflict")
+                    failures.add("glossary-revision-conflict", index, "concept_id sent twice")
+                    continue
                 seen_concepts.add(term.concept_id)
             # Receipt identity binds the whole batch, including its length. Exact
             # retries survive key rotation and never append another revision.
@@ -535,20 +537,26 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
                 concept = db.session.get(TranslationGlossaryConcept, term.concept_id)
                 if (concept is None or concept.project_id != project.id
                         or concept.source_plan_id != record.id or concept.owner_user_id != project.user_id):
-                    raise BlockContractError("glossary-concept-owner")
+                    failures.add("glossary-concept-owner", index)
+                    continue
                 active = db.session.get(TranslationGlossaryActive, concept.id)
                 if active is not None:
                     verify_glossary_active(active)
-                    raise BlockContractError("glossary-human-locked")
+                    failures.add("glossary-human-locked", index, f"concept_id {concept.id}")
+                    continue
                 latest = TranslationGlossaryRevision.query.filter_by(concept_id=concept.id).order_by(
                     TranslationGlossaryRevision.revision_number.desc()).first()
                 if latest is None or latest.revision_number != term.expected_revision:
-                    raise BlockContractError("glossary-revision-conflict")
+                    current = latest.revision_number if latest is not None else None
+                    failures.add("glossary-revision-conflict", index,
+                                 f"concept_id {concept.id}, revision {current}")
+                    continue
                 previous = rehydrate_glossary_revision(latest, record)
             else:
                 if term.expected_revision != 0:
-                    raise BlockContractError("glossary-revision-conflict")
-                concept = create_glossary_concept(record)
+                    failures.add("glossary-revision-conflict", index, "no concept_id")
+                    continue
+                concept = None
             # CURRENT NFKC duplicate fence (legacy digests miss equivalents).
             # Same lemma + same sense on another concept is blocked; different
             # senses stay allowed. Locked collisions report human-locked.
@@ -557,7 +565,13 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             _collision = _map_collision(current_map, key=(_lemma, _sense_key),
                                         self_concept_id=term.concept_id)
             if _collision is not None:
-                raise _entry_conflict(index, *_collision, batch)
+                failures.add(_collision[0], index, _about_conflict(*_collision, batch))
+                continue
+            evidence = resolved[index]
+            if evidence is None:
+                continue
+            if concept is None:
+                concept = create_glossary_concept(record)
             batch[concept.id] = index
             forms = term.source_forms
             if forms is None:
@@ -565,7 +579,7 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             target_forms = term.accepted_target_forms
             if target_forms is None:
                 target_forms = list((previous.usage or {}).get("accepted_target_forms", [])) if previous is not None else []
-            observations, positions = resolved[index]
+            observations, positions = evidence
             forms = list(dict.fromkeys([term.source_term, *forms, *[item["surface_form"] for item in observations]]))
             target_forms = list(dict.fromkeys(form for form in target_forms if form != term.target_term))
             previous_usage = (previous.usage or {}) if previous is not None else {}
@@ -574,7 +588,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
                                 term.verification if term.verification is not None
                                 else previous_usage.get("verification"))
             if kind == "do_not_translate" and term.target_term != term.source_term:
-                raise BlockContractError("glossary-do-not-translate")
+                failures.add("glossary-do-not-translate", index)
+                continue
             usage = GlossaryUsage(sense=term.sense, match_policy=term.match_policy,
                 source_forms=forms, accepted_target_forms=target_forms,
                 observations=observations, provenance=provenance,
@@ -596,6 +611,8 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             _map_upsert(current_map, concept_id=concept.id,
                         lemma=_normalize_match(term.source_term),
                         sense=_normalize_match(term.sense))
+        if failures:
+            raise GlossaryEntryConflict(failures)
     return {"contract": GLOSSARY_CONTRACT, "project_id": project.id,
             "source_plan_id": record.id, "items": saved,
             "authority": "model_advisory", "applies_to": "newly_prepared_windows"}

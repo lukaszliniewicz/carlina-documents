@@ -189,13 +189,13 @@ def test_vocabulary_check_names_the_element_while_the_lease_is_open() -> None:
     html = "<main_content><p><ruby>漢<rb>字</rb><rt>じ</rt></ruby></p></main_content><footnotes></footnotes>"
     strict = preflight_completion(_vocabulary_request(strict=True), _response(html))
     assert strict is not None
-    assert strict["validation_errors"] == [
-        {
-            "path": "/content/pages/0/html",
-            "code": "unsupported-element",
-            "element": "rb",
-        }
-    ]
+    (error,) = strict["validation_errors"]
+    assert "vocabulary" in error.pop("hint")
+    assert error == {
+        "path": "/content/pages/0/html",
+        "code": "unsupported-element",
+        "element": "rb",
+    }
     retained = preflight_completion(_vocabulary_request(strict=False), _response(html))
     assert retained is not None
     assert retained["validation_errors"] == []

@@ -320,8 +320,9 @@ def preflight_epub(
     options = normalize_epub_options(options_value)
     soup = BeautifulSoup(html, "html.parser")
     settle_note_marks(soup)
-    if diagnose_semantic_export(soup):
-        raise EpubExportContractError("epub-source-invalid")
+    if found := diagnose_semantic_export(soup):
+        # These name ids and kinds of elements only.
+        raise EpubExportContractError("epub-source-invalid", detail="; ".join(found))
     language = publication_language(metadata, soup)
     assign_review_anchors(soup)
     cover_options = normalize_epub_cover(

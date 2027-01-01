@@ -212,7 +212,7 @@ class DocProcessorExportTests(unittest.TestCase):
                 "iarf_assistant.addons.doc_processor.print_export.render_pdf_export"
             ) as render,
         ):
-            with self.assertRaisesRegex(RuntimeError, "runtime is unavailable"):
+            with self.assertRaisesRegex(RuntimeError, "pdf-unavailable"):
                 self._run_worker(worker.export_document, payload, FakeQueue(), "pdf-job")
         render.assert_not_called()
 

@@ -172,7 +172,10 @@ ready, record the artifact's `sha256` and `byte_length`. For file delivery, set
 `include_content=true`, pin `expected_sha256`, retrieve Base64 chunks of at most
 65,536 bytes and follow `next_offset` until `eof`. Decode and assemble in order;
 verify chunk checksums and the complete file's length and SHA-256. Default
-metadata responses contain no file bytes. Reconnect or refresh discovery if the
+metadata responses contain no file bytes. If the cause of a failed export is known, the
+answer has its `reason` and a `message` that says what to correct, and where it can name
+the element also `html_id`, the `id` attribute in the HTML. Review tools use ids of their
+own: search the text to find the element there. Reconnect or refresh discovery if the
 tools are missing. Report who actually saved the file when your harness cannot
 write local files.
 Verify the requested formats can actually be retrieved and opened. Check relevant

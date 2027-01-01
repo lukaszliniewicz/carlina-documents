@@ -559,6 +559,37 @@ def test_coverage_validation_cas_duplicates_and_owner_fence_are_atomic(app):
             idempotency_key="atomic-version-failure",
         )
     assert TranslationReviewCoverage.query.count() == 0
+    with pytest.raises(ScholarlyReviewError) as refused:
+        review_coverage.record_review_coverage(
+            project,
+            entries=[_entry(paragraphs[0], 7), _entry(paragraphs[1], 99)],
+            kind="bilingual",
+            actor=actor,
+            idempotency_key="two-old-versions",
+        )
+    versions = {block.id: 1 for block in paragraphs[:2]}
+    assert refused.value.latest == {"target_versions": versions}
+    assert "Entries 1 (version 1), 2 (version 1):" in refused.value.detail
+
+    with pytest.raises(ScholarlyReviewError) as refused:
+        review_coverage.record_review_coverage(
+            project,
+            entries=[{**good, "expected_target_version": "1"}],
+            kind="bilingual",
+            actor=actor,
+            idempotency_key="no-version",
+        )
+    assert refused.value.code == "review-coverage-entry"
+
+    with pytest.raises(ScholarlyReviewError, match="review coverage block") as refused:
+        review_coverage.record_review_coverage(
+            project,
+            entries=[good, good, {**good, "scope": "page"}, _entry(paragraphs[1], 1)],
+            kind="structural",
+            actor=actor,
+            idempotency_key="two-causes",
+        )
+    assert "Entries 2, 3: Each block" in refused.value.detail
 
     with pytest.raises(ScholarlyReviewError, match="review coverage block"):
         review_coverage.record_review_coverage(

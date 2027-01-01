@@ -48,8 +48,9 @@ _CODE = re.compile(r"[a-z][a-z0-9-]{0,95}\Z")
 class EpubExportContractError(ValueError):
     """Source-free failure of an explicit export choice or report."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, detail: str = ""):
         self.code = code if _CODE.fullmatch(code) else "epub-options-invalid"
+        self.detail = detail
         super().__init__(self.code)
 
 

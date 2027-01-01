@@ -230,8 +230,11 @@ image claim is slow, inspect the client's attachment resizing/encoding time;
 an empty long poll intentionally waits, but a ready packet should return early.
 Do not repeatedly reclaim or restart a job to diagnose client image processing.
 
-On rejection, use `validation_errors` paths to correct the existing payload;
-`lease_active` tells you whether the same lease remains usable. Optional
+When a claim finds no work, read `execution_status` and `next_action`: they say
+whether to claim again, resume the run or stop.
+
+On rejection, use the paths in `validation_errors` to correct the existing payload.
+Each `hint` says what helps, and `detail` names the exact rule; `lease_active` tells you whether the same lease remains usable. Optional
 `work_submit(dry_run=true)` checks that complete payload against the server's schema
 and available packet preflight without recording or accepting it. Never submit
 placeholders, partial pages or dummy prose to test transport. Do not substitute a hand-copied partial schema

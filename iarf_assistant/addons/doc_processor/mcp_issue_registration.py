@@ -9,6 +9,7 @@ from flask import Flask
 from pydantic import Field
 
 from ...core.mcp_tool_runtime import McpToolRuntime
+from .issue_report_input import IssueReport
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -92,7 +93,7 @@ def register_issue_tools(
         document_id: str,
         expected_revision: str,
         idempotency_key: str,
-        report: dict[str, Any],
+        report: IssueReport,
         page_number: Annotated[int, Field(strict=True, ge=1)] | None = None,
     ) -> dict[str, Any]:
         principal = runtime.authorize("mcp.doc_processor")
@@ -102,7 +103,7 @@ def register_issue_tools(
                     document_id,
                     expected_revision=expected_revision,
                     idempotency_key=idempotency_key,
-                    report=report,
+                    report=report.model_dump(),
                     page_number=page_number,
                 )
             )

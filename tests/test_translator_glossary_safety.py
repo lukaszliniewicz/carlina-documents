@@ -591,6 +591,51 @@ def test_the_owner_can_add_a_headword_that_was_corrected(glossary):
 # Agents propose terms.
 
 
+def test_a_refused_batch_names_every_entry_at_fault(glossary):
+    (entry,) = glossary.save(_term())
+    block_id = glossary.plan.blocks[0].id
+    nowhere = {"block_id": block_id, "quote": "nowhere in the book"}
+    with pytest.raises(BlockContractError, match="glossary-quote-not-found") as refused:
+        glossary.save(
+            _term(source_term="Rat", occurrences=[nowhere]),
+            _term(source_term="Ort"),
+            _term(source_term="Amt", occurrences=[nowhere]),
+            key="quotes",
+        )
+    assert "Entries 1, 3:" in refused.value.detail
+    assert "nowhere" not in refused.value.detail
+
+    # A wrong quote does not hide that another entry repeats a term.
+    with pytest.raises(BlockContractError, match="glossary-quote-not-found") as refused:
+        glossary.save(
+            _term(source_term="Rat", occurrences=[nowhere]),
+            _term(target_term="parish"),
+            key="both",
+        )
+    assert "Entry 1:" in refused.value.detail
+    assert (
+        f"Entry 2 (concept_id {entry['concept_id']}, revision 1): "
+        "glossary-concept-exists."
+    ) in refused.value.detail
+    assert len(glossary.entries()) == 1
+
+    with pytest.raises(BlockContractError, match="glossary-concept-exists") as refused:
+        glossary.save(
+            _term(target_term="parish"),
+            _term(source_term="Rat", sense=""),
+            _term(source_term="Ort", expected_revision=4),
+            _term(concept_id=entry["concept_id"], expected_revision=9),
+            key="revisions",
+        )
+    detail = refused.value.detail
+    assert f"Entry 1 (concept_id {entry['concept_id']}, revision 1)" in detail
+    assert "Entry 2" not in detail
+    assert (
+        f"Entries 3 (no concept_id), 4 (concept_id {entry['concept_id']}, revision 1):"
+    ) in detail
+    assert len(glossary.entries()) == 1
+
+
 def test_a_refused_batch_names_the_entry_and_the_existing_concept(glossary):
     (entry,) = glossary.save(_term())
     new = _term(source_term="Rat", target_term="council", sense="")

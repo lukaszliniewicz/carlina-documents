@@ -21,6 +21,7 @@ from carlina.core.epub_export import (
     normalize_epub_options,
     normalize_epub_quality,
 )
+from carlina.core.export_problems import known_problem
 from carlina.core.file_names import is_safe_file_name
 from carlina.core.windows_artifacts import (
     WindowsArtifactDirectory,
@@ -243,6 +244,14 @@ def _projection(
             else "export_failed"
         )
         payload["message"] = "The document export did not complete."
+        reason = status.get("export_problem")
+        if isinstance(reason, Mapping) and (
+            problem := known_problem(reason.get("code"), reason.get("target"))
+        ):
+            payload["reason"] = problem.code
+            payload["message"] += f" {problem.message}"
+            if problem.target:
+                payload["html_id"] = problem.target
     if "epub_review_hash" in status:
         payload["epub_review_hash"] = status["epub_review_hash"]
     return payload

@@ -90,6 +90,11 @@ MAX_WORK_REQUEST_BYTES = 144 * 1024 * 1024
 MAX_BOUNDARY_INPUT_BYTES = 256 * 1024
 MAX_RESPONSE_BYTES = 512 * 1024
 MAX_CONTENT_BYTES = 256 * 1024
+_ADVICE_PATTERNS = {
+    "detail": r"[a-z][a-z0-9_-]{0,127}",
+    "element": r"[a-z][a-z0-9:_.-]{0,31}",
+    "hint": r"[^\x00-\x1f\x7f]{1,400}",
+}
 MAX_TOOL_CALLS = 32
 MAX_TOOL_CALL_ID_LENGTH = 256
 MAX_TOOL_NAME_LENGTH = 256
@@ -2857,6 +2862,18 @@ def _content_type_error(response_format_type: str | None) -> McpWorkError:
     )
 
 
+def _content_size_error(received: int) -> McpWorkError:
+    return _response_wrapper_error(
+        detail=(
+            f"The /content value exceeds the response size limit: it has {received:,} "
+            f"bytes of UTF-8, and {MAX_CONTENT_BYTES:,} are allowed. Leave out "
+            "indentation and attributes that were not asked for. If the text itself is "
+            "longer, release the item and plan smaller batches."
+        ),
+        validation_errors=[{"path": "/content", "keyword": "schema"}],
+    )
+
+
 def _missing_content_error(
     *,
     structured: bool = False,
@@ -2958,10 +2975,7 @@ def _encode_native_json_content(value: dict[str, Any] | list[Any]) -> str:
             validation_errors=validation_errors,
         ) from exc
     if len(encoded) > MAX_CONTENT_BYTES:
-        raise _response_wrapper_error(
-            detail="The /content JSON exceeds the response size limit.",
-            validation_errors=validation_errors,
-        )
+        raise _content_size_error(len(encoded))
     return encoded.decode("utf-8")
 
 
@@ -3071,6 +3085,17 @@ def _safe_expected_enum(value: Any) -> list[Any] | None:
     return list(value)
 
 
+def _safe_advice(raw: Mapping[str, Any]) -> dict[str, str]:
+    """Keep an add-on's closer code, the element it names and its fixed advice."""
+
+    kept: dict[str, str] = {}
+    for key, pattern in _ADVICE_PATTERNS.items():
+        value = raw.get(key)
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            kept[key] = value
+    return kept
+
+
 def _bound_validation_errors(errors: Iterable[Mapping[str, Any]] | None) -> list[dict[str, Any]] | None:
     if errors is None or isinstance(errors, (str, bytes)):
         return None
@@ -3105,6 +3130,7 @@ def _bound_validation_errors(errors: Iterable[Mapping[str, Any]] | None) -> list
         code = raw.get("code")
         if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,127}", code):
             entry["code"] = code
+        entry.update(_safe_advice(raw))
         block_number = raw.get("block_number")
         if type(block_number) is int and 1 <= block_number <= 256:
             entry["block_number"] = block_number
@@ -3203,8 +3229,13 @@ def validate_response(response: Any, request_json: Mapping[str, Any] | None = No
                 content_bytes = content.encode("utf-8")
             except UnicodeEncodeError as exc:
                 raise _unicode_content_error() from exc
-            if not content.strip() or len(content_bytes) > MAX_CONTENT_BYTES:
-                raise _content_type_error(response_format_type)
+            if not content.strip():
+                raise _response_wrapper_error(
+                    detail="The /content value is empty. Submit the completed answer.",
+                    validation_errors=[{"path": "/content", "keyword": "required"}],
+                )
+            if len(content_bytes) > MAX_CONTENT_BYTES:
+                raise _content_size_error(len(content_bytes))
             normalized["content"] = content
         elif structured_response and isinstance(content, (dict, list)):
             normalized_content = _encode_native_json_content(content)

@@ -117,7 +117,10 @@ def _base_payload(
             if isinstance(code, str) and _SAFE_CODE_RE.fullmatch(code)
             else "export_failed"
         )
-        payload["message"] = "The document export did not complete."
+        # The message of an operation never holds words of the document.
+        payload["message"] = " ".join(
+            filter(None, ("The document export did not complete.", operation.message))
+        )
     checkpoint = operation.checkpoint_json
     manifest = (operation.result_json or {}).get("review_manifest")
     if manifest is None and isinstance(checkpoint, dict):

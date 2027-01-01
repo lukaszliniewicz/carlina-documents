@@ -360,6 +360,30 @@ def test_epub_packager_rejects_images_outside_document_resource_roots(tmp_path):
         EPUBPackager(document, str(tmp_path / "outside.epub")).build()
 
 
+def test_epub_packager_tells_a_refused_image_from_a_missing_one(tmp_path, monkeypatch):
+    app = Flask(__name__)
+    document_dir = tmp_path / "document"
+    document_dir.mkdir()
+    large, elsewhere = document_dir / "figure.png", tmp_path / "private.png"
+    for path in (large, elsewhere):
+        Image.new("RGB", (16, 16), "red").save(path)
+    (document_dir / "figure.svg").write_text("<svg/>", encoding="utf-8")
+    embedded = "data:image/svg+xml;base64,PHN2Zy8+"
+    monkeypatch.setattr(epub_packager, "MAX_INPUT_IMAGE_BYTES", 20)
+    for source, code in (
+        (large.as_posix(), "image-too-large"),
+        ((document_dir / "figure.svg").as_posix(), "image-unsupported"),
+        (embedded, "image-unsupported"),
+        # Nothing is said about a file that does not belong to the document.
+        (elsewhere.as_posix(), "image-missing"),
+    ):
+        document = _document(document_dir, large)
+        document.output_html = f'<main><h1>Book</h1><img src="{source}" alt="A"/></main>'
+        with app.app_context(), pytest.raises((OSError, ValueError)) as refused:
+            EPUBPackager(document, str(tmp_path / "refused.epub")).build()
+        assert getattr(refused.value, "code", None) == code
+
+
 def test_epub_packager_explicitly_omits_source_toc_but_generates_heading_navigation(
     tmp_path,
 ):

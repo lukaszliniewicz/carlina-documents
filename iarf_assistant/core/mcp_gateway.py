@@ -24,6 +24,7 @@ from carlina.core.application_distribution import (
     application_distribution_info,
     application_source_for_digest,
 )
+from carlina.core.export_problems import known_problem
 from carlina.mcp_profiles import (
     default_mcp_scopes,
     effective_mcp_scopes,
@@ -792,6 +793,8 @@ async def _lean_payload_middleware(ctx: Any, call_next: Any) -> Any:
     return result
 
 
+# Enough to name every entry of the largest batch that is refused as a whole.
+_MAX_TOOL_DETAIL = 4096
 _UNEXPECTED_FAILURE = "operation_failed: Carlina could not complete the operation."
 
 
@@ -826,7 +829,11 @@ def _tool_failure(exc: BaseException) -> Exception:
             "Inspect the document's entity encoding and structure; changing model "
             "or translation-batch token budgets cannot resolve this limit."
         )
-    safe_detail = safe_detail[:512] or "Carlina could not complete the operation."
+    if problem := known_problem(safe_code, getattr(exc, "target", "")):
+        safe_detail = f"{problem.text} {safe_detail}".strip()
+    safe_detail = (
+        safe_detail[:_MAX_TOOL_DETAIL] or "Carlina could not complete the operation."
+    )
     suffix = " (retryable)" if getattr(exc, "retryable", False) is True else ""
     return ToolError(f"{safe_code}: {safe_detail}{suffix}")
 
@@ -1598,9 +1605,9 @@ def _register_job_tools(server, app: Flask) -> None:
         timeout = max(0, min(int(wait_seconds or 0), 60))
 
         def run():
-            from .mcp_jobs import claim_next_work
+            from .mcp_jobs import claim_next_work, get_execution
 
-            return claim_next_work(
+            claim = claim_next_work(
                 principal,
                 worker_id,
                 addon_id=addon_id,
@@ -1610,12 +1617,19 @@ def _register_job_tools(server, app: Flask) -> None:
                 batch_id=batch_id,
                 claim_request_id=claim_request_id,
             )
+            if claim is not None:
+                return claim, ""
+            execution = get_execution(normalized_execution_id, principal=principal)
+            return None, str(execution.status) if execution is not None else "unknown"
 
         deadline = time.monotonic() + timeout
         while True:
             try:
-                claim = await _in_app(app, run)
-                if claim is not None or time.monotonic() >= deadline:
+                claim, status = await _in_app(app, run)
+                if claim is None:
+                    if status in _NO_WORK_ACTIONS or time.monotonic() >= deadline:
+                        return _no_work_result(normalized_execution_id, status)
+                else:
                     return _work_claim_result(
                         claim, include_details=include_details, response_mode=response_mode,
                         omit_fields=omit_fields, max_response_bytes=max_response_bytes,
@@ -1865,22 +1879,50 @@ def _compact_document_start(result: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+_NO_WORK_ACTIONS = {
+    "completed": "The run is finished. Stop claiming; read the result with carlina_job_get.",
+    "failed": "The run has failed. Stop claiming; read the reason with carlina_job_get.",
+    "cancelled": "The run was cancelled. Stop claiming.",
+    "suspended": (
+        "The run is paused. Stop claiming; read product.recovery with carlina_job_get, "
+        "then continue with carlina_job_resume."
+    ),
+    "waiting_review": (
+        "The run waits for a person's review. Stop claiming; carlina_job_get says what "
+        "to review."
+    ),
+}
+
+
+def _no_work_result(execution_id: str, status: str):
+    """Say why there is nothing to do, and whether to ask again."""
+
+    from mcp_types import CallToolResult, TextContent
+
+    payload = {
+        "claimed": False,
+        "message": "No passive work is currently ready.",
+        "execution_id": execution_id,
+        "execution_status": status,
+        "next_action": _NO_WORK_ACTIONS.get(
+            status,
+            "Another worker may hold the work, or Carlina is preparing it. Claim again "
+            "with wait_seconds.",
+        ),
+    }
+    return CallToolResult(
+        content=[TextContent(text=json.dumps(payload, ensure_ascii=False))],
+        structured_content=payload,
+    )
+
+
 def _work_claim_result(
-    claim: Any | None, *, include_details: bool = False,
+    claim: Any, *, include_details: bool = False,
     response_mode: str = "standard", omit_fields: list[str] | None = None,
     max_response_bytes: int = DEFAULT_RESPONSE_BYTES,
     known_context: dict[str, str] | None = None,
     known_target_revisions: list[str] | None = None,
 ):
-    from mcp_types import CallToolResult, TextContent
-
-    if claim is None:
-        payload = {"claimed": False, "message": "No passive work is currently ready."}
-        return CallToolResult(
-            content=[TextContent(text=json.dumps(payload, ensure_ascii=False))],
-            structuredContent=payload,
-        )
-
     payload = _work_wire_payload(claim)
     original_request = payload.get("request", {})
     if not (include_details or response_mode == "full"):
@@ -1918,6 +1960,8 @@ def _work_claim_result(
 
 def _work_wire_payload(claim: Any) -> dict[str, Any]:
     """Make added submission guidance equally retrievable by projection and path."""
+    from .mcp_jobs import MAX_CONTENT_BYTES
+
     payload = claim.to_dict() if hasattr(claim, "to_dict") else dict(claim)
     request = dict(payload.get("request") or {})
     response_format = request.get("response_format") or {}
@@ -1930,7 +1974,9 @@ def _work_wire_payload(claim: Any) -> dict[str, Any]:
         guidance = "Submit response={\"content\": <JSON object>}; one JSON-encoded object string is also accepted. Do not double-encode."
     else:
         guidance = "Submit response={\"content\": \"<assistant text>\"}."
-    contract["content"] = guidance
+    contract["content"] = (
+        f"{guidance} The content may hold at most {MAX_CONTENT_BYTES:,} bytes of UTF-8."
+    )
     contract["validation"] = "accepted/valid checks the response contract only; poll carlina_job_get for product validation and retries."
     if request.get("tools") and "tool_calls" not in contract:
         contract["tool_calls"] = "Tool-call completions may submit tool_calls according to the frozen request."

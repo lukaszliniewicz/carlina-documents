@@ -27,6 +27,7 @@ from flask_login import current_user, login_required
 from sqlalchemy import func, inspect
 from sqlalchemy.orm.attributes import flag_modified
 
+from carlina.core.export_problems import explained
 from carlina.core.file_names import attachment_headers, safe_stem, stored_file_name
 from carlina.core.language import normalize_language_tag
 from carlina.core.semantic_html import SAFE_LANGUAGE_RE
@@ -5175,7 +5176,7 @@ def epub_export_preflight(project_id: str) -> ResponseReturnValue:
         db.session.rollback()
         return jsonify(
             {
-                "error": "The verified EPUB preflight is unavailable.",
+                "error": explained(exc, "The verified EPUB preflight is unavailable."),
                 "code": getattr(exc, "code", "epub-preflight-unavailable"),
             }
         ), 409
