@@ -218,7 +218,7 @@ def _find(
         found = [
             place
             for match in occurs.finditer(wording, cursor)
-            if _stands_alone(unit, old, wording, place := match.span(1))
+            if _stands_alone(unit, old, wording, place := match.span(1), literals)
             and _leaves_literals(unit, place, literals)
         ]
         if not found:
@@ -244,25 +244,40 @@ def _find(
     return None
 
 
-def _stands_alone(unit: _Unit, old: str, wording: str, place: _Place) -> bool:
+def _stands_alone(
+    unit: _Unit,
+    old: str,
+    wording: str,
+    place: _Place,
+    literals: Mapping[_Place, _Place],
+) -> bool:
     """Say whether the text is a word here, and not a piece of another one."""
 
     start, end = place
     before, after = wording[max(start - 1, 0) : start], wording[end : end + 1]
+    # The number of a note or the 2 in "m2" stands alone at the end of a word.
+    mixed = not unit.is_literal and not wording[start:end].strip().isdigit()
     return (
         before == old[max(unit.start - 1, 0) : unit.start]
-        or not _one_word(before, wording[start])
+        or any(start == place_end for _, place_end in literals.values())
+        or not _one_word(before, wording[start], mixed=mixed)
     ) and (
-        after == old[unit.end : unit.end + 1] or not _one_word(wording[end - 1], after)
+        after == old[unit.end : unit.end + 1]
+        or any(end == place_start for place_start, _ in literals.values())
+        or not _one_word(wording[end - 1], after, mixed=mixed)
     )
 
 
-def _one_word(left: str, right: str) -> bool:
+def _one_word(left: str, right: str, *, mixed: bool) -> bool:
+    """Say whether two characters belong together, as also in "Book2" if mixed."""
+
     if not left or not right:
         return False
     if is_unspaced_character(left) or is_unspaced_character(right):
         return False
     kinds = {unicodedata.category(character)[0] for character in (left, right)}
+    if mixed:
+        return kinds <= {"L", "M", "N"}
     return kinds <= {"L", "M"} or kinds == {"N"}
 
 

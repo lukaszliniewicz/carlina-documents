@@ -60,6 +60,7 @@ from .models import (
 from .models import (
     TranslationSourcePlan as TranslationSourcePlanRecord,
 )
+from .text_left_out import TEXT_LEFT_OUT_SETTING, TextLeftOut, text_left_out
 from .trial_render import EXPORT_PROBLEM_SETTING, ExportProblem, export_problem
 
 _PROVENANCE_FIELDS: dict[str, int] = {
@@ -921,9 +922,21 @@ def plan_and_persist_source_snapshot(
     # A translation can be read in the workspace even if it cannot be exported,
     # so a problem is noted with the project and does not stop it.
     problem = export_problem(plan)
+    left_out = text_left_out(plan)
     record, created = persist_source_plan(project, plan)
     note_export_problem(project, problem)
+    note_text_left_out(project, left_out)
     return record, created
+
+
+def note_text_left_out(
+    project: TranslationProject, left_out: TextLeftOut | None
+) -> None:
+    """Keep with the project how much of its text stays as it is, if it is much."""
+
+    _note_with_project(
+        project, TEXT_LEFT_OUT_SETTING, left_out.to_dict() if left_out else None
+    )
 
 
 def note_export_problem(
@@ -931,16 +944,24 @@ def note_export_problem(
 ) -> None:
     """Keep with the project what would stop its export, until nothing does."""
 
-    if problem is None and EXPORT_PROBLEM_SETTING not in (project.settings or {}):
+    _note_with_project(
+        project, EXPORT_PROBLEM_SETTING, problem.to_dict() if problem else None
+    )
+
+
+def _note_with_project(
+    project: TranslationProject, name: str, value: dict[str, object] | None
+) -> None:
+    if value is None and name not in (project.settings or {}):
         return
     # Planning takes minutes, and the owner may have changed a setting since.
     db.session.flush()
     db.session.refresh(project, ["settings"])
     settings = dict(project.settings or {})
-    noted = settings.pop(EXPORT_PROBLEM_SETTING, None)
-    if problem is not None:
-        settings[EXPORT_PROBLEM_SETTING] = problem.to_dict()
-    if noted != settings.get(EXPORT_PROBLEM_SETTING):
+    noted = settings.pop(name, None)
+    if value is not None:
+        settings[name] = value
+    if noted != value:
         project.settings = settings
 
 

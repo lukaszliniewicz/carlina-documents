@@ -27,12 +27,14 @@ TRANSLATIONS = {
     "A figure  here.": "Une figure ici.",
     "Map": "Carte",
     "Text.": "Texte.",
-    'A <span r="1"></span> b.': 'Un <span r="1"></span> b.',
+    "A  b.": "Un  b.",
 }
 LANG = 'lang="fr" xml:lang="fr"'
 
 
-def _plan(body: str) -> TranslationSourcePlan:
+def _plan(
+    body: str, *, source_language: str = "en", **options: object
+) -> TranslationSourcePlan:
     source = f'<html lang="en"><body>{body}</body></html>'
     digest = hashlib.sha256(source.encode()).hexdigest()
     snapshot = AttestedDocumentSnapshot(
@@ -53,7 +55,8 @@ def _plan(body: str) -> TranslationSourcePlan:
             owner_id="owner-1",
             resource_id="doc-1",
         ),
-        source_language="en",
+        source_language=source_language,
+        **options,
     )
 
 
@@ -86,7 +89,7 @@ def _candidates(plan: TranslationSourcePlan) -> dict[str, TargetBlockCandidate]:
     [
         pytest.param(
             '<p>A <span hidden="">secret</span> b.</p>',
-            f'<p {LANG}>Un <span hidden="" {LANG}></span> b.</p>',
+            f'<p {LANG}>Un <span hidden="">secret</span> b.</p>',
             id="hidden-span",
         ),
         pytest.param(

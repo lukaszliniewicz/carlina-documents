@@ -39,6 +39,7 @@ from .block_notes import ANNOTATION_PROFILE_STUDY, BlockNoteCandidate
 from .block_persistence import (
     ensure_database_transaction,
     note_export_problem,
+    note_text_left_out,
     persist_source_plan,
     rehydrate_source_plan,
     require_active_source_plan,
@@ -107,6 +108,7 @@ from .target_persistence import (
     verify_active_pair,
 )
 from .target_validation import validate_target_candidate
+from .text_left_out import text_left_out
 from .working_glossary import LoadedGlossary, carry_glossary, load_glossary
 from .trial_render import ExportProblem, block_problem, export_problem
 
@@ -1556,6 +1558,7 @@ def correct_active_source_plan(
         )
         verify_source_plan_identity(result.plan)
         remaining_problem = _require_exportable(predecessor, result)
+        left_out = text_left_out(result.plan)
         pointer, prefetched = _lock_after_snapshot_reads(
             project,
             predecessor_record=predecessor_record,
@@ -1569,6 +1572,7 @@ def correct_active_source_plan(
             raise SourcePlanCorrectionError("source-plan-correction-active-operation")
         successor_record, _created = persist_source_plan(project, result.plan)
         note_export_problem(project, remaining_problem)
+        note_text_left_out(project, left_out)
         successor = rehydrate_source_plan(successor_record)
         # Block lookups and structural fingerprints are indexed once per plan
         # for the whole carry instead of once per carried record.

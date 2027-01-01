@@ -408,6 +408,25 @@ describe("BlockWorkspaceApp presentation", () => {
     expect(second.queryByText("This translation cannot be exported yet.")).toBeNull();
   });
 
+  it("says when much of the text stays untranslated", async () => {
+    const page = workspace(verifiedBlock());
+    page.project.text_left_out = {
+      reason: "foreign-language",
+      percent: 40,
+      message: "About 40 % of the text is marked as a language other than Polish."
+    };
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(page))));
+    const view = render(BlockWorkspaceApp, {
+      props: {
+        project: { id: "project-1", name: "Blocks", engine_contract: "document-block-v1" },
+        bootstrapData: { projectId: "project-1" }
+      }
+    });
+    await waitFor(() => expect(view.getByText("Part of the text stays untranslated.")).toBeTruthy());
+    expect(view.container.textContent).toMatch(/About 40 % of the text is marked/);
+    expect(view.queryByText("This translation cannot be exported yet.")).toBeNull();
+  });
+
   it("offers quiet block corrections and refreshes against the successor plan", async () => {
     const first = verifiedBlock();
     const second = {

@@ -360,10 +360,12 @@ def _search_offset(
     hits = matches[start:stop]
     if seen <= len(hits) and value["head"] == _text_to(hits[:seen]):
         return start + seen
-    if 0 < rest <= len(hits) and value["tail"] == _text_from(hits[-rest:]):
+    if 0 < rest <= len(hits) <= seen + rest and value["tail"] == _text_from(
+        hits[-rest:]
+    ):
         return stop - rest
-    # Both sides of the place changed. A hit that comes twice is better than one
-    # that never comes.
+    # Both sides of the place changed, or there are new hits before it. A hit that
+    # comes twice is better than one that never comes.
     return start
 
 

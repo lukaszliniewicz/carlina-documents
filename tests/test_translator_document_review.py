@@ -737,6 +737,24 @@ def test_search_pages_show_a_passage_again_when_all_of_it_changed(app):
     assert cursors[2] is None
 
 
+def test_search_pages_show_a_hit_that_was_added_before_the_next_one(app):
+    project = _project("Insertion")
+    _large_plan(project, count=2)
+    _save(project, 0, "A wrong; B wrong", 0)
+
+    def page(cursor: str | None = None) -> tuple[list[int], str | None]:
+        found = review_search(
+            project, query="wrong", fields=("target",), limit=3, cursor=cursor
+        )
+        starts = [item["span"][0] for item in found["items"]]
+        return starts, found["pagination"]["next_cursor"]
+
+    found = review_search(project, query="wrong", fields=("target",), limit=1)
+    # The text that was shown changed too, and the end of the passage did not.
+    _save(project, 0, "C wrong; X wrong; B wrong", 1)
+    assert page(found["pagination"]["next_cursor"]) == ([2, 11, 20], None)
+
+
 def test_search_pages_skip_no_note_when_an_earlier_one_is_retired(app):
     project = _project("Notes")
     plan = _plan(project)

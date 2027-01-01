@@ -2318,18 +2318,20 @@ def revise_reader_note(
         "kind": _get(previous, "anchor_kind", "kind", default="block"),
         "anchor_text": _get(previous, "anchor_text"),
         "occurrence_index": _get(previous, "occurrence_index"),
-        # The block may have been translated again while the note was retired.
-        **(
-            {}
-            if restored
-            else {"target_revision_id": _get(previous, "target_revision_id")}
-        ),
+        "target_revision_id": _get(previous, "target_revision_id"),
     }
+    has_place = True
+    if restored and previous_anchor["kind"] == "target":
+        # The block may have been translated again while the note was retired.
+        place = _surviving_occurrence(previous, target_value or "")
+        has_place = place is not None
+        previous_anchor["occurrence_index"] = place
+        del previous_anchor["target_revision_id"]
     # Note revisions persist target identity, not the active-pointer version.
     # Let the current pointer supply that input fence below; a retained target
     # revision mismatch must still be rejected by _validate_anchor.
     anchor_input = dict(anchor) if anchor is not None else previous_anchor
-    if recorded is not None and _asks_for_place(anchor_input, recorded):
+    if recorded is not None and (restored or _asks_for_place(anchor_input, recorded)):
         # The text may have changed since this place was found.
         normalized_anchor = _anchor_fields(recorded)
         if restored and _get(recorded, "state", "status") == "needs_review":
@@ -2337,6 +2339,10 @@ def revise_reader_note(
     elif anchor is None and state != "active":
         # Only a note in use needs its place in the text.
         normalized_anchor = _anchor_fields(previous)
+    elif not has_place:
+        # Nothing shows where it belongs now, so somebody has to place it.
+        normalized_anchor = _anchor_fields(previous)
+        state = "needs_review"
     elif anchor_input.get("kind", anchor_input.get("anchor_kind", "block")) == "target":
         anchor_input.setdefault(
             "target_revision_id",
@@ -2345,32 +2351,15 @@ def revise_reader_note(
         anchor_input.setdefault(
             "target_version", _get(pointer, "version") if pointer else None
         )
-        try:
-            normalized_anchor = _validate_anchor(
-                anchor_input,
-                block,
-                target=target_value,
-                target_revision_id=str(_get(target_revision, "id"))
-                if target_revision
-                else None,
-                target_version=_get(pointer, "version"),
-            )
-            same_place = (
-                _anchor_witnesses_match(previous, normalized_anchor)
-                or len(
-                    _literal_occurrences(
-                        target_value or "", str(normalized_anchor["anchor_text"])
-                    )
-                )
-                == 1
-            )
-        except ScholarlyReviewError as exc:
-            if not restored or exc.code != "note-anchor-missing":
-                raise
-            normalized_anchor = _anchor_fields(previous)
-            same_place = False
-        if restored and not same_place:
-            state = "needs_review"
+        normalized_anchor = _validate_anchor(
+            anchor_input,
+            block,
+            target=target_value,
+            target_revision_id=str(_get(target_revision, "id"))
+            if target_revision
+            else None,
+            target_version=_get(pointer, "version"),
+        )
     else:
         normalized_anchor = _validate_anchor(anchor_input, block)
     _note, revision = _persist_note_revision(
@@ -2421,6 +2410,28 @@ def transition_reader_note(
         state=next_state,
         idempotency_key=idempotency_key,
     )
+
+
+def _surviving_occurrence(previous: Any, target: str) -> int | None:
+    """Find the words that a note was on, if the text shows which they are.
+
+    Their number changes when the same words come or go before them. The text on
+    both sides stays, and words that occur once cannot be mistaken.
+    """
+
+    places = _literal_occurrences(target, str(_get(previous, "anchor_text") or ""))
+    witnesses = _get(previous, "witness_before"), _get(previous, "witness_after")
+    alike = [
+        index
+        for index, (start, end) in enumerate(places)
+        if _anchor_witnesses(target, start, end) == witnesses
+    ]
+    index = _get(previous, "occurrence_index")
+    if index in alike:
+        return cast(int, index)
+    if len(alike) == 1:
+        return alike[0]
+    return 0 if len(places) == 1 else None
 
 
 def _anchor_witnesses_match(previous: Any, current: Mapping[str, Any]) -> bool:

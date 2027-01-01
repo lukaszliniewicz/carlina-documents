@@ -13,10 +13,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .block_contract import (
-    BLOCK_PLANNER_V2,
-    BLOCK_PLANNER_VERSION,
+    BASE_BLOCK_PLANNER_VERSIONS,
     CORRECTED_BLOCK_PLANNER_VERSION,
-    LEGACY_BLOCK_PLANNER_VERSION,
     BlockContractError,
     BlockWirePart,
     CoverageEntry,
@@ -193,9 +191,7 @@ def normalize_correction_settings(value: object) -> dict[str, object]:
     if value.get("contract_version") != CORRECTION_SETTINGS_CONTRACT:
         raise BlockContractError("correction-settings-contract")
     base_version = value.get("base_planner_version")
-    if base_version not in {
-        LEGACY_BLOCK_PLANNER_VERSION, BLOCK_PLANNER_V2, BLOCK_PLANNER_VERSION,
-    }:
+    if base_version not in BASE_BLOCK_PLANNER_VERSIONS:
         raise BlockContractError("correction-base-planner")
     base_settings = value.get("base_planner_settings")
     if not isinstance(base_settings, Mapping):
@@ -756,11 +752,7 @@ def _apply_step(
 def _base_settings(current: TranslationSourcePlan) -> dict[str, object]:
     if current.planner_version == CORRECTED_BLOCK_PLANNER_VERSION:
         return normalize_correction_settings(current.planner_settings)
-    if current.planner_version not in {
-        LEGACY_BLOCK_PLANNER_VERSION,
-        BLOCK_PLANNER_V2,
-        BLOCK_PLANNER_VERSION,
-    }:
+    if current.planner_version not in BASE_BLOCK_PLANNER_VERSIONS:
         raise BlockContractError("correction-base-planner")
     return {
         "contract_version": CORRECTION_SETTINGS_CONTRACT,

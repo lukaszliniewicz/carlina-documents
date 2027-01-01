@@ -796,6 +796,29 @@ class DocProcessorExportTests(unittest.TestCase):
         self.assertEqual(backlink["href"], "#fnref1")
         self.assertEqual(backlink.get_text(strip=True), "↩")
 
+    def test_word_files_have_no_hidden_text(self):
+        from test_doc_processor_import_references import _docx
+
+        mark = '<span role="doc-pagebreak" id="p2"><span hidden="hidden">{}</span></span>'
+        prepared = _docx.preprocess_html_for_docx(
+            f"<main><p>One {mark.format('xi')}two.</p>"
+            '<aside hidden="hidden"><p>A block stays.</p></aside></main>'
+        )
+        self.assertIn("One <span", prepared)
+        self.assertIn('id="p2"', prepared)
+        self.assertNotIn("xi", prepared)
+        self.assertIn("A block stays.", prepared)
+
+    def test_word_files_keep_a_note_whose_number_is_hidden(self):
+        from test_doc_processor_import_references import _docx
+
+        prepared = _docx.preprocess_html_for_docx(
+            '<p>One <a role="doc-noteref" href="#n" hidden="hidden">1</a>.</p>'
+            '<aside role="doc-footnote" id="n"><p>A note.</p></aside>'
+        )
+        self.assertIn("A note.", prepared)
+        self.assertIn('href="#fn1"', prepared)
+
     def test_docx_preprocessor_preserves_unlinked_note_body(self):
         from iarf_assistant.addons.doc_processor.docx_preprocessor import (
             preprocess_html_for_docx,

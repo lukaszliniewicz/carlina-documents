@@ -283,22 +283,22 @@ def test_image_touching_protected_markup_stays_against_it(
         (
             '<p>A text <span class="hidden">Gone <img src="a.png" alt="Map"/>'
             "</span> here.</p>",
-            f'<p {LANG}>A text <span class="hidden" {LANG}></span> here.</p>',
+            f'<p {LANG}>A text <span class="hidden">Gone '
+            '<img src="a.png" alt="Map"/></span> here.</p>',
         ),
         (
+            # A reader sees this text, so it is translated with its picture.
             '<p>A text <span aria-hidden="true">Gone <img src="a.png" alt="Map"/>'
             "</span> here.</p>",
-            f'<p {LANG}>A text <span aria-hidden="true" {LANG}></span> here.</p>',
+            f'<p {LANG}>A text <span aria-hidden="true" {LANG}>Gone '
+            f'<img src="a.png" alt="Map"/></span> here.</p>',
         ),
-        # Only images are restored: other void elements render as on 29ebcd4.
-        ("<p>One two<hr/>three four</p>", f"<p {LANG}>One twothree four</p>"),
     ],
-    ids=["running-header", "hidden-class", "aria-hidden", "rule"],
+    ids=["running-header", "hidden-class", "aria-hidden"],
 )
-def test_content_the_planner_leaves_out_renders_as_before(
+def test_hidden_content_stays_and_a_running_header_leaves(
     body: str, expected: str
 ) -> None:
-    """Expected strings are the 29ebcd4 output for the untranslated text."""
 
     assert _paragraph(_document(body, None)) == expected
 

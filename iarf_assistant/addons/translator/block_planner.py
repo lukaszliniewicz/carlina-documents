@@ -23,8 +23,10 @@ from carlina.core.semantic_html import (
 )
 
 from .block_contract import (
+    BASE_BLOCK_PLANNER_VERSIONS,
+    BLOCK_PLANNER_V3,
+    BLOCK_PLANNER_V4,
     BLOCK_PLANNER_VERSION,
-    BLOCK_PLANNER_V2,
     CORRECTED_BLOCK_PLANNER_VERSION,
     LEGACY_BLOCK_PLANNER_VERSION,
     MAX_SOURCE_SENTENCE_BOUNDARIES,
@@ -136,6 +138,9 @@ _EXCLUDED_TAGS = frozenset({"script", "style", "noscript", "svg", "math"})
 _RUBY_READING_TAGS = frozenset({"rt", "rp"})
 _LEXICAL_ATTRIBUTES = frozenset({"alt", "title", "aria-label", "data-label"})
 _LEGACY_LEXICAL_ATTRIBUTES = _LEXICAL_ATTRIBUTES | {"data-footnote-label"}
+_TABLE_LEXICAL_ATTRIBUTES = frozenset(
+    {("table", "summary"), ("td", "abbr"), ("th", "abbr")}
+)
 _REFERENCE_ATTRIBUTES = frozenset(
     {
         "id",
@@ -585,6 +590,18 @@ def _noteref(node: _Node | None) -> bool:
     return False
 
 
+def is_page_break(node: _Node | None) -> bool:
+    """Say whether this is the mark of a printed page, as an EPUB declares it."""
+
+    while node:
+        role = (node.attr("role") or "").lower()
+        epub = (node.attr("epub:type") or "").lower()
+        if role == "doc-pagebreak" or "pagebreak" in epub.split():
+            return True
+        node = node.parent
+    return False
+
+
 def _role(node: _Node) -> str | None:
     if "toc-entry-title" in node.classes():
         return "source_toc_entry"
@@ -757,6 +774,7 @@ def _attribute_policy(
     attr: _Attr,
     *,
     planner_version: str,
+    source_language: str,
 ) -> tuple[str, str] | None:
     name = attr.name.lower()
     if attr.value is None or not attr.value.strip():
@@ -768,13 +786,24 @@ def _attribute_policy(
         if planner_version == LEGACY_BLOCK_PLANNER_VERSION
         else _LEXICAL_ATTRIBUTES
     )
-    if name in lexical_attributes:
+    if name in lexical_attributes or (
+        planner_version == BLOCK_PLANNER_V4
+        and (node.tag, name) in _TABLE_LEXICAL_ATTRIBUTES
+    ):
         if (
             _is_hidden(node)
             or _noteref(node)
-            or _has_class_ancestor(node, _PRINTED_RE)
             or _has_class_ancestor(node, _MARGINALIA_RE)
         ):
+            return "literal-preserved", "protected-accessibility"
+        if planner_version == BLOCK_PLANNER_V4:
+            from .text_units import holds_foreign_text, is_in_page_label
+
+            if is_page_break(node) or is_in_page_label(node, unescape(attr.value)):
+                return "literal-preserved", "protected-accessibility"
+            if holds_foreign_text(node, source_language):
+                return "literal-preserved", "foreign-language"
+        elif _has_class_ancestor(node, _PRINTED_RE):
             return "literal-preserved", "protected-accessibility"
         return "translatable", "accessibility-lexical"
     if name in _REFERENCE_ATTRIBUTES or name.startswith(("data-", "aria-")):
@@ -910,31 +939,34 @@ def _build_projection(
 def _break_slots(
     namespace: uuid.UUID, node: _Node, html: str, *, narrow_span: bool = False
 ) -> list[SourceSlot]:
-    result: list[SourceSlot] = []
-    for current in _iter_nodes([node]):
-        if current.tag != "br" or current is node:
-            continue
-        locator = _node_locator(current)
-        # The protected void token preserves the complete tag. A v3 break slot
-        # needs only a source witness for its newline projection; owning the
-        # attributes too would overlap their independent coverage entries.
-        raw_end = current.start + 1 if narrow_span else current.start_tag_end
-        result.append(
-            SourceSlot(
-                id=_slot_id(namespace, locator, current.start, "break"),
-                locator=locator,
-                kind="break",
-                disposition="structural-only",
-                policy_code="line-break",
-                raw_start=current.start,
-                raw_end=raw_end,
-                projection_start=None,
-                projection_end=None,
-                source_value=html[current.start : raw_end],
-                source_hash=sha256_text(html[current.start : raw_end]),
-            )
-        )
-    return result
+    return [
+        _break_slot(namespace, current, html, narrow_span=narrow_span)
+        for current in _iter_nodes([node])
+        if current.tag == "br" and current is not node
+    ]
+
+
+def _break_slot(
+    namespace: uuid.UUID, node: _Node, html: str, *, narrow_span: bool
+) -> SourceSlot:
+    locator = _node_locator(node)
+    # The protected void token preserves the complete tag. Since v3 a break slot
+    # needs only a source witness for its newline projection; owning the
+    # attributes too would overlap their independent coverage entries.
+    raw_end = node.start + 1 if narrow_span else node.start_tag_end
+    return SourceSlot(
+        id=_slot_id(namespace, locator, node.start, "break"),
+        locator=locator,
+        kind="break",
+        disposition="structural-only",
+        policy_code="line-break",
+        raw_start=node.start,
+        raw_end=raw_end,
+        projection_start=None,
+        projection_end=None,
+        source_value=html[node.start : raw_end],
+        source_hash=sha256_text(html[node.start : raw_end]),
+    )
 
 
 def _anchors(
@@ -1033,56 +1065,41 @@ def _inline_tokens(
             )
         ):
             continue
-        locator = _node_locator(current)
-        element_id = str(uuid.uuid5(namespace, f"element:{locator}:{current.start}"))
-        policy = (
-            "fixed"
-            if current.tag in {"a", "br", "wbr"} or _noteref(current)
-            else "movable"
-        )
-        kind = "void" if current.tag in _VOID else "open"
-        tokens.append(
-            ProtectedInlineToken(
-                id=str(
-                    uuid.uuid5(namespace, f"inline:{locator}:{current.start}:{kind}")
-                ),
-                kind=kind,
-                tag=current.tag,
-                locator=locator,
-                movement_policy=policy,
-                raw_start=current.start,
-                raw_end=current.start_tag_end,
-                element_id=element_id,
-                source_value=html[current.start : current.start_tag_end],
-                source_hash=sha256_text(html[current.start : current.start_tag_end]),
-            )
-        )
-        if (
-            kind == "open"
-            and current.end_tag_start is not None
-            and current.end is not None
-        ):
-            tokens.append(
-                ProtectedInlineToken(
-                    id=str(
-                        uuid.uuid5(
-                            namespace, f"inline:{locator}:{current.end_tag_start}:close"
-                        )
-                    ),
-                    kind="close",
-                    tag=current.tag,
-                    locator=locator,
-                    movement_policy=policy,
-                    raw_start=current.end_tag_start,
-                    raw_end=current.end,
-                    element_id=element_id,
-                    source_value=html[current.end_tag_start : current.end],
-                    source_hash=sha256_text(html[current.end_tag_start : current.end]),
-                )
-            )
+        tokens.extend(_element_tokens(namespace, current, html))
     return tuple(
         sorted(tokens, key=lambda token: (token.raw_start, token.raw_end, token.id))
     )
+
+
+def _element_tokens(
+    namespace: uuid.UUID, node: _Node, html: str
+) -> list[ProtectedInlineToken]:
+    locator = _node_locator(node)
+    element_id = str(uuid.uuid5(namespace, f"element:{locator}:{node.start}"))
+    policy = (
+        "fixed" if node.tag in {"a", "br", "wbr"} or _noteref(node) else "movable"
+    )
+
+    def token(kind: str, start: int, end: int) -> ProtectedInlineToken:
+        return ProtectedInlineToken(
+            id=str(uuid.uuid5(namespace, f"inline:{locator}:{start}:{kind}")),
+            kind=kind,
+            tag=node.tag,
+            locator=locator,
+            movement_policy=policy,
+            raw_start=start,
+            raw_end=end,
+            element_id=element_id,
+            source_value=html[start:end],
+            source_hash=sha256_text(html[start:end]),
+        )
+
+    if node.tag in _VOID:
+        return [token("void", node.start, node.start_tag_end)]
+    tokens = [token("open", node.start, node.start_tag_end)]
+    if node.end_tag_start is not None and node.end is not None:
+        tokens.append(token("close", node.end_tag_start, node.end))
+    return tokens
 
 
 def _validate_coverage(
@@ -1145,6 +1162,8 @@ def _raw_cut_for_projection_boundary(
     block: TranslationBlock,
     boundary: int,
     html: str,
+    *,
+    whole_literals: bool,
 ) -> int | None:
     """Map one sentence boundary to a safe raw-source cut, if representable."""
 
@@ -1163,7 +1182,9 @@ def _raw_cut_for_projection_boundary(
         end = slot.projection_end
         if start is None or end is None or not (start < boundary < end):
             continue
-        if slot.kind != "text":
+        if slot.kind != "text" or (
+            whole_literals and slot.disposition == "literal-preserved"
+        ):
             return None
         raw = html[slot.raw_start : slot.raw_end]
         projected = unescape(raw)
@@ -1205,6 +1226,7 @@ def _split_anchor_groups(
     *,
     max_chars: int,
     html: str,
+    whole_literals: bool,
 ) -> tuple[tuple[SourceAnchor, ...], ...]:
     """Group whole sentence anchors into bounded, structurally safe children."""
 
@@ -1214,7 +1236,11 @@ def _split_anchor_groups(
     safe_boundaries = {
         anchor.end: cut
         for anchor in anchors[:-1]
-        if (cut := _raw_cut_for_projection_boundary(block, anchor.end, html))
+        if (
+            cut := _raw_cut_for_projection_boundary(
+                block, anchor.end, html, whole_literals=whole_literals
+            )
+        )
         is not None
     }
     if not safe_boundaries:
@@ -1250,7 +1276,44 @@ def _split_anchor_groups(
             end = later_safe[0]
         groups.append(tuple(anchors[start : end + 1]))
         start = end + 1
-    return tuple(groups)
+    return _groups_with_words(block, groups, allow_blank=not whole_literals)
+
+
+def _groups_with_words(
+    block: TranslationBlock,
+    groups: Sequence[tuple[SourceAnchor, ...]],
+    *,
+    allow_blank: bool,
+) -> tuple[tuple[SourceAnchor, ...], ...]:
+    """Join a part that is only fixed text, such as a quotation, to its neighbour."""
+
+    free = [
+        (slot.projection_start, slot.projection_end)
+        for slot in block.slots
+        if slot.disposition == "translatable"
+        and slot.projection_start is not None
+        and slot.projection_end is not None
+    ]
+
+    def has_words(group: tuple[SourceAnchor, ...]) -> bool:
+        start, end = group[0].start, group[-1].end
+        return any(
+            low < end
+            and start < high
+            and (
+                allow_blank
+                or block.projection[max(low, start) : min(high, end)].strip()
+            )
+            for low, high in free
+        )
+
+    result: list[tuple[SourceAnchor, ...]] = []
+    for group in groups:
+        if result and not (has_words(group) and has_words(result[-1])):
+            result[-1] += group
+        else:
+            result.append(group)
+    return tuple(result)
 
 
 def _slice_split_slot(
@@ -1316,17 +1379,22 @@ def _split_oversized_block(
     html: str,
     language: str,
     namespace: uuid.UUID,
+    whole_literals: bool,
 ) -> tuple[TranslationBlock, ...]:
     if block.role != "paragraph" or len(block.projection) <= max_chars:
         return (block,)
-    groups = _split_anchor_groups(block, max_chars=max_chars, html=html)
+    groups = _split_anchor_groups(
+        block, max_chars=max_chars, html=html, whole_literals=whole_literals
+    )
     if len(groups) < 2:
         return (block,)
 
     projection_ranges = [(group[0].start, group[-1].end) for group in groups]
     raw_cuts: list[int] = []
     for _start, end in projection_ranges[:-1]:
-        cut = _raw_cut_for_projection_boundary(block, end, html)
+        cut = _raw_cut_for_projection_boundary(
+            block, end, html, whole_literals=whole_literals
+        )
         if cut is None:
             raise BlockContractError("plan-split-boundary")
         raw_cuts.append(cut)
@@ -1417,6 +1485,7 @@ def _split_oversized_paragraphs(
     language: str,
     namespace: uuid.UUID,
     max_chars: int | None,
+    whole_literals: bool,
 ) -> tuple[list[TranslationBlock], list[CoverageEntry]]:
     if max_chars is None:
         return blocks, coverage
@@ -1438,6 +1507,7 @@ def _split_oversized_paragraphs(
             html=html,
             language=language,
             namespace=namespace,
+            whole_literals=whole_literals,
         )
         split_blocks.extend(children)
         if len(children) > 1:
@@ -1479,6 +1549,253 @@ def _split_oversized_paragraphs(
         key=lambda entry: (entry.raw_start, entry.raw_end, entry.locator)
     )
     return split_blocks, split_coverage
+
+
+def _legacy_text_blocks(
+    roots: list[_Node | _Text],
+    texts: list[_Text],
+    html: str,
+    *,
+    planner_version: str,
+    namespace: uuid.UUID,
+    language: str,
+    manifest_ends: Callable[[str], Sequence[int] | None],
+) -> tuple[list[TranslationBlock], list[CoverageEntry]]:
+    """Cut the text of a document as the planner versions 1 to 3 did.
+
+    Stored plans are rebuilt with this code, so its results must not change.
+    """
+
+    candidates = _candidate_nodes(roots, texts)
+    candidate_by_id = {id(node): (node, role) for node, role in candidates}
+    # Reuse the fixed membership index across all text and inline-node walks.
+    candidate_ids = set(candidate_by_id)
+    block_slots: dict[int, list[SourceSlot]] = {id(node): [] for node, _ in candidates}
+    direct_runs = _direct_prose_runs(roots, candidate_ids)
+    direct_owner_by_text = {
+        id(text): (key, parent, run) for key, parent, run in direct_runs for text in run
+    }
+    direct_slots: dict[str, list[SourceSlot]] = {key: [] for key, _, _ in direct_runs}
+    coverage: list[CoverageEntry] = []
+
+    for text in texts:
+        base_disposition, _base_policy = _text_policy(text)
+        owner = (
+            _nearest_role(text.parent, candidate_ids)
+            if base_disposition != "excluded-with-reason"
+            and id(text) not in direct_owner_by_text
+            else None
+        )
+        locator = _text_locator(text)
+        block_id: str | None = None
+        if owner is not None:
+            block_id = str(
+                uuid.uuid5(
+                    namespace,
+                    f"block:{_node_locator(owner)}:{owner.start}:{candidate_by_id[id(owner)][1]}",
+                )
+            )
+        elif (
+            base_disposition != "excluded-with-reason"
+            and id(text) in direct_owner_by_text
+        ):
+            key, _parent, _run = direct_owner_by_text[id(text)]
+            first = _run[0]
+            block_id = str(uuid.uuid5(namespace, f"block:direct:{key}:{first.start}"))
+        for start, end, disposition, policy in _text_pieces(
+            text, decode_entities=planner_version == BLOCK_PLANNER_V3,
+        ):
+            if disposition == "translatable" and _foreign_language(
+                text.parent, language
+            ):
+                disposition, policy = "literal-preserved", "foreign-language"
+            piece_locator = (
+                locator
+                if (start, end) == (text.start, text.end)
+                else f"{locator}/run[{start - text.start}:{end - text.start}]"
+            )
+            raw = html[start:end]
+            slot = SourceSlot(
+                id=_slot_id(
+                    namespace, piece_locator, start, "entity" if text.entity else "text"
+                ),
+                locator=piece_locator,
+                kind="entity" if text.entity else "text",
+                disposition=disposition,
+                policy_code=policy,
+                raw_start=start,
+                raw_end=end,
+                projection_start=None,
+                projection_end=None,
+                source_value=raw,
+                source_hash=sha256_text(raw),
+            )
+            if owner is not None and disposition != "excluded-with-reason":
+                block_slots[id(owner)].append(slot)
+            elif (
+                id(text) in direct_owner_by_text
+                and disposition != "excluded-with-reason"
+            ):
+                direct_slots[direct_owner_by_text[id(text)][0]].append(slot)
+            coverage.append(
+                CoverageEntry(
+                    locator=piece_locator,
+                    kind="entity" if text.entity else "text",
+                    disposition=disposition,
+                    policy_code=policy,
+                    raw_start=start,
+                    raw_end=end,
+                    source_hash=sha256_text(raw),
+                    block_id=block_id
+                    if disposition != "excluded-with-reason"
+                    else None,
+                )
+            )
+
+    blocks: list[TranslationBlock] = []
+    for node, role in candidates:
+        slots = block_slots[id(node)] + _break_slots(
+            namespace, node, html,
+            narrow_span=planner_version == BLOCK_PLANNER_V3,
+        )
+        if not slots or not any(slot.disposition == "translatable" for slot in slots):
+            continue
+        projection, projected_slots = _build_projection(slots, html)
+        if not projection:
+            continue
+        locator = _node_locator(node)
+        block_id = str(uuid.uuid5(namespace, f"block:{locator}:{node.start}:{role}"))
+        tokens = _inline_tokens(
+            namespace, node, html, node, candidate_ids
+        )
+        blocks.append(
+            TranslationBlock(
+                id=block_id,
+                order=1,
+                role=role,
+                locator=locator,
+                source_start=node.start,
+                source_end=node.end or node.start_tag_end,
+                projection=projection,
+                projection_hash=sha256_text(projection),
+                slots=projected_slots,
+                protected_inline=tokens,
+                wire=_wire(projected_slots, tokens),
+                anchors=_anchors(
+                    namespace,
+                    block_id,
+                    projection,
+                    language,
+                    manifest_ends=manifest_ends(projection),
+                ),
+            )
+        )
+        for slot in projected_slots:
+            if slot.kind == "break":
+                coverage.append(
+                    CoverageEntry(
+                        locator=slot.locator,
+                        kind="break",
+                        disposition=slot.disposition,
+                        policy_code=slot.policy_code,
+                        raw_start=slot.raw_start,
+                        raw_end=slot.raw_end,
+                        source_hash=slot.source_hash,
+                        block_id=block_id,
+                    )
+                )
+    for key, parent, run in direct_runs:
+        first, last = run[0], run[-1]
+        slots = direct_slots[key] + [
+            slot
+            for slot in _break_slots(
+                namespace, parent, html,
+                narrow_span=planner_version == BLOCK_PLANNER_V3,
+            )
+            if first.start <= slot.raw_start and slot.raw_end <= last.end
+        ]
+        if not slots or not any(slot.disposition == "translatable" for slot in slots):
+            continue
+        projection, projected_slots = _build_projection(slots, html)
+        if not projection:
+            continue
+        block_id = str(uuid.uuid5(namespace, f"block:direct:{key}:{first.start}"))
+        all_tokens = _inline_tokens(
+            namespace, parent, html, parent, candidate_ids
+        )
+        run_spans = [(text.start, text.end) for text in run]
+        element_bounds: dict[str, tuple[int, int]] = {}
+        for token in all_tokens:
+            start, end = element_bounds.get(
+                token.element_id, (token.raw_start, token.raw_end)
+            )
+            element_bounds[token.element_id] = (
+                min(start, token.raw_start),
+                max(end, token.raw_end),
+            )
+        tokens = tuple(
+            token
+            for token in all_tokens
+            if (
+                token.kind == "void"
+                and first.start <= token.raw_start
+                and token.raw_end <= last.end
+            )
+            or any(
+                token_start <= text_start and text_end <= token_end
+                for text_start, text_end in run_spans
+                for token_start, token_end in [element_bounds[token.element_id]]
+            )
+        )
+        source_start = min([first.start, *(token.raw_start for token in tokens)])
+        source_end = max([last.end, *(token.raw_end for token in tokens)])
+        direct_role = (
+            "note_body"
+            if _note_ancestor(parent)
+            else {
+                "li": "list_item",
+                "blockquote": "blockquote",
+                "td": "table_cell",
+                "th": "table_header",
+            }.get(parent.tag, "direct_prose")
+        )
+        blocks.append(
+            TranslationBlock(
+                id=block_id,
+                order=1,
+                role=direct_role,
+                locator=key,
+                source_start=source_start,
+                source_end=source_end,
+                projection=projection,
+                projection_hash=sha256_text(projection),
+                slots=projected_slots,
+                protected_inline=tokens,
+                wire=_wire(projected_slots, tokens),
+                anchors=_anchors(
+                    namespace,
+                    block_id,
+                    projection,
+                    language,
+                    manifest_ends=manifest_ends(projection),
+                ),
+            )
+        )
+        for slot in projected_slots:
+            if slot.kind == "break":
+                coverage.append(
+                    CoverageEntry(
+                        locator=slot.locator,
+                        kind="break",
+                        disposition=slot.disposition,
+                        policy_code=slot.policy_code,
+                        raw_start=slot.raw_start,
+                        raw_end=slot.raw_end,
+                        source_hash=slot.source_hash,
+                        block_id=block_id,
+                    )
+                )
+    return blocks, coverage
 
 
 def plan_document_blocks(
@@ -1596,11 +1913,10 @@ def plan_document_blocks(
         raise BlockContractError("plan-settings-type")
     if language_profile is not None and not isinstance(language_profile, str):
         raise BlockContractError("plan-language-profile")
-    if not isinstance(planner_version, str) or planner_version not in {
-        LEGACY_BLOCK_PLANNER_VERSION,
-        BLOCK_PLANNER_V2,
-        BLOCK_PLANNER_VERSION,
-    }:
+    if (
+        not isinstance(planner_version, str)
+        or planner_version not in BASE_BLOCK_PLANNER_VERSIONS
+    ):
         raise BlockContractError("plan-planner-version")
     requested_language = source_language.strip()
     root_language = next(
@@ -1611,7 +1927,10 @@ def plan_document_blocks(
         ),
         None,
     )
-    if requested_language.lower() in {"auto", "auto-detect", "und", ""}:
+    automatic = {"auto", "auto-detect", ""}
+    if planner_version != BLOCK_PLANNER_V4:
+        automatic.add("und")  # Since v4 this means that everything is translated.
+    if requested_language.lower() in automatic:
         requested_language = (
             root_language
             if root_language and SAFE_LANGUAGE_RE.fullmatch(root_language)
@@ -1658,91 +1977,26 @@ def plan_document_blocks(
         used_manifest_hashes.add(projection_hash)
         return manifest_projections[projection_hash]
 
-    candidates = _candidate_nodes(roots, texts)
-    candidate_by_id = {id(node): (node, role) for node, role in candidates}
-    # Reuse the fixed membership index across all text and inline-node walks.
-    candidate_ids = set(candidate_by_id)
-    block_slots: dict[int, list[SourceSlot]] = {id(node): [] for node, _ in candidates}
-    direct_runs = _direct_prose_runs(roots, candidate_ids)
-    direct_owner_by_text = {
-        id(text): (key, parent, run) for key, parent, run in direct_runs for text in run
-    }
-    direct_slots: dict[str, list[SourceSlot]] = {key: [] for key, _, _ in direct_runs}
-    coverage: list[CoverageEntry] = []
+    if planner_version == BLOCK_PLANNER_V4:
+        from .text_units import plan_text_units
 
-    for text in texts:
-        base_disposition, _base_policy = _text_policy(text)
-        owner = (
-            _nearest_role(text.parent, candidate_ids)
-            if base_disposition != "excluded-with-reason"
-            and id(text) not in direct_owner_by_text
-            else None
+        blocks, coverage = plan_text_units(
+            roots,
+            snapshot.output_html,
+            namespace=namespace,
+            language=requested_language,
+            manifest_ends=manifest_ends_for,
         )
-        locator = _text_locator(text)
-        block_id: str | None = None
-        if owner is not None:
-            block_id = str(
-                uuid.uuid5(
-                    namespace,
-                    f"block:{_node_locator(owner)}:{owner.start}:{candidate_by_id[id(owner)][1]}",
-                )
-            )
-        elif (
-            base_disposition != "excluded-with-reason"
-            and id(text) in direct_owner_by_text
-        ):
-            key, _parent, _run = direct_owner_by_text[id(text)]
-            first = _run[0]
-            block_id = str(uuid.uuid5(namespace, f"block:direct:{key}:{first.start}"))
-        for start, end, disposition, policy in _text_pieces(
-            text, decode_entities=planner_version == BLOCK_PLANNER_VERSION,
-        ):
-            if disposition == "translatable" and _foreign_language(
-                text.parent, requested_language
-            ):
-                disposition, policy = "literal-preserved", "foreign-language"
-            piece_locator = (
-                locator
-                if (start, end) == (text.start, text.end)
-                else f"{locator}/run[{start - text.start}:{end - text.start}]"
-            )
-            raw = snapshot.output_html[start:end]
-            slot = SourceSlot(
-                id=_slot_id(
-                    namespace, piece_locator, start, "entity" if text.entity else "text"
-                ),
-                locator=piece_locator,
-                kind="entity" if text.entity else "text",
-                disposition=disposition,
-                policy_code=policy,
-                raw_start=start,
-                raw_end=end,
-                projection_start=None,
-                projection_end=None,
-                source_value=raw,
-                source_hash=sha256_text(raw),
-            )
-            if owner is not None and disposition != "excluded-with-reason":
-                block_slots[id(owner)].append(slot)
-            elif (
-                id(text) in direct_owner_by_text
-                and disposition != "excluded-with-reason"
-            ):
-                direct_slots[direct_owner_by_text[id(text)][0]].append(slot)
-            coverage.append(
-                CoverageEntry(
-                    locator=piece_locator,
-                    kind="entity" if text.entity else "text",
-                    disposition=disposition,
-                    policy_code=policy,
-                    raw_start=start,
-                    raw_end=end,
-                    source_hash=sha256_text(raw),
-                    block_id=block_id
-                    if disposition != "excluded-with-reason"
-                    else None,
-                )
-            )
+    else:
+        blocks, coverage = _legacy_text_blocks(
+            roots,
+            texts,
+            snapshot.output_html,
+            planner_version=planner_version,
+            namespace=namespace,
+            language=requested_language,
+            manifest_ends=manifest_ends_for,
+        )
 
     # Attribute slots are distinct accessibility blocks; they never become incidental
     # text inside the element's prose block.
@@ -1753,6 +2007,7 @@ def plan_document_blocks(
                 node,
                 attr,
                 planner_version=planner_version,
+                source_language=requested_language,
             )
             if classified is None:
                 continue
@@ -1793,149 +2048,6 @@ def plan_document_blocks(
                 )
             )
 
-    blocks: list[TranslationBlock] = []
-    for node, role in candidates:
-        slots = block_slots[id(node)] + _break_slots(
-            namespace, node, snapshot.output_html,
-            narrow_span=planner_version == BLOCK_PLANNER_VERSION,
-        )
-        if not slots or not any(slot.disposition == "translatable" for slot in slots):
-            continue
-        projection, projected_slots = _build_projection(slots, snapshot.output_html)
-        if not projection:
-            continue
-        locator = _node_locator(node)
-        block_id = str(uuid.uuid5(namespace, f"block:{locator}:{node.start}:{role}"))
-        tokens = _inline_tokens(
-            namespace, node, snapshot.output_html, node, candidate_ids
-        )
-        blocks.append(
-            TranslationBlock(
-                id=block_id,
-                order=1,
-                role=role,
-                locator=locator,
-                source_start=node.start,
-                source_end=node.end or node.start_tag_end,
-                projection=projection,
-                projection_hash=sha256_text(projection),
-                slots=projected_slots,
-                protected_inline=tokens,
-                wire=_wire(projected_slots, tokens),
-                anchors=_anchors(
-                    namespace,
-                    block_id,
-                    projection,
-                    requested_language,
-                    manifest_ends=manifest_ends_for(projection),
-                ),
-            )
-        )
-        for slot in projected_slots:
-            if slot.kind == "break":
-                coverage.append(
-                    CoverageEntry(
-                        locator=slot.locator,
-                        kind="break",
-                        disposition=slot.disposition,
-                        policy_code=slot.policy_code,
-                        raw_start=slot.raw_start,
-                        raw_end=slot.raw_end,
-                        source_hash=slot.source_hash,
-                        block_id=block_id,
-                    )
-                )
-    for key, parent, run in direct_runs:
-        first, last = run[0], run[-1]
-        slots = direct_slots[key] + [
-            slot
-            for slot in _break_slots(
-                namespace, parent, snapshot.output_html,
-                narrow_span=planner_version == BLOCK_PLANNER_VERSION,
-            )
-            if first.start <= slot.raw_start and slot.raw_end <= last.end
-        ]
-        if not slots or not any(slot.disposition == "translatable" for slot in slots):
-            continue
-        projection, projected_slots = _build_projection(slots, snapshot.output_html)
-        if not projection:
-            continue
-        block_id = str(uuid.uuid5(namespace, f"block:direct:{key}:{first.start}"))
-        all_tokens = _inline_tokens(
-            namespace, parent, snapshot.output_html, parent, candidate_ids
-        )
-        run_spans = [(text.start, text.end) for text in run]
-        element_bounds: dict[str, tuple[int, int]] = {}
-        for token in all_tokens:
-            start, end = element_bounds.get(
-                token.element_id, (token.raw_start, token.raw_end)
-            )
-            element_bounds[token.element_id] = (
-                min(start, token.raw_start),
-                max(end, token.raw_end),
-            )
-        tokens = tuple(
-            token
-            for token in all_tokens
-            if (
-                token.kind == "void"
-                and first.start <= token.raw_start
-                and token.raw_end <= last.end
-            )
-            or any(
-                token_start <= text_start and text_end <= token_end
-                for text_start, text_end in run_spans
-                for token_start, token_end in [element_bounds[token.element_id]]
-            )
-        )
-        source_start = min([first.start, *(token.raw_start for token in tokens)])
-        source_end = max([last.end, *(token.raw_end for token in tokens)])
-        direct_role = (
-            "note_body"
-            if _note_ancestor(parent)
-            else {
-                "li": "list_item",
-                "blockquote": "blockquote",
-                "td": "table_cell",
-                "th": "table_header",
-            }.get(parent.tag, "direct_prose")
-        )
-        blocks.append(
-            TranslationBlock(
-                id=block_id,
-                order=1,
-                role=direct_role,
-                locator=key,
-                source_start=source_start,
-                source_end=source_end,
-                projection=projection,
-                projection_hash=sha256_text(projection),
-                slots=projected_slots,
-                protected_inline=tokens,
-                wire=_wire(projected_slots, tokens),
-                anchors=_anchors(
-                    namespace,
-                    block_id,
-                    projection,
-                    requested_language,
-                    manifest_ends=manifest_ends_for(projection),
-                ),
-            )
-        )
-        for slot in projected_slots:
-            if slot.kind == "break":
-                coverage.append(
-                    CoverageEntry(
-                        locator=slot.locator,
-                        kind="break",
-                        disposition=slot.disposition,
-                        policy_code=slot.policy_code,
-                        raw_start=slot.raw_start,
-                        raw_end=slot.raw_end,
-                        source_hash=slot.source_hash,
-                        block_id=block_id,
-                    )
-                )
     for node, attr, disposition, policy in attr_blocks:
         locator = f"{_node_locator(node)}/@{attr.name.lower()}"
         assert (
@@ -2002,6 +2114,7 @@ def plan_document_blocks(
         language=requested_language,
         namespace=namespace,
         max_chars=split_limit,
+        whole_literals=planner_version == BLOCK_PLANNER_V4,
     )
     blocks.sort(
         key=lambda block: (

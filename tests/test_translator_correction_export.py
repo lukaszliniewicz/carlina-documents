@@ -30,6 +30,7 @@ _TRANSLATOR = "iarf_assistant.addons.translator"
 _contract = import_module(f"{_TRANSLATOR}.block_contract")
 _corrections = import_module(f"{_TRANSLATOR}.source_plan_corrections")
 _export = import_module(f"{_TRANSLATOR}.block_export")
+_left_out = import_module(f"{_TRANSLATOR}.text_left_out")
 _trial = import_module(f"{_TRANSLATOR}.trial_render")
 _source = import_module("test_translator_empty_attribute_rendering")
 _source_plan = _source._plan
@@ -263,18 +264,32 @@ def test_excluding_the_block_that_stops_the_export_clears_the_notice(fixture_app
     project = _project("repair")
     _database_plan(
         project,
-        "<html><body><dl><dt>T</dt><dd>A<p>B</p>C</dd></dl><p>D</p></body></html>",
+        '<html><body><p>A</p><p>B <a href="//host/x">C</a></p><p>D</p></body></html>',
     )
     db.session.commit()
     _record, plan = _active(project)
-    assert project.settings[_trial.EXPORT_PROBLEM_SETTING]["blocks"] == [2]
+    assert _trial.EXPORT_PROBLEM_SETTING in project.settings
     _apply(
-        fixture_app, project, block_id=plan.blocks[3].id, action="exclude", key="other"
+        fixture_app, project, block_id=plan.blocks[2].id, action="exclude", key="other"
     )
     assert _trial.EXPORT_PROBLEM_SETTING in project.settings
     _record, plan = _active(project)
     _apply(fixture_app, project, block_id=plan.blocks[1].id, action="exclude", key="it")
     assert _trial.EXPORT_PROBLEM_SETTING not in project.settings
+
+
+@pytest.mark.usefixtures("fixture_app")
+def test_the_notice_of_untranslated_text_follows_a_correction(fixture_app):  # noqa: F811
+    project = _project("left-out")
+    _database_plan(
+        project,
+        '<html><body><p>A</p><p>B <i lang="la">Gallia est omnis</i></p></body></html>',
+    )
+    db.session.commit()
+    _record, plan = _active(project)
+    assert _left_out.TEXT_LEFT_OUT_SETTING in project.settings
+    _apply(fixture_app, project, block_id=plan.blocks[1].id, action="exclude", key="it")
+    assert _left_out.TEXT_LEFT_OUT_SETTING not in project.settings
 
 
 @pytest.mark.usefixtures("fixture_app")

@@ -5,7 +5,9 @@
   export let onReload = () => {};
   export let onKeep = () => {};
 
-  $: latestCandidateText = compactContentText(conflict?.block?.target?.editor?.content || "");
+  $: latest = conflict?.block?.target?.editor;
+  $: latestCandidateText = compactContentText(latest?.content || "");
+  $: latestFields = Array.isArray(latest?.fields) ? latest.fields : [];
 </script>
 
 {#if conflict}
@@ -14,6 +16,9 @@
       <strong>This block was changed elsewhere</strong>
       <p>Your unsaved text is still here. Choose which version to go on with before you save.</p>
       {#if latestCandidateText}<p class="latest-preview"><strong>Newer version:</strong> {latestCandidateText}</p>{/if}
+      {#each latestFields as field (field.name)}
+        <p class="latest-preview"><strong>Newer {String(field.name).replaceAll("_", " ")}:</strong> {field.value}</p>
+      {/each}
       {#if conflict.error}<p class="error-detail">{conflict.error}</p>{/if}
     </div>
     <div class="actions">

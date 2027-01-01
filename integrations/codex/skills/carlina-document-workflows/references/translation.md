@@ -128,6 +128,11 @@ Inspect job state on errors, stalled progress and completion; schema acceptance
 alone remains distinct from target activation. Compact window budgets expose
 actual block counts and frozen input/output limits for diagnosing small batches.
 
+After creating a project, read `export_problem` and `text_left_out` in its settings.
+The first names what would stop the export. The second says that much of the text
+would stay untranslated, usually because it is marked with the wrong language. Tell
+the user before translating.
+
 List numbers are structural source attributes, not translated prose. Preserve
 their protected representation and do not invent a new numbering sequence.
 When the source contains `mermaid-diagram-v1`, translate only the label/caption

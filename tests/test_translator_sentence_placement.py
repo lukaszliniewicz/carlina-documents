@@ -92,6 +92,11 @@ TITLE = "Czyta\u0142 <a>Eneid\u0119</a> codziennie."
             "Zmar\u0142 w Rzymie<a>{1}</a>, gdzie mieszka\u0142.",
             "Zmar\u0142 w Rzymie<a>{1}</a> i mia\u0142 1 syna, gdzie mieszka\u0142.",
         ),
+        # A word may end in a number, but the number of a note is no part of it.
+        ("See <a>Book</a> today.", "See <a>Book2</a> today."),
+        ("See <a><em>Book</em></a> today.", "See <a><em>Book2</em></a> today."),
+        ("A <em>word</em>.<a>{1}</a>", "A <em>word</em><a>{1}</a>."),
+        ("It has 5 m<sup>2</sup> now.", "It has 5 km<sup>2</sup> now."),
         # Fixed text stays whole while everything around it changes.
         (
             "Traktat {De anima} szczeg\u00f3\u0142owo wyja\u015bnia nauk\u0119 o duszy.",

@@ -21,7 +21,7 @@ from test_translator_empty_attribute_rendering import (
     compact_markup,
     target_rendering,
 )
-from test_translator_target_blocks import BlockContractError
+from test_translator_target_blocks import BLOCK_PLANNER_VERSION, BlockContractError
 
 from iarf_assistant.addons.doc_processor.semantic_document import (
     canonicalize_document_html,
@@ -37,6 +37,8 @@ from iarf_assistant.addons.translator.trial_render import (
     EXPORT_PROBLEM_SETTING,
     export_problem,
 )
+
+BLOCK_PLANNER_V3 = "document-block-planner-v3"
 
 
 def _database_plan(project, html):
@@ -250,8 +252,12 @@ def test_offsets_are_those_of_the_whole_normalized_text():
         assert ends == sorted(ends)
 
 
-def test_a_note_at_the_end_of_text_beside_a_nested_block():
-    plan = _plan("<dl><dt>T</dt><dd>Intro <em>here</em> tail <p>More.</p></dd></dl>")
+@pytest.mark.parametrize("version", [BLOCK_PLANNER_V3, BLOCK_PLANNER_VERSION])
+def test_a_note_at_the_end_of_text_beside_a_nested_block(version):
+    plan = _plan(
+        "<dl><dt>T</dt><dd>Intro <em>here</em> tail <p>More.</p></dd></dl>",
+        planner_version=version,
+    )
     block = next(block for block in plan.blocks if "tail" in block.projection)
     note = {
         "id": "note-1",
@@ -329,7 +335,7 @@ def test_a_large_book_builds_each_index_once(monkeypatch):
     ],
 )
 def test_the_trial_render_finds_what_stops_an_export(body, code, blocks):
-    problem = export_problem(_plan(body))
+    problem = export_problem(_plan(body, planner_version=BLOCK_PLANNER_V3))
     assert (problem and problem.code) == code
     assert (problem.block_orders if problem else ()) == blocks
 
@@ -338,12 +344,12 @@ def test_the_trial_render_finds_what_stops_an_export(body, code, blocks):
 def test_a_new_project_notes_what_would_stop_its_export():
     project = _project("trial")
     _database_plan(
-        project, "<html><body><dl><dt>T</dt><dd>A<p>B</p>C</dd></dl></body></html>"
+        project, '<html><body><p>A <a href="//host/x">link</a></p></body></html>'
     )
     noted = project.settings[EXPORT_PROBLEM_SETTING]
-    assert noted["code"] == "target-document-block-overlap"
-    assert noted["blocks"] == [2]
-    assert "before and after" in noted["message"]
+    assert noted["code"] == "target-document-validation"
+    assert noted["blocks"] == []
+    assert "would point to something" in noted["message"]
     assert project.settings["source_reference"]
 
     fine = _project("trial-fine")

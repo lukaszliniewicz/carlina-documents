@@ -903,6 +903,66 @@ def test_a_restored_note_finds_its_words_in_the_current_translation(app):
     assert restored["target_revision_id"] != note["target_revision_id"]
 
 
+def _retire_and_restore(project, note_id, actor, version, write=None):
+    def change(state: str, version: int):
+        return transition_reader_note(
+            project,
+            note_id,
+            expected_head_version=version,
+            next_state=state,
+            actor=actor,
+        )
+
+    retired = change("retired", version)
+    if write is not None:
+        write()
+    return change("active", retired["version"])
+
+
+def test_a_note_is_not_restored_to_a_place_that_nothing_shows(app):
+    project, actor, note, write = _target_note()
+    restored = _retire_and_restore(
+        project, note["id"], actor, 1, lambda: write("First Dao, then Dao.", 1)
+    )
+    assert restored["state"] == "needs_review"
+    # Asking again brings no evidence.
+    again = _retire_and_restore(project, note["id"], actor, restored["version"])
+    assert again["state"] == "needs_review"
+
+
+def test_a_lost_place_is_no_evidence_for_another_one(app):
+    project, actor, note, write = _target_note()
+    lost = write("Tao is a term.", 1)
+    restored = _retire_and_restore(
+        project,
+        note["id"],
+        actor,
+        lost["version"],
+        lambda: write("First Dao, then Dao.", 2),
+    )
+    assert restored["state"] == "needs_review"
+
+
+def test_a_restored_note_follows_its_words_when_an_earlier_one_goes(app):
+    project, actor, note, write = _target_note()
+    passage = (
+        "A sentence of more than forty characters leads to Dao, and one that is "
+        "as long comes after it. Dao."
+    )
+    shown = write(f"Dao. {passage}", 1)
+    placed = revise_reader_note(
+        project,
+        note["id"],
+        expected_head_version=shown["version"],
+        anchor={"kind": "target", "anchor_text": "Dao", "occurrence_index": 1},
+        actor=actor,
+    )
+    restored = _retire_and_restore(
+        project, note["id"], actor, placed["version"], lambda: write(passage, 2)
+    )
+    assert (restored["state"], restored["occurrence_index"]) == ("active", 0)
+
+
 def test_placing_a_note_again_ends_its_review(app):
     project, actor, note, write = _target_note()
     lost = write("Tao is a term.", 1)

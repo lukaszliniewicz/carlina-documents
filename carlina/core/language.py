@@ -110,7 +110,15 @@ def normalize_language_tag(value: str | None) -> str | None:
     return "-".join(normalized)
 
 
-__all__ = ["normalize_language_tag"]
+def language_name(tag: str | None) -> str:
+    """Return the English name of a language, or its tag if that is all we have."""
+
+    code = (normalize_language_tag(tag) or "und").split("-", 1)[0]
+    names = _LANGUAGE_NAMES.get(code.lower())
+    return names[0].title() if names else str(tag or "und")
+
+
+__all__ = ["language_name", "normalize_language_tag"]
 
 
 # --- Joining text that a physical page or column break split ---------------

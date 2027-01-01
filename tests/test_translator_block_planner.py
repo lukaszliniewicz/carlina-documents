@@ -78,12 +78,19 @@ def test_fixture_taxonomy_coverage_and_retry_stability() -> None:
     )
     assert first.to_dict() == second.to_dict()
     assert first.plan_hash == second.plan_hash
-    previous = plan_document_blocks(
-        _snapshot(html), project_id="project-1", source_language="en",
-        planner_version=translator_block_contract.BLOCK_PLANNER_V2,
-    )
-    assert previous.plan_hash == manifest["expected_plan_hash_v2"]
-    validate_canonical_plan(previous)
+    for version, name in (
+        (translator_block_contract.BLOCK_PLANNER_V2, "expected_plan_hash_v2"),
+        (translator_block_contract.BLOCK_PLANNER_V3, "expected_plan_hash_v3"),
+    ):
+        previous = plan_document_blocks(
+            _snapshot(html), project_id="project-1", source_language="en",
+            planner_version=version,
+        )
+        assert previous.plan_hash == manifest[name]
+        validate_canonical_plan(previous)
+    # A stored plan is rebuilt and compared. Never adapt a hash to new rules:
+    # add a planner version.
+    assert first.plan_hash == manifest["expected_plan_hash_v4"]
     assert legacy.plan_hash == manifest["expected_plan_hash_v1"]
     assert set(manifest["required_roles"]).issubset(
         {block.role for block in first.blocks}

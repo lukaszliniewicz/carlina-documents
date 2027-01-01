@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
+from bs4.element import ProcessingInstruction
 
 from carlina.core.semantic_diagrams import diagnose_mermaid_diagrams
 from carlina.core.semantic_html import (
@@ -472,6 +473,12 @@ def canonicalize_document_html(
     for comment in soup.find_all(string=lambda value: isinstance(value, Comment)):
         comment.extract()
         _diagnostic(diagnostics, "warning", "comment_removed")
+    # Some books have a mark such as ``<?pagebreak number="172"?>`` in their text.
+    for mark in soup.find_all(
+        string=lambda value: isinstance(value, ProcessingInstruction)
+    ):
+        mark.extract()
+        _diagnostic(diagnostics, "warning", "processing_instruction_removed")
     # Often a lost backslash: ``"\frac"`` in JSON is a form feed and "rac". The
     # checks below must see the text as it will be stored.
     controls = soup.find_all(string=CONTROL_CHARACTER_RE)

@@ -203,6 +203,17 @@ describe("TargetBlockCandidateEditor", () => {
     expect([startContainer.data, startOffset]).toEqual([" tail", 1]);
   });
 
+  it("keeps the selection when a format cannot be taken away", async () => {
+    const { surface } = await open("A <em>B</em> tail<lit r=\"1\">3</lit>");
+    select([surface.firstChild, 0], [surface.firstChild, 1]);
+    await fireEvent(surface, new InputEvent("beforeinput", { inputType: "insertFromDrop" }));
+    const word = surface.querySelector("em").firstChild;
+    select([word, 0], [word, 1]);
+    await fireEvent.keyDown(surface, { key: "i", ctrlKey: true });
+    expect(surface.querySelector("em").textContent).toBe("B");
+    expect(window.getSelection().toString()).toBe("B");
+  });
+
   it("does not count the place of an empty element as part of a note's words", async () => {
     const onAddNote = vi.fn();
     const words = ["x".repeat(80), "y".repeat(80)];

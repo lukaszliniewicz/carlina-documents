@@ -210,6 +210,7 @@
       return;
     }
     const selection = window.getSelection();
+    selectionBeforeEdit = selectionOffsets(editorElement);
     const existing = matchingFormatAncestor(range, tag);
     if (existing) {
       unwrapElement(existing);
@@ -233,6 +234,7 @@
       ? range.commonAncestorContainer
       : range.commonAncestorContainer.parentElement;
     if (parent?.closest?.("lit")) return;
+    selectionBeforeEdit = selectionOffsets(editorElement);
     const normalized = String(value || "").replace(/\s*\r?\n+\s*/g, " ");
     if (editNeedsCare(editorElement, range, sourceEditor?.content || "")) {
       replaceSelectedWords(range, normalized);

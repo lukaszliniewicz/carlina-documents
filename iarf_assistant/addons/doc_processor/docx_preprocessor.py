@@ -199,6 +199,13 @@ def preprocess_html_for_docx(
     soup = BeautifulSoup(html_content, "html.parser")
     # Pandoc has no ruby model and would run base and reading together.
     flatten_ruby_for_text_formats(soup)
+    # Nor does it know hidden text, such as the number in a page mark. Hidden
+    # blocks stay, because books keep their notes in them, and so does the number
+    # of a note, which Word writes itself.
+    for hidden in soup.select("span[hidden], span.hidden, a[hidden], a.hidden"):
+        for text in hidden.find_all(string=True):
+            if not any(map(is_doc_noteref, text.parents)):
+                text.extract()
 
     if str(doc_file_path or "").lower().endswith(".pdf"):
         from .parsers.pdf_utils import remove_source_toc_blocks

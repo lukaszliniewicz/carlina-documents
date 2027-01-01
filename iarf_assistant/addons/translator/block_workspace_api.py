@@ -99,6 +99,7 @@ from .translation_units import (
     TRANSLATION_UNIT_MODE_ALIGNED_SENTENCES,
     normalize_translation_unit_mode,
 )
+from .text_left_out import TEXT_LEFT_OUT_SETTING
 from .trial_render import EXPORT_PROBLEM_SETTING
 
 WORKSPACE_CONTRACT = "translator-block-workspace-v5"
@@ -359,18 +360,16 @@ def _safe_operation(operation: Any) -> dict[str, Any]:
 
 
 def _safe_project(project: Any) -> dict[str, Any]:
-    settings = getattr(project, "settings", None)
+    raw = getattr(project, "settings", None)
+    settings = raw if isinstance(raw, Mapping) else {}
     return {
         "id": project.id,
         "name": project.name,
         "source_lang": project.source_lang,
         "target_lang": project.target_lang,
         "engine_contract": DOCUMENT_BLOCK_ENGINE_CONTRACT,
-        "export_problem": (
-            settings.get(EXPORT_PROBLEM_SETTING)
-            if isinstance(settings, Mapping)
-            else None
-        ),
+        "export_problem": settings.get(EXPORT_PROBLEM_SETTING),
+        "text_left_out": settings.get(TEXT_LEFT_OUT_SETTING),
     }
 
 

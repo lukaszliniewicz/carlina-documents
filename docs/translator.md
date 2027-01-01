@@ -789,9 +789,10 @@ One document-block operation follows this order:
    project is created all the same. The notice goes when a correction solves the
    problem.
 
-   An element with text of its own beside a nested block, such as
-   `<dd>Intro<p>More.</p></dd>`, is rebuilt from the text it owns. Text on both
-   sides of the nested block cannot be placed yet. Unusual lists, tables and figures,
+   Projects planned before version 4 (see [Blocks](#blocks)) can have a block that
+   holds another one, such as `<dd>Intro<p>More.</p></dd>`. It is rebuilt from the
+   text it owns, and text on both sides of the nested block cannot be placed.
+   Unusual lists, tables and figures,
    and a table or label attribute that names a missing element, do not stop an export
    if the source document has them as well. Dead links, note references without their
    note, duplicate ids and unsafe addresses always do, because every format refuses
@@ -815,17 +816,55 @@ description response channel; the
 [EPUB contract](epub-export.md#structure-and-accessibility) governs projection
 and human review.
 
+### Blocks
+
+`text_units.py` cuts a new project's document into blocks (planner version 4). A
+block is a run of text and inline elements. Every other element starts a new one, so
+text before and after a nested list gives two blocks, and quotations, addresses and
+code keep their shape. Empty anchors, page marks and pictures do not divide a
+sentence; at the edge of a block they stay in the source and are not shown.
+
+- **Fixed text:** code, note marks, printed page numbers, templates such as
+  `{{name}}` and equations in `\(…\)` or `\[…\]`, each as one piece. Text that
+  consists only of an equation and its number gives no block. An equation with words,
+  such as `\text{Profit}`, is ordinary text. A class such as `pagebreak` marks a page
+  number only if the text looks like one, because it can also begin a chapter.
+- **Ordinary text:** spaces of every kind, and the dates in `<time>`. `abbr` on a
+  table cell and `summary` on a table are translated like other labels. So are words
+  with `aria-hidden`, which a reader sees.
+- **Hidden text:** it is not shown to a translator and returns to its place, such as
+  the number in a page mark. Symbols with `aria-hidden` and the drawn form of a
+  formula are treated in the same way.
+- **Other languages:** a passage marked with another language stays as it is. Codes
+  are compared by language (`deu` is `de`, `nb` is `no`), and the mark on a whole
+  document, an EPUB chapter or the notes is ignored, because it is often a leftover
+  of the program that made the file. A label such as `title` stays too if the words below it do.
+  With an unknown source language (`und`) all text is translated.
+
+If at least a tenth of the text would stay untranslated because of such a mark,
+because it is hidden or because it is set as code, the project settings get
+`text_left_out` (`reason`, `percent` and `message`, without any words of the
+document), which the workspace shows.
+
+A stored plan is rebuilt with the version that made it and compared, so the rules of
+a version never change. Existing projects keep theirs. An earlier release cannot open
+a project that was created with version 4.
+
 An inline `img` inside a prose block is not part of the writable block
 content: translators see only its alt text, so a target never records where
 the image belongs. Complete-document preview and every export restore each
 such image once. A translated alt text replaces the source alt and takes the
 target `lang` and `xml:lang`, as standalone accessibility attributes do; an
-untranslated alt keeps its source attributes. Images inside content the
-planner excludes, such as a hidden container, running marginalia or ruby
-readings, stay excluded with it. An image's own `hidden` or `aria-hidden`
-does not exclude it: a decorative `aria-hidden` image is still visible, so it
-is restored with its attributes intact. Other unprotected void elements, such
-as `hr`, are not restored.
+untranslated alt keeps its source attributes. Images inside running marginalia
+or ruby readings stay excluded with them, and those in hidden text return with
+it. An image's own `hidden` or `aria-hidden` does not exclude it: a decorative
+`aria-hidden` image is still visible, so it is restored with its attributes
+intact. Empty inline elements that no block owns, such as a page mark between two
+merged paragraphs, are restored in the same way. An `hr` inside a paragraph of an
+older plan is not.
+
+An element around translated text, such as a chapter, gets the language of the
+translation if it was marked with the source language.
 
 Placement is exact when the target text equals the source text. Otherwise an
 image at the start or end of its run of text stays against the neighbouring

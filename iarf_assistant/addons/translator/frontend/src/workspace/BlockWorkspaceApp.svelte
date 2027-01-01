@@ -2038,6 +2038,7 @@
   $: cancellationRequested = ["cancel_requested", "cancelling"].includes(operationState);
   $: ownerAccess = accessRole === "owner";
   $: exportProblem = workspaceProject.export_problem || null;
+  $: textLeftOut = workspaceProject.text_left_out || null;
   $: reviewerAccess = accessRole === "reviewer";
   $: viewerAccess = accessRole === "viewer";
   $: settingsAllowed = ownerAccess && !operationActive && !exportBusy && !settingsBusy;
@@ -2203,6 +2204,15 @@
             {:else}
               Correct the document and create a new translation from it.
             {/if}
+          </p>
+        </div>
+      {/if}
+
+      {#if ownerAccess && textLeftOut}
+        <div class="alert warning" role="status">
+          <p>
+            <strong>Part of the text stays untranslated.</strong>
+            {textLeftOut.message}
           </p>
         </div>
       {/if}

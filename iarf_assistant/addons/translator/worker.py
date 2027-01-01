@@ -64,6 +64,7 @@ from .export_cover import resolve_export_cover_path
 from .mcp_exports import completed_export_delivery
 from . import scholarly_review
 from .source_providers import resolve_capability_provider
+from .text_left_out import text_left_out
 from .trial_render import assembly_message
 from iarf_assistant.addons.translator.operations import (
     TranslationOperationCancellation,
@@ -1849,12 +1850,18 @@ def plan_document_blocks(payload: dict, task_queue, job_id: str):
     block_count = len(plan.blocks)
     anchor_count = sum(len(block.anchors) for block in plan.blocks)
     if block_count < 1:
+        left_out = text_left_out(plan)
         return _finish(
             operation,
             task_queue,
             job_id,
             "failed",
-            message="No meaningful document blocks were found.",
+            message=" ".join(
+                [
+                    "This document has no text to translate.",
+                    *([left_out.message] if left_out else []),
+                ]
+            ),
             result={"blocks": 0, "anchors": anchor_count, "plan_id": plan_record.id},
             error_code="ingestion_empty",
         )

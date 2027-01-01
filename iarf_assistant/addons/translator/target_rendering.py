@@ -26,6 +26,7 @@ from carlina.core.semantic_html import (
 from carlina.core.semantic_images import diagnose_image_descriptions
 
 from .block_contract import (
+    BLOCK_PLANNER_V4,
     CORRECTED_BLOCK_PLANNER_VERSION,
     BlockContractError,
     ProtectedInlineToken,
@@ -52,6 +53,7 @@ from .block_planner import (
     _Text,
 )
 from .source_indexes import shared_source_indexes
+from .source_language import primary_language
 from .source_plan_corrections import corrected_exclusions
 from .target_contract import (
     TargetBlockCandidate,
@@ -60,6 +62,7 @@ from .target_contract import (
     token_map,
 )
 from .target_validation import TargetValidationFinding, require_valid_target_candidate
+from .text_units import exclusion_reason, goes_back_whole, is_blank, is_foreign
 
 TARGET_SEMANTIC_VALIDATOR_VERSION = "target-semantic-document-v1"
 _OPEN_TAG_RE = re.compile(r"<\s*([A-Za-z][A-Za-z0-9:_-]*)\b[^>]*>")
@@ -874,7 +877,26 @@ def render_target_block_fragment(
             )
         )
     rendered = _apply_replacements(fragment, replacements)
+    if _has_no_element(plan, block):
+        return rendered
     return _derive_outer_language(rendered, target_language)
+
+
+def _has_no_element(plan: TranslationSourcePlan, block: TranslationBlock) -> bool:
+    """Say whether a unit is a run of text beside others in the same element.
+
+    The first tag in it is then a part of the text, and keeps its own language.
+    Older plans marked it. Their stored fragments are compared with this output.
+    """
+
+    return _has_text_units(plan) and "/direct_prose()[" in block.locator
+
+
+def _has_text_units(plan: TranslationSourcePlan) -> bool:
+    """Say whether the plan follows the rules of ``text_units``, not older ones."""
+
+    version = plan.planner_settings.get("base_planner_version", plan.planner_version)
+    return version == BLOCK_PLANNER_V4
 
 
 def _unowned_object_spans(
@@ -890,8 +912,13 @@ def _unowned_object_spans(
     for object_start, object_end in spans[bisect_left(spans, (start, start)) :]:
         if object_start >= end:
             break
-        if object_end <= end and object_start not in token_starts:
+        if (
+            start <= object_start
+            and object_end <= end
+            and object_start not in token_starts
+        ):
             result.append((object_start, object_end))
+            start = object_end  # What is inside goes with it.
     return result
 
 
@@ -942,21 +969,42 @@ def _translated_opening_tag(
     )
 
 
-def _inline_object_spans(nodes: Sequence[_Node]) -> tuple[tuple[int, int], ...]:
-    """Source spans of inline images that a target core may have to restore.
+def _inline_object_spans(
+    nodes: Sequence[_Node], *, text_units: bool
+) -> tuple[tuple[int, int], ...]:
+    """Source spans of inline elements that a target core may have to restore.
 
-    An image inside content the planner leaves out (a hidden container,
-    running marginalia, ruby readings) stays out with it. Only ancestors
-    count: an image's own ``hidden`` or ``aria-hidden`` travels with its
-    restored markup, and an ``aria-hidden`` image is still visible.
+    These are images, and elements without any text that a reader sees, such as
+    the mark of a printed page at the start of a paragraph that was merged with
+    the one before it. What stands inside content the planner leaves out (a hidden
+    container, running marginalia, ruby readings) stays out with it. Only
+    ancestors count: an image's own ``hidden`` or ``aria-hidden`` travels with
+    its restored markup, and an ``aria-hidden`` image is still visible. The rules
+    are those of the plan, or an image would return without the text around it.
     """
 
+    reason = exclusion_reason if text_units else _exclusion_reason
     return tuple(
         sorted(
-            (node.start, node.start_tag_end)
+            (node.start, node.end or node.start_tag_end)
             for node in nodes
-            if node.tag in _INLINE_OBJECT_TAGS
-            and _exclusion_reason(node.parent) is None
+            if _is_empty_inline(node) and reason(node.parent) is None
+        )
+    )
+
+
+def _is_empty_inline(node: _Node) -> bool:
+    return (
+        node.tag in _INLINE_OBJECT_TAGS
+        or goes_back_whole(node)
+        or (
+            node.tag in _INLINE
+            and all(
+                _is_empty_inline(child)
+                if isinstance(child, _Node)
+                else is_blank(child.raw)
+                for child in node.children
+            )
         )
     )
 
@@ -1437,11 +1485,12 @@ def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int |
     return raw_end
 
 
-def _block_end_insertion_point(fragment: str) -> int:
-    """Choose a deterministic end-of-block insertion point."""
+def _block_end_insertion_point(fragment: str, *, is_element: bool) -> int:
+    """Return where the text of a block ends, inside the element that holds it."""
 
-    closing_tags = list(re.finditer(r"</\s*[A-Za-z][A-Za-z0-9:_-]*\s*>", fragment))
-    return closing_tags[-1].start() if closing_tags else len(fragment)
+    text = fragment.rstrip()
+    closing_tag = re.search(r"</[^<>]*>\Z", text) if is_element else None
+    return closing_tag.start() if closing_tag else len(text)
 
 
 def _without_controls(document: str) -> str:
@@ -1671,7 +1720,9 @@ def _render_target_document(
     if _overlapping_ids(replacement_spans):
         raise BlockContractError("target-document-block-overlap")
     source_nodes = _source_nodes(plan)
-    object_spans = _inline_object_spans(source_nodes)
+    object_spans = _inline_object_spans(
+        source_nodes, text_units=_has_text_units(plan)
+    )
     consumed_attribute_blocks: set[str] = set()
     replacements: list[tuple[int, int, str]] = []
     note_endnotes: list[
@@ -1789,10 +1840,10 @@ def _render_target_document(
             elif note.anchor_kind == "target":
                 end = _reader_target_anchor_end(fragment, note)
             if end is None:
-                end = (
-                    len(fragment.rstrip())
-                    if nested_blocks[block.id]  # Its text, without the element.
-                    else _block_end_insertion_point(fragment)
+                end = _block_end_insertion_point(
+                    fragment,
+                    is_element=not nested_blocks[block.id]
+                    and "/direct_prose()[" not in block.locator,
                 )
             reference = (
                 f'<a id="{html.escape(reference_id, quote=True)}" '
@@ -1816,6 +1867,15 @@ def _render_target_document(
             candidates_by_block,
             target_language,
             source_nodes=source_nodes,
+        )
+    )
+    replacements.extend(
+        _container_languages(
+            source_nodes,
+            replacements,
+            plan.source_language,
+            target_language,
+            text_units=_has_text_units(plan),
         )
     )
     exclusions = corrected_exclusions(plan)
@@ -2092,6 +2152,48 @@ def _render_standalone_attribute_opening_tags(
             )
         )
     return rendered
+
+
+def _container_languages(
+    source_nodes: Sequence[_Node],
+    replacements: Sequence[tuple[int, int, str]],
+    source_language: str,
+    target_language: str,
+    *,
+    text_units: bool,
+) -> list[tuple[int, int, str]]:
+    """Mark what holds translated text, such as a chapter, with its new language.
+
+    A passage in another language keeps its mark. The mark of a whole chapter is
+    often wrong, and a plan that did not trust it has translated the chapter.
+    """
+
+    spans = sorted((start, end) for start, end, _value in replacements)
+    result: list[tuple[int, int, str]] = []
+    for node in source_nodes:
+        index = bisect_left(spans, (node.start_tag_end, 0))
+        if (
+            index == len(spans)
+            or spans[index][1] > (node.end or node.start_tag_end)
+            or (index and spans[index - 1][1] > node.start)
+        ):
+            continue  # It holds no translation, or a translation rewrites it.
+        for attr in node.attrs:
+            if (
+                attr.name.lower() in {"lang", "xml:lang"}
+                and attr.value
+                and attr.value_start is not None
+                and attr.value_end is not None
+                and (
+                    not is_foreign(node, source_language)
+                    if text_units
+                    else primary_language(attr.value)
+                    == primary_language(source_language)
+                )
+            ):
+                value = html.escape(target_language, quote=True)
+                result.append((attr.value_start, attr.value_end, value))
+    return result
 
 
 __all__ = [

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -803,46 +804,31 @@ def test_v6_writable_source_requests_study_annotations_with_six_note_cap(app):
     assert "citation IDs and provenance remain separate" in instruction
 
 
-def test_writable_source_references_structural_whitespace_without_exposing_policy(app):
+def test_writable_source_holds_the_space_between_two_elements_as_text(app):
     _project, plan, record, _operation = _state(
-        "<html><body><p>One<span> </span>two.</p></body></html>"
+        "<html><body><p><em>One</em> <em>two</em>.</p></body></html>"
     )
-    structural_slot_ids = {
-        slot.id
-        for block in plan.blocks
-        for slot in block.slots
-        if slot.disposition == "structural-only"
-    }
-    assert structural_slot_ids
-    window = _window(plan)
     writable = build_required_slots(
         plan=plan,
         source_plan_id=record.id,
-        window=window,
+        window=_window(plan),
         frozen_config=_config(plan, record, _profile()),
     )[-1]
     payload = __import__("json").loads(writable.content)
-    templates = [item["candidate_template"] for item in payload["blocks"]]
-    emitted_reference_ids = {
-        part.get("token_id") or part.get("literal_slot_id")
-        for template in templates
-        for part in template["parts"]
-        if part["kind"] != "text"
-    }
-    assert structural_slot_ids <= emitted_reference_ids
+    (template,) = [item["candidate_template"] for item in payload["blocks"]]
+    texts = [part["text"] for part in template["parts"] if part["kind"] == "text"]
+    assert texts == ["One", " ", "two", "."]
     assert "structural-only" not in writable.content
-    candidates = {
-        template["block_id"]: normalize_target_candidate(template)
-        for template in templates
-    }
+    assert "inline-space" not in writable.content
     rendered = render_target_document(
         plan,
         record.id,
-        candidates,
+        {template["block_id"]: normalize_target_candidate(template)},
         target_language="pl",
     )
-    assert ">One<span" in rendered
-    assert "> </span>two." in rendered
+    assert re.sub(r' (?:xml:)?lang="pl"', "", rendered).count(
+        "<p><em>One</em> <em>two</em>.</p>"
+    )
 
 
 def test_mermaid_labels_translate_while_code_and_identity_remain_literal(app):

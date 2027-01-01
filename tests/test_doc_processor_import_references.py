@@ -269,6 +269,16 @@ def test_a_dead_link_of_an_fb2_book_becomes_text(tmp_path):
     assert [item.code for item in repairs] == ["dead_link_removed"]
 
 
+def test_an_instruction_for_a_program_does_not_stay_in_the_text():
+    """The Translator refused a whole book because of one."""
+
+    result = _semantic.canonicalize_document_html(
+        '<main><p>One <?pagebreak number="172"?>two.</p></main>', user_id=1
+    )
+    assert result.html == "<main><p>One two.</p></main>"
+    assert not result.errors
+
+
 def test_a_lost_picture_with_a_tab_in_its_name_is_listed(tmp_path):
     path = tmp_path / "book.fb2"
     path.write_text(
