@@ -12,6 +12,7 @@ from typing import Any
 
 from flask import current_app
 
+from carlina.core.file_names import is_safe_file_name
 from carlina.core.windows_artifacts import (
     WindowsArtifactDirectory,
     WindowsArtifactError,
@@ -23,7 +24,6 @@ EXPORT_FORMATS = frozenset({"epub", "docx", "html", "pdf"})
 MAX_EXPORT_CHUNK_BYTES = 65_536
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _SAFE_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-_SAFE_FILENAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,254}\Z", re.ASCII)
 _SAFE_OPERATION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
 _ARTIFACT_FIELDS = frozenset(
     {
@@ -250,7 +250,8 @@ def _delivery_path(
         or raw_path != str(path)
         or str(path.parent) != str(expected_dir)
         or path.name != name
-        or _SAFE_FILENAME_RE.fullmatch(name) is None
+        or name.startswith(".")
+        or not is_safe_file_name(name)
         or not name.endswith(f".{export_format}")
     ):
         raise _invalid(
@@ -351,7 +352,7 @@ def _recover_legacy_delivery(
             for name in names
             if not name.startswith(".") and name.endswith(f".{export_format}")
         ]
-        if len(candidates) != 1 or _SAFE_FILENAME_RE.fullmatch(candidates[0]) is None:
+        if len(candidates) != 1 or not is_safe_file_name(candidates[0]):
             raise _invalid(
                 "artifact_invalid", "The export file cannot be identified safely."
             )

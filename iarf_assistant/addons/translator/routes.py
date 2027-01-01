@@ -26,8 +26,8 @@ from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_required
 from sqlalchemy import func, inspect
 from sqlalchemy.orm.attributes import flag_modified
-from werkzeug.utils import secure_filename
 
+from carlina.core.file_names import attachment_headers, safe_stem, stored_file_name
 from carlina.core.language import normalize_language_tag
 from carlina.core.semantic_html import SAFE_LANGUAGE_RE
 from carlina.core.tool_risk import tool_is_read_only
@@ -4918,9 +4918,7 @@ def download_project_job_result(project_id, job_id):
     return send_file(
         resolved_path,
         as_attachment=True,
-        download_name=secure_filename(
-            str(result.get("download_name") or resolved_path.name)
-        )
+        download_name=stored_file_name(result.get("download_name"))
         or resolved_path.name,
         mimetype=result.get("mimetype"),
     )
@@ -5488,9 +5486,9 @@ def export_project(project_id):
         )
 
     try:
-        safe_name = secure_filename(g.project.name.replace(" ", "_"))
-        if not safe_name:
-            safe_name = "translated_document"
+        safe_name = safe_stem(
+            g.project.name.replace(" ", "_"), "translated_document"
+        )
 
         if export_format in subtitle_export_formats:
             if _project_source_type(g.project) != "subtitle_studio":
@@ -5517,7 +5515,7 @@ def export_project(project_id):
             return Response(
                 body,
                 mimetype=mimetype,
-                headers={"Content-disposition": f'attachment; filename="{filename}"'},
+                headers=attachment_headers(filename),
             )
 
         if export_format == "html":
@@ -5525,9 +5523,7 @@ def export_project(project_id):
             return Response(
                 final_html,
                 mimetype="text/html",
-                headers={
-                    "Content-disposition": f'attachment; filename="{safe_name}.html"'
-                },
+                headers=attachment_headers(f"{safe_name}.html"),
             )
 
         if export_format not in {"docx", "epub", "plain"}:

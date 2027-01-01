@@ -22,8 +22,8 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy import update
 from sqlalchemy.orm.attributes import flag_modified
-from werkzeug.utils import secure_filename
 
+from carlina.core.file_names import stored_file_name
 from carlina.core.utc import as_utc, utc_now
 from iarf_assistant.core.model_router import ModelRouter
 from iarf_assistant.core.upload_paths import (
@@ -39,6 +39,7 @@ from ...core.executor_profile import (
     require_executor_profile,
 )
 from .api_client import DocProcessorClient
+from .batching import bind_document_batches, normalize_document_batch_plan
 from .document_runs import (
     FINISHED,
     READ_BY_PROVIDER,
@@ -59,6 +60,13 @@ from .knowledge_adapter import ensure_processed_document_source
 from .mcp_settings import DocumentSettings, document_settings_to_dict
 from .metadata_service import initialize_document_metadata
 from .models import ProcessedDocument
+from .page_selection import (
+    PageSelectionError,
+    checked_page_range,
+    page_indexes_from_numbers,
+    parse_page_indexes,
+    selected_pages,
+)
 from .parsers.semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_SETTING,
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
@@ -145,8 +153,10 @@ _ENGINE_OPTION_KEYS = frozenset(
 )
 _PUBLIC_PDF_OPTION_KEYS = _PDF_OPTION_KEYS - {
     "evaluate_pdf",
+    "excluded_pages",
     "metadata_exclude_flagged_pages",
 }
+_PAGE_CHOICES = ("page_range", "excluded_pages")
 _PUBLIC_ENGINE_OPTION_KEYS = _ENGINE_OPTION_KEYS
 _ACTIVE_DOCUMENT_STATUSES = frozenset(
     {"processing", "preparing_crop_review", "pausing", "suspended"}
@@ -222,6 +232,13 @@ def _safe_setting_input(
                 for error in errors
             }
         )
+        replaced = next(
+            (error["msg"] for error in errors if "was replaced by" in error["msg"]), ""
+        )
+        if replaced:
+            raise DocProcessorMcpServiceError(
+                replaced.removeprefix("Value error, "), code="invalid_settings"
+            ) from exc
         unknown = any(error.get("type") == "extra_forbidden" for error in errors)
         prefix = (
             "Unknown document setting field(s)"
@@ -231,6 +248,25 @@ def _safe_setting_input(
         raise DocProcessorMcpServiceError(
             f"{prefix}: {', '.join(paths)}.", code="invalid_settings"
         ) from exc
+
+
+def _entered_pdf_options(
+    incoming: Mapping[str, Any], *, is_new: bool
+) -> dict[str, Any]:
+    """Turn the PDF options of a caller into the stored ones."""
+
+    options = incoming.get("pdf_options")
+    entered = dict(options) if isinstance(options, Mapping) else {}
+    if "exclude_page_numbers" in entered:
+        entered["excluded_pages"] = page_indexes_from_numbers(
+            entered.pop("exclude_page_numbers"), "exclude_page_numbers"
+        )
+    if "page_range" in entered:
+        entered["page_range"] = checked_page_range(entered["page_range"])
+    if (is_new or "removehf" in entered) and entered.get("removehf") is None:
+        # As in the web form: kept headers would also keep pages from being joined.
+        entered["removehf"] = True
+    return entered
 
 
 def _engine_options(engine_id: str, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -423,11 +459,10 @@ class DocProcessorMcpService:
         if profile_override:
             seed.pop("processing_profile", None)
         seed.update(incoming)
-        if isinstance(incoming.get("pdf_options"), Mapping):
-            seed["pdf_options"] = {
-                **dict(previous.get("pdf_options") or {}),
-                **dict(incoming["pdf_options"]),
-            }
+        seed["pdf_options"] = {
+            **dict(previous.get("pdf_options") or {}),
+            **_entered_pdf_options(incoming, is_new=stored is None),
+        }
         effective_engine = self._resolve_engine(filename, seed, requested)
         models_changed = any(
             key in incoming for key in ("parsing_model", "metadata_model")
@@ -540,6 +575,42 @@ class DocProcessorMcpService:
             except Exception:  # noqa: BLE001 - optional inspection is best effort
                 return None
 
+    def _checked_pdf_options(
+        self,
+        source: Path,
+        settings: Mapping[str, Any],
+        batch_plan: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Return the PDF options of a new run, or refuse the pages they choose.
+
+        A PDF that cannot be opened is left to the run, which reports it.
+        """
+
+        options = dict(settings.get("pdf_options") or {})
+        chosen = options.get("page_range") or options.get("excluded_pages")
+        if source.suffix.lower() != ".pdf" or not (chosen or batch_plan):
+            return options
+        total_pages = self._pdf_page_count(source)
+        if not total_pages:
+            return options
+        try:
+            pages = selected_pages(options, total_pages)
+        except PageSelectionError as exc:
+            raise DocProcessorMcpServiceError(
+                str(exc), code="invalid_page_selection"
+            ) from exc
+        if batch_plan is not None:
+            try:
+                bind_document_batches(batch_plan, pages)
+            except ValueError as exc:
+                raise DocProcessorMcpServiceError(
+                    f"{exc} This PDF has {total_pages} page(s).",
+                    code="invalid_batch_plan",
+                ) from exc
+        if options.get("page_range"):
+            options["page_range"] = checked_page_range(options["page_range"])
+        return options
+
     def _source_descriptor(self, document: ProcessedDocument) -> dict[str, Any]:
         """Return safe source facts without exposing the stored path."""
 
@@ -589,6 +660,8 @@ class DocProcessorMcpService:
             ):
                 if canonical not in pdf_projection and legacy in pdf_options:
                     pdf_projection[canonical] = deepcopy(pdf_options[legacy])
+            if excluded := parse_page_indexes(pdf_options.get("excluded_pages")):
+                pdf_projection["exclude_page_numbers"] = [page + 1 for page in excluded]
             if pdf_projection:
                 projected["pdf_options"] = pdf_projection
 
@@ -950,11 +1023,7 @@ class DocProcessorMcpService:
         settings: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         source = self._source_file(source_path)
-        safe_filename = secure_filename(source.name)
-        if not safe_filename:
-            raise DocProcessorMcpServiceError(
-                "Source filename is not usable.", code="invalid_source"
-            )
+        safe_filename = stored_file_name(source.name)
         if Path(safe_filename).suffix.lower() not in SUPPORTED_DOCUMENT_EXTENSIONS:
             raise DocProcessorMcpServiceError(
                 "Unsupported document type.", code="unsupported_type"
@@ -972,8 +1041,13 @@ class DocProcessorMcpService:
 
         try:
             effective_settings = self._build_settings(source.name, settings)
+            self._checked_pdf_options(source, effective_settings)
         except DocProcessorMcpServiceError:
             raise
+        except PageSelectionError as exc:
+            raise DocProcessorMcpServiceError(
+                str(exc), code="invalid_page_selection"
+            ) from exc
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
             raise DocProcessorMcpServiceError(
                 "Document settings are invalid.", code="invalid_settings"
@@ -1035,8 +1109,18 @@ class DocProcessorMcpService:
                 settings,
                 stored=document.settings,
             )
+            before, after = (
+                [(found.get("pdf_options") or {}).get(key) for key in _PAGE_CHOICES]
+                for found in (document.settings or {}, effective_settings)
+            )
+            if before != after:
+                self._checked_pdf_options(source, effective_settings)
         except DocProcessorMcpServiceError:
             raise
+        except PageSelectionError as exc:
+            raise DocProcessorMcpServiceError(
+                str(exc), code="invalid_page_selection"
+            ) from exc
         except (LookupError, RuntimeError, TypeError, ValueError) as exc:
             raise DocProcessorMcpServiceError(
                 "Document settings are invalid.", code="invalid_settings"
@@ -1148,17 +1232,8 @@ class DocProcessorMcpService:
         page_count = self._source_descriptor(document).get("page_count")
         if not isinstance(page_count, int) or page_count < 1:
             return
-        excluded = options.get("excluded_pages") or []
-        values = excluded if isinstance(excluded, list) else str(excluded).split(",")
-        excluded_indexes = set()
-        for value in values:
-            try:
-                index = int(value)
-            except (TypeError, ValueError):
-                continue
-            if 0 <= index < page_count:
-                excluded_indexes.add(index)
-        available_pages = page_count - len(excluded_indexes)
+        excluded = parse_page_indexes(options.get("excluded_pages"))
+        available_pages = page_count - sum(page < page_count for page in excluded)
         start_pages = max(1, int(options.get("metadata_pages", 20) or 20))
         end_pages = max(0, int(options.get("metadata_end_pages", 0) or 0))
         image_count = min(available_pages, start_pages + end_pages)
@@ -1244,8 +1319,6 @@ class DocProcessorMcpService:
                     code="missing_batch_plan",
                 )
             try:
-                from .batching import normalize_document_batch_plan
-
                 batch_plan = normalize_document_batch_plan(batch_plan)
             except (TypeError, ValueError) as exc:
                 raise DocProcessorMcpServiceError(
@@ -1261,6 +1334,13 @@ class DocProcessorMcpService:
 
         previous_status = str(document.status or "created")
         settings = dict(document.settings or {})
+        if document.status != "reviewing_images" and (
+            normalized_mode == "passive" or not settings.get("pdf_state")
+        ):
+            # Pages that were read already stay as they were chosen.
+            settings["pdf_options"] = self._checked_pdf_options(
+                source, settings, batch_plan
+            )
         previous_execution_id = str(
             settings.get("mcp_execution_id") or settings.get("mcp_last_execution_id") or ""
         ).strip()

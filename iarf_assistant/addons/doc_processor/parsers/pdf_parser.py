@@ -68,6 +68,12 @@ from ..batching import (
 from ..metadata_service import normalize_document_metadata_payload
 from ..cover_candidate import metadata_schema_with_cover_candidate
 from ..note_arrangement import metadata_schema_with_note_arrangement, note_arrangement_enabled
+from ..page_selection import (
+    counts_excluded_pages,
+    crop_sides,
+    parse_page_indexes,
+    parse_page_range,
+)
 from ..page_batch_response import (
     PageBatchValidationError,
     batch_validation_reason,
@@ -733,86 +739,26 @@ class PdfParser(PdfImageRenderer):
             )
             self.settings["document_metadata"] = self.document_metadata
 
-    def _parse_page_range(self, range_str: str, total_pages: int) -> set[int]:
-        pages = set()
-
-        for part in range_str.split(","):
-            part = part.strip()
-            if not part:
-                continue
-
-            if "-" in part:
-                try:
-                    start, end = map(int, part.split("-"))
-                    start = max(1, start)
-                    end = min(total_pages, end)
-                    if start <= end:
-                        pages.update(range(start - 1, end))
-                except ValueError:
-                    pass
-            else:
-                try:
-                    val = int(part)
-                    if 1 <= val <= total_pages:
-                        pages.add(val - 1)
-                except ValueError:
-                    pass
-
-        return pages if pages else set(range(total_pages))
-
-    def _parse_page_index_list(self, value) -> list[int]:
-        if value is None:
-            return []
-
-        raw_values = (
-            value if isinstance(value, (list, tuple, set)) else str(value).split(",")
-        )
-        page_indices = set()
-        for raw_value in raw_values:
-            try:
-                page_index = int(raw_value)
-            except TypeError, ValueError:
-                continue
-
-            if page_index >= 0:
-                page_indices.add(page_index)
-
-        return sorted(page_indices)
-
     def _normalize_first_page_side(self, value: str | None) -> str:
         return "left" if str(value or "").lower() == "left" else "right"
 
     def _get_excluded_pages(self, total_pages: int) -> set[int]:
-        pdf_opts = self.settings.get("pdf_options", {})
-        return {
-            page_index
-            for page_index in self._parse_page_index_list(
-                pdf_opts.get("excluded_pages")
-            )
-            if 0 <= page_index < total_pages
-        }
+        excluded = self.settings.get("pdf_options", {}).get("excluded_pages")
+        return {page for page in parse_page_indexes(excluded) if page < total_pages}
 
     def _build_page_side_map(
-        self, included_pages: list[int], parity_pages: list[int] | None = None
+        self, included_pages: list[int], *, parity_pages: set[int]
     ) -> dict[int, str]:
-        crop_boxes = (
-            self.settings.get("crop_boxes")
-            if isinstance(self.settings.get("crop_boxes"), dict)
-            else {}
+        crop_boxes = self.settings.get("crop_boxes")
+        first_side = (
+            crop_boxes.get("first_page_side") if isinstance(crop_boxes, dict) else None
         )
-        current_side = self._normalize_first_page_side(
-            crop_boxes.get("first_page_side")
+        state = getattr(self, "state", None) or self.settings.get("pdf_state")
+        if not counts_excluded_pages(self.settings, state):
+            parity_pages = set(included_pages)
+        return crop_sides(
+            parity_pages, included_pages, self._normalize_first_page_side(first_side)
         )
-        page_side_map = {}
-        pages_for_parity = parity_pages if parity_pages is not None else included_pages
-        included_set = set(included_pages)
-
-        for page_index in pages_for_parity:
-            if page_index in included_set:
-                page_side_map[page_index] = current_side
-            current_side = "left" if current_side == "right" else "right"
-
-        return page_side_map
 
     def _uses_passive_page_batches(self) -> bool:
         return (
@@ -4806,20 +4752,19 @@ class PdfParser(PdfImageRenderer):
             metadata_model = metadata_model or default_model
         append_previous = pdf_opts.get("append_previous", True)
 
-        page_range_str = str(pdf_opts.get("page_range", "")).strip()
-        if page_range_str:
-            allowed_pages = self._parse_page_range(page_range_str, total_pages)
-        else:
-            allowed_pages = set(range(total_pages))
-
+        ranged_pages = parse_page_range(pdf_opts.get("page_range"), total_pages)
         excluded_pages = self._get_excluded_pages(total_pages)
-        allowed_pages -= excluded_pages
+        allowed_pages = ranged_pages - excluded_pages
         included_pages = [
             page_index
             for page_index in range(total_pages)
             if page_index in allowed_pages
         ]
-        page_side_map = {} if auto_mode else self._build_page_side_map(included_pages)
+        page_side_map = (
+            {}
+            if auto_mode
+            else self._build_page_side_map(included_pages, parity_pages=ranged_pages)
+        )
 
         if self.llm_service:
             # Metadata describes the source as a whole, not merely the pages
@@ -4892,7 +4837,11 @@ class PdfParser(PdfImageRenderer):
                         if page_index in allowed_pages
                     ]
                     page_side_map = (
-                        {} if auto_mode else self._build_page_side_map(included_pages)
+                        {}
+                        if auto_mode
+                        else self._build_page_side_map(
+                            included_pages, parity_pages=ranged_pages
+                        )
                     )
         self._report_progress(progress_callback, 16, "Preparing selected PDF pages...")
 
@@ -5754,7 +5703,10 @@ class PdfParser(PdfImageRenderer):
         and a recovered run has no later step that could store a picture.
         """
 
-        page_side_map = self._build_page_side_map(included_pages)
+        page_range = self._normalize_pdf_options().get("page_range")
+        page_side_map = self._build_page_side_map(
+            included_pages, parity_pages=parse_page_range(page_range, len(html_parts))
+        )
         default_crop_box = self.settings.get("crop_box")
         source_doc = None
         try:
@@ -5853,12 +5805,7 @@ class PdfParser(PdfImageRenderer):
             model = model or default_model
         total_pages = len(html_parts)
 
-        page_range_str = str(pdf_opts.get("page_range", "")).strip()
-        allowed_pages = (
-            self._parse_page_range(page_range_str, total_pages)
-            if page_range_str
-            else set(range(total_pages))
-        )
+        allowed_pages = parse_page_range(pdf_opts.get("page_range"), total_pages)
         allowed_pages -= self._get_excluded_pages(total_pages)
         if self._should_delete_metadata_flagged_pages(pdf_opts):
             metadata_excluded_pages = self._metadata_flagged_page_indexes(total_pages)

@@ -848,12 +848,6 @@ def test_page_side_map_preserves_physical_parity_after_exclusion():
     assert parser._get_page_crop_box(3, page_side_map, None) == left_box
 
 
-def test_page_index_list_accepts_internal_sets():
-    parser = _make_parser_with_settings()
-
-    assert parser._parse_page_index_list({2, 0, "4"}) == [0, 2, 4]
-
-
 def test_metadata_flagged_pages_are_only_deleted_without_crop_review():
     parser = _make_parser_with_settings()
 

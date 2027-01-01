@@ -165,8 +165,10 @@ export function restoreSelection(root, offsets) {
   while (walker.nextNode()) {
     const node = walker.currentNode;
     const { length } = withoutHeldPlaces(node.data);
-    if (!started && offsets[0] <= passed + length) {
-      range.setStart(node, placeIn(node, offsets[0] - passed));
+    // At the end of a fixed text, the place belongs to what follows.
+    const left = offsets[0] - passed;
+    if (!started && (left < length || (left === length && !node.parentElement.closest("lit")))) {
+      range.setStart(node, placeIn(node, left));
       started = true;
     }
     if (started && offsets[1] <= passed + length) {

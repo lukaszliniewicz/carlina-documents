@@ -291,7 +291,7 @@ def test_image_touching_protected_markup_stays_against_it(
             '<p>A text <span aria-hidden="true">Gone <img src="a.png" alt="Map"/>'
             "</span> here.</p>",
             f'<p {LANG}>A text <span aria-hidden="true" {LANG}>Gone '
-            f'<img src="a.png" alt="Map"/></span> here.</p>',
+            f"{CARTE}</span> here.</p>",
         ),
     ],
     ids=["running-header", "hidden-class", "aria-hidden"],

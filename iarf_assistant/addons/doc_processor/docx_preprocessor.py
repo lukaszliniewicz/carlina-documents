@@ -170,6 +170,39 @@ def _remove_duplicate_docx_note_heading(
         heading.decompose()
 
 
+def _is_hidden_inline(tag: Tag) -> bool:
+    return tag.name in {"span", "a"} and (
+        tag.has_attr("hidden") or "hidden" in _attribute_tokens(tag.get("class"))
+    )
+
+
+def _drop_hidden_text(soup: BeautifulSoup, references: Sequence[Tag]) -> None:
+    """Remove text that Pandoc would show, such as the number in a page mark.
+
+    Hidden blocks stay, because books keep their notes in them, and so does a note
+    that has no other words. The number of a note stays too: Word writes its own.
+    """
+
+    kept = {id(item) for reference in references for item in reference.descendants}
+    for note in soup.find_all(is_doc_endnote):
+        texts = list(note.find_all(string=True))
+        if not any(
+            any(map(str.isalpha, text))
+            and not any(map(_is_hidden_inline, text.parents))
+            for text in texts
+        ):
+            kept.update(map(id, texts))
+    seen: set[int] = set()
+    for hidden in soup.find_all(_is_hidden_inline):
+        if id(hidden) in seen:
+            continue
+        inside = list(hidden.descendants)
+        seen.update(map(id, inside))
+        for item in inside:
+            if isinstance(item, NavigableString) and id(item) not in kept:
+                item.extract()
+
+
 def preprocess_html_for_docx(
     html_content: str,
     doc_file_path: str | None = None,
@@ -199,13 +232,6 @@ def preprocess_html_for_docx(
     soup = BeautifulSoup(html_content, "html.parser")
     # Pandoc has no ruby model and would run base and reading together.
     flatten_ruby_for_text_formats(soup)
-    # Nor does it know hidden text, such as the number in a page mark. Hidden
-    # blocks stay, because books keep their notes in them, and so does the number
-    # of a note, which Word writes itself.
-    for hidden in soup.select("span[hidden], span.hidden, a[hidden], a.hidden"):
-        for text in hidden.find_all(string=True):
-            if not any(map(is_doc_noteref, text.parents)):
-                text.extract()
 
     if str(doc_file_path or "").lower().endswith(".pdf"):
         from .parsers.pdf_utils import remove_source_toc_blocks
@@ -299,6 +325,8 @@ def preprocess_html_for_docx(
                 and is_doc_endnote(target)
             ),
         )
+
+    _drop_hidden_text(soup, refs)
 
     footnote_targets: dict[str, Tag] = {}
     for element in soup.find_all(True):

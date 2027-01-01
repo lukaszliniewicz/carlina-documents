@@ -358,6 +358,19 @@ return the complete semantic output, as HTML by default (`output_format=markdown
 or `both` on request). The review tools return bounded text and elements, so they
 do not send the whole book or the embedded images each time.
 
+Page choices are checked where they are made. `page_range` and
+`exclude_page_numbers` count from 1, and the server stores the excluded pages as
+indexes from 0, as the web form does. Import, configuration and start refuse
+pages that the PDF does not have, and start refuses a batch plan that misses a
+selected page. A range may end after the last page, so `"10-9999"` reads to the
+end. A run that has begun keeps its pages, even if its saved range would be
+refused today. An option with the value `null` keeps its default.
+
+`carlina_translator_list` derives the `state` of a project from its plan, its
+accepted blocks and its running operation (`project_list.py`). The stored `status`
+still follows the latest operation, so a failed export does not turn a finished
+translation into a failed one.
+
 Ordinary orchestration uses compact projections. Document start acknowledges the
 execution and batch count without echoing the plan or settings. Work claims keep
 the exact messages, tools, response format and generation parameters, plus the

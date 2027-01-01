@@ -214,6 +214,16 @@ describe("TargetBlockCandidateEditor", () => {
     expect(window.getSelection().toString()).toBe("B");
   });
 
+  it("keeps the selection next to a fixed text", async () => {
+    const { surface } = await open("A<lit r=\"1\">3</lit><em>B</em>");
+    const word = surface.querySelector("em").firstChild;
+    select([word, 0], [word, 1]);
+    await fireEvent.keyDown(surface, { key: "i", ctrlKey: true });
+    const range = window.getSelection().getRangeAt(0);
+    expect(range.toString()).toBe("B");
+    expect(range.startContainer.parentElement.localName).toBe("em");
+  });
+
   it("does not count the place of an empty element as part of a note's words", async () => {
     const onAddNote = vi.fn();
     const words = ["x".repeat(80), "y".repeat(80)];

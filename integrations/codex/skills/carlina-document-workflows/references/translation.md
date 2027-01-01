@@ -14,6 +14,11 @@ Inspect a reported structural-limit error before adjusting model budgets: a
 source-planning limit is not a translation-window token limit. An unsuccessful
 creation must be reconciled with project/job discovery before retrying.
 
+`carlina_translator_list` gives each project a `state` from its blocks:
+`not_planned`, `planning`, `planned`, `translating`, `partly_translated` or
+`translated`, with `translated_units` of `total_units`. Its `status` argument
+filters by that state. Follow `next_offset` while `has_more` is true.
+
 Pass `translation_brief` at creation when the user has stated (or the commission
 implies) a register, target variety such as `en-GB`, overt or covert approach,
 form of address, purpose or readership. Its enumerated fields become packet

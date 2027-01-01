@@ -264,14 +264,10 @@ def test_translator_project_listing(app: Flask):
     from iarf_assistant.addons.translator.api_client import TranslatorClient
 
     client = TranslatorClient(MagicMock(), {"current_user_id": 1})
-    projects = client.list_projects()
-    assert len(projects) == 2
-    names = {p["name"] for p in projects}
-    assert names == {"Project English to Polish", "Project English to German"}
-
-    # Filter status
-    completed_projects = [
-        p for p in projects if str(p.get("status") or "").lower() == "completed"
-    ]
-    assert len(completed_projects) == 1
-    assert completed_projects[0]["name"] == "Project English to German"
+    page = client.project_page()
+    assert {item["name"] for item in page["projects"]} == {
+        "Project English to Polish",
+        "Project English to German",
+    }
+    assert page["has_more"] is False
+    assert page["next_offset"] is None

@@ -380,7 +380,7 @@ def test_document_gateway_creation_does_not_import_news(monkeypatch):
 
 def test_full_instruction_text_matches_task_authorized_profile_contract():
     assert hashlib.sha256(SERVER_INSTRUCTIONS.encode("utf-8")).hexdigest() == (
-        "95f6d071921e9ec54fa6f73eeaa5caa77111aee59a042c13f4b96c4e3af48900"
+        "45cb4aee2f3991c2ad7afd22582ff69c7f84fd19fb5a321b3839d7a4661a180d"
     )
     assert "no separate literal confirmation is required" in SERVER_INSTRUCTIONS
     assert "obtain literal\n  user confirmation" not in SERVER_INSTRUCTIONS

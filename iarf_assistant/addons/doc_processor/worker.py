@@ -25,6 +25,7 @@ if not __package__:
         parent.name for parent in reversed(Path(__file__).resolve().parents[:3])
     )
 
+from carlina.core.file_names import document_stem, safe_stem
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
 
 from iarf_assistant.addons.doc_processor.format_utils import (
@@ -80,6 +81,7 @@ from .document_runs import (
     lock_unless_finished,
 )
 from .page_batch_response import PageBatchValidationError
+from .page_selection import keep_page_sides
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
 from .performance_metrics import safe_preparation_timings
 from .reference_repair import (
@@ -1696,8 +1698,6 @@ def _mcp_export_document_snapshot(
 def mcp_export_document(payload: dict, task_queue, job_id: str):
     """Render an owner- and revision-fenced export into private storage."""
 
-    from werkzeug.utils import secure_filename
-
     required_fields = {
         "contract",
         "user_id",
@@ -1802,11 +1802,7 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
         ) != epub_review_hash:
             task_queue.set_status(job_id, {"error_code": "epub-review-stale"})
             raise RuntimeError("The EPUB choices changed before rendering.")
-    base_name = str(document_snapshot.filename or "processed_document").rsplit(
-        ".", 1
-    )[0]
-    safe_name = secure_filename(base_name) or "processed_document"
-    download_name = f"{safe_name}.{export_format}"
+    download_name = f"{document_stem(document_snapshot.filename)}.{export_format}"
     prepared = _prepare_mcp_export_directory(str(job_id))
     if isinstance(prepared, WindowsArtifactDirectory):
         operation_path = prepared.path
@@ -1985,9 +1981,7 @@ def export_document(
     ):
         raise ValueError("Invalid EPUB review witness.")
 
-    from werkzeug.utils import secure_filename
-
-    safe_name = secure_filename(doc.filename.rsplit(".", 1)[0]) or "processed_document"
+    safe_name = document_stem(doc.filename)
 
     if fmt == "epub":
         from carlina.core.epub_export import normalize_epub_image_mode
@@ -2460,6 +2454,7 @@ def process_document(payload: dict, task_queue, job_id: str):
         doc.settings["active_job_id"] = job_id
         doc.settings["progress"] = 0
         doc.settings["progress_msg"] = "Parsing document..."
+        keep_page_sides(doc.settings)
         _note_provider_start(doc.settings)
         flag_modified(doc, "settings")
         db.session.commit()
@@ -2851,9 +2846,7 @@ def export_project(payload: dict, task_queue, job_id: str):
     if not completed_entries:
         raise ValueError("No completed documents in project to export.")
 
-    from werkzeug.utils import secure_filename
-
-    safe_name = secure_filename(project.name) or "project_export"
+    safe_name = safe_stem(project.name, "project_export")
     export_mode = payload.get("mode", "concatenated")
 
     # 1. Concatenated Mode
@@ -3175,9 +3168,8 @@ def export_project(payload: dict, task_queue, job_id: str):
 
                 for idx, entry in enumerate(completed_entries):
                     doc = entry.document
-                    doc_safe_name = (
-                        secure_filename(doc.filename.rsplit(".", 1)[0])
-                        or f"document_{idx}"
+                    doc_safe_name = safe_stem(
+                        doc.filename.rsplit(".", 1)[0], f"document_{idx}"
                     )
 
                     progress_pct = int(5 + (idx / total_docs) * 85)

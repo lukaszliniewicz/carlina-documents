@@ -18,6 +18,8 @@ from pathlib import Path, PureWindowsPath
 from types import TracebackType
 from typing import Any, Literal, NoReturn, Self
 
+from .file_names import is_safe_file_name
+
 _ALLOWED_NAMESPACES = frozenset({"doc_processor_exports", "translator_exports"})
 _OPERATION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z", re.ASCII)
 _FORMAT_RE = re.compile(r"[A-Za-z0-9]{1,16}\Z", re.ASCII)
@@ -382,6 +384,12 @@ def _validate_component(component: str, *, ascii_only: bool) -> None:
             raise WindowsArtifactError("invalid", "An artifact name is invalid.")
     elif any(ord(char) < 32 for char in component):
         raise WindowsArtifactError("invalid", "An instance path component is invalid.")
+
+
+def _validate_artifact_name(name: str) -> None:
+    _validate_component(name, ascii_only=False)
+    if not is_safe_file_name(name):
+        raise WindowsArtifactError("invalid", "An artifact name is invalid.")
 
 
 def _validate_namespace_operation(namespace: object, operation_id: object) -> None:
@@ -1005,7 +1013,7 @@ class WindowsArtifactDirectory:
             or _FORMAT_RE.fullmatch(export_format) is None
         ):
             raise WindowsArtifactError("invalid", "The export format is invalid.")
-        _validate_component(final_name, ascii_only=True)
+        _validate_artifact_name(final_name)
         if len(final_name) > 255 or not final_name.endswith(f".{export_format}"):
             raise WindowsArtifactError("invalid", "The export filename is invalid.")
         final_path = self.path / final_name
@@ -1030,7 +1038,7 @@ class WindowsArtifactDirectory:
         """Hash, flush, and atomically rename the same opened stage-file handle."""
 
         self._ensure_open()
-        _validate_component(final_name, ascii_only=True)
+        _validate_artifact_name(final_name)
         reserved = self._reserved_stages.get(stage_name)
         if (
             _STAGE_NAME_RE.fullmatch(stage_name) is None
@@ -1127,7 +1135,7 @@ class WindowsArtifactDirectory:
         """Open one verified private file and transfer its native handle to CRT."""
 
         self._ensure_open()
-        _validate_component(name, ascii_only=True)
+        _validate_artifact_name(name)
         handle = _open_regular_file(
             self._api,
             self.path / name,

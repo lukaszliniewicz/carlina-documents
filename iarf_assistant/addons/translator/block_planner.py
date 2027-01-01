@@ -245,6 +245,12 @@ class _Node:
     parent: _Node | None = None
     children: list[_Node | _Text] = field(default_factory=list)
     sibling_index: int = 1
+    # What ``text_units`` worked out: whether a reader sees it, and whether it
+    # holds text that is seen and text that is not.
+    out_of_sight: bool | None = field(default=None, compare=False, repr=False)
+    texts_held: tuple[bool, bool] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def attr(self, name: str) -> str | None:
         for attr in self.attrs:
@@ -790,15 +796,16 @@ def _attribute_policy(
         planner_version == BLOCK_PLANNER_V4
         and (node.tag, name) in _TABLE_LEXICAL_ATTRIBUTES
     ):
+        from .text_units import holds_foreign_text, is_in_page_label, is_out_of_sight
+
+        hidden = is_out_of_sight if planner_version == BLOCK_PLANNER_V4 else _is_hidden
         if (
-            _is_hidden(node)
+            hidden(node)
             or _noteref(node)
             or _has_class_ancestor(node, _MARGINALIA_RE)
         ):
             return "literal-preserved", "protected-accessibility"
         if planner_version == BLOCK_PLANNER_V4:
-            from .text_units import holds_foreign_text, is_in_page_label
-
             if is_page_break(node) or is_in_page_label(node, unescape(attr.value)):
                 return "literal-preserved", "protected-accessibility"
             if holds_foreign_text(node, source_language):

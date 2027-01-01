@@ -108,7 +108,12 @@ def normalize_pdf_processing_options(
     ):
         normalized["metadata_delete_flagged_pages"] = legacy_delete_flagged_pages
     for key in _BOOLEAN_PDF_OPTIONS:
-        if key in normalized:
+        if key not in normalized:
+            continue
+        if normalized[key] is None:
+            # No choice was made, so the default below decides.
+            del normalized[key]
+        else:
             normalized[key] = _coerce_bool(normalized[key], default=False)
     try:
         parallel_pages = int(normalized.get("parallel_pages", 1) or 1)

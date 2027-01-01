@@ -21,6 +21,7 @@ from carlina.core.epub_export import (
     normalize_epub_options,
     normalize_epub_quality,
 )
+from carlina.core.file_names import is_safe_file_name
 from carlina.core.windows_artifacts import (
     WindowsArtifactDirectory,
     WindowsArtifactError,
@@ -690,10 +691,8 @@ def _artifact_record(
         or result.get("format") != export_format
         or result.get("revision") != revision
         or not isinstance(download_name, str)
-        or len(download_name) > 255
-        or not re.fullmatch(
-            rf"[A-Za-z0-9_.-]+\.{re.escape(export_format)}", download_name
-        )
+        or not is_safe_file_name(download_name)
+        or not download_name.endswith(f".{export_format}")
         or result.get("mimetype") != _MIMETYPES[export_format]
         or type(byte_length) is not int
         or byte_length < 0

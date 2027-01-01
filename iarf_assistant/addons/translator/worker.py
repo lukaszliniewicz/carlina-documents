@@ -25,6 +25,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.attributes import flag_modified
 
+from carlina.core.file_names import safe_stem
 from carlina.core.tool_risk import tool_is_read_only
 from carlina.core.utc import utc_now_db
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
@@ -2754,10 +2755,7 @@ def export_document_blocks(payload: dict, task_queue, job_id: str):
         epub_options=request_epub_options,
     )
 
-    from werkzeug.utils import secure_filename
-
-    safe_name = secure_filename(project.name.replace(" ", "_"))
-    safe_name = safe_name or "translated_document"
+    safe_name = safe_stem(project.name.replace(" ", "_"), "translated_document")
     if bilingual_layout != "none":
         safe_name += "_bilingual"
     if os.name == "nt":
@@ -2866,13 +2864,13 @@ def export_project(payload: dict, task_queue, job_id: str):
         db.session.get(TranslationProject, payload["project_id"]),
         payload["_operation"],
     )
+    if project is None:
+        raise ValueError("The translation project no longer exists.")
     require_segment_engine(project)
     export_format = str(payload.get("format") or "").lower()
     if export_format not in {"docx", "epub", "plain"}:
         raise ValueError("Unsupported export format.")
     _check_cancel(operation, task_queue, job_id)
-    from werkzeug.utils import secure_filename
-
     from iarf_assistant.addons.translator.rendering import render_project_html
 
     try:
@@ -2880,7 +2878,7 @@ def export_project(payload: dict, task_queue, job_id: str):
     except ImportError as exc:
         raise RuntimeError("Pandoc export support is unavailable.") from exc
     html = render_project_html(project, for_export=True)
-    safe_name = secure_filename(project.name.replace(" ", "_")) or "translated_document"
+    safe_name = safe_stem(project.name.replace(" ", "_"), "translated_document")
     suffix = "txt" if export_format == "plain" else export_format
     export_root = Path(app.instance_path) / "translator_exports" / str(operation.id)
     export_root.mkdir(parents=True, exist_ok=True)

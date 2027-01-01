@@ -957,21 +957,24 @@ class TranslatorClient:
 
         raise ValueError("Document ingestion supports document-block projects only.")
 
-    def list_projects(
-        self, *, limit: int = 100, offset: int = 0
-    ) -> list[dict[str, Any]]:
-        limit = min(500, max(1, int(limit)))
-        offset = max(0, int(offset))
-        projects = (
-            TranslationProject.query.filter_by(user_id=self.user_id)
-            .order_by(
-                TranslationProject.updated_at.desc(), TranslationProject.id.desc()
-            )
-            .offset(offset)
-            .limit(limit)
-            .all()
+    def project_page(
+        self, *, state: str | None = None, limit: int = 50, offset: int = 0
+    ) -> dict[str, Any]:
+        """Return the newest projects in a state, with how much is translated."""
+
+        from .project_list import project_page
+
+        page, has_more = project_page(
+            int(self.user_id), state=state, limit=limit, offset=offset
         )
-        return [self._project_payload(project) for project in projects]
+        return {
+            "projects": [
+                {**self._project_payload(project), **progress}
+                for project, progress in page
+            ],
+            "has_more": has_more,
+            "next_offset": max(0, offset) + len(page) if has_more else None,
+        }
 
     def read_project(
         self,

@@ -987,26 +987,35 @@ def _inline_object_spans(
     return tuple(
         sorted(
             (node.start, node.end or node.start_tag_end)
-            for node in nodes
-            if _is_empty_inline(node) and reason(node.parent) is None
+            for node in _empty_inlines(nodes)
+            if reason(node.parent) is None
         )
     )
 
 
-def _is_empty_inline(node: _Node) -> bool:
-    return (
-        node.tag in _INLINE_OBJECT_TAGS
-        or goes_back_whole(node)
-        or (
-            node.tag in _INLINE
-            and all(
-                _is_empty_inline(child)
-                if isinstance(child, _Node)
-                else is_blank(child.raw)
-                for child in node.children
+def _empty_inlines(nodes: Sequence[_Node]) -> list[_Node]:
+    """Return the inline elements without text that a reader sees."""
+
+    found: list[_Node] = []
+    empty: set[int] = set()
+    # An element stands before what it holds, so its content is known first.
+    for node in reversed(nodes):
+        if (
+            node.tag in _INLINE_OBJECT_TAGS
+            or goes_back_whole(node)
+            or (
+                node.tag in _INLINE
+                and all(
+                    id(child) in empty
+                    if isinstance(child, _Node)
+                    else is_blank(child.raw)
+                    for child in node.children
+                )
             )
-        )
-    )
+        ):
+            empty.add(id(node))
+            found.append(node)
+    return found
 
 
 def _cover_ruby_elements(

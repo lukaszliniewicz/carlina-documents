@@ -127,7 +127,12 @@ class McpPdfOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     removehf: bool | None = Field(
-        None, description="Remove headers and footers from extracted PDF content."
+        None,
+        description=(
+            "Remove running headers, footers and page numbers. Default true. With "
+            "false they stay between the pages, and sentences that cross a page "
+            "are not joined."
+        ),
     )
     evaluate: bool | None = Field(
         None, description="Run the PDF evaluation workflow when supported."
@@ -154,12 +159,17 @@ class McpPdfOptions(BaseModel):
         None, description="Number of PDF pages that may be processed in parallel."
     )
     page_range: str | None = Field(
-        None, description="Optional inclusive PDF page-range expression."
-    )
-    excluded_pages: list[int] | str | None = Field(
         None,
         description=(
-            "PDF pages to exclude, as page numbers or a comma-separated expression."
+            'Physical PDF pages to read, counted from 1, such as "1-5, 8". Empty '
+            "or null means all pages."
+        ),
+    )
+    exclude_page_numbers: list[Annotated[int, Field(ge=1)]] | str | None = Field(
+        None,
+        description=(
+            "Physical PDF pages to leave out, counted from 1, as a list such as "
+            '[1, 2, 300] or as text such as "1-2, 300". Empty or null means none.'
         ),
     )
     metadata_prepass: bool | None = Field(
@@ -191,6 +201,19 @@ class McpPdfOptions(BaseModel):
     store_debug_artifacts: bool | None = Field(
         None, description="Retain bounded parser debug artifacts for diagnostics."
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_zero_based_pages(cls, values: object) -> object:
+        """A caller that still sends the old field would leave out other pages."""
+
+        if isinstance(values, Mapping) and "excluded_pages" in values:
+            raise ValueError(
+                "excluded_pages was replaced by exclude_page_numbers. The old field "
+                "counted pages from 0, the new one counts them from 1 as page_range "
+                "does."
+            )
+        return values
 
 
 class McpEngineOptions(BaseModel):

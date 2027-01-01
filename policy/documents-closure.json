@@ -3,15 +3,15 @@
   "source": {
     "groups": {
       "carlina": {
-        "member_count": 66,
-        "bytes": 770000
+        "member_count": 67,
+        "bytes": 775000
       },
       "iarf_assistant.host": {
         "member_count": 247,
         "bytes": 4300000
       },
       "iarf_assistant.addons.doc_processor": {
-        "member_count": 93,
+        "member_count": 94,
         "bytes": 2480000
       },
       "iarf_assistant.addons.sentence_segmenter": {
@@ -19,8 +19,8 @@
         "bytes": 155000
       },
       "iarf_assistant.addons.translator": {
-        "member_count": 151,
-        "bytes": 4440000
+        "member_count": 152,
+        "bytes": 4447000
       }
     }
   },
@@ -109,6 +109,7 @@
         "carlina/core/epub_cover.py",
         "carlina/core/epub_export.py",
         "carlina/core/export_notes.py",
+        "carlina/core/file_names.py",
         "carlina/core/semantic_diagrams.py",
         "carlina/core/semantic_export.py",
         "carlina/core/semantic_html.py",

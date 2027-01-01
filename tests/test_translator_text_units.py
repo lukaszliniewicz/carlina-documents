@@ -258,6 +258,19 @@ _DRAWN = '<span class="katex"><span aria-hidden="true"><b>E</b>=m</span></span>'
 _NUMBER = '<span role="doc-pagebreak" id="p2"><span hidden="hidden">xi</span></span>'
 
 
+def test_words_after_many_symbols_are_still_found():
+    symbols = "<span>*</span>" * 300
+    plan = _plan(f'<div aria-hidden="true">{symbols}<p>Words.</p></div>')
+    assert ("paragraph", "Words.") in _units(plan)
+
+
+def test_a_label_is_translated_wherever_its_words_are():
+    body = '<p{} title="A title">Text.</p>'
+    hidden = _plan(body.format(' aria-hidden="true"'))
+    assert len(hidden.blocks) == 2
+    assert _units(hidden) == _units(_plan(body.format("")))
+
+
 @pytest.mark.parametrize(
     "mark", [_DRAWN, _NUMBER, '<span aria-hidden="true">&bull;</span>']
 )
@@ -441,6 +454,25 @@ def test_much_text_without_a_block_is_reported(body, language, reason, expected)
     assert 60 < noted.percent < 90
     assert expected in noted.message
     assert not {"whole", "hidden."} & set(noted.message.split())
+
+
+def test_several_reasons_count_together():
+    body = (
+        f'<p>{"a" * 73}</p><p>{"b" * 9} <i lang="la">{"c" * 9}</i></p>'
+        f"<p hidden>{'d' * 9}</p>"
+    )
+    noted = _left_out.text_left_out(_plan(body))
+    assert noted.percent == 18
+    assert "18 % of the text would stay untranslated, mainly because" in noted.message
+
+
+def test_hidden_text_of_an_excluded_passage_is_not_reported():
+    plan = _plan(f"<p>Kept words.</p><p>Gone <i hidden>{'many words ' * 9}</i></p>")
+    assert _left_out.text_left_out(plan).reason == "hidden-or-nonprose"
+    result = _corrections.build_successor_plan(
+        plan, block_id=plan.blocks[1].id, action="exclude"
+    )
+    assert _left_out.text_left_out(result.plan) is None
 
 
 def test_a_short_quotation_is_not_reported():

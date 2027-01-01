@@ -192,6 +192,10 @@ _SHARED_MCP_INSTRUCTIONS = """Document discovery & extraction:
   use a new key and fresh revision after corrections.
 - Ingest new files with carlina_document_import, configure settings with
   carlina_document_configure, and begin processing with carlina_document_start.
+- Pages count from 1 in every setting: pdf_options.page_range ("1-20, 25") selects
+  pages and exclude_page_numbers leaves some of them out. An import, a change or a
+  start with pages that the PDF does not have is refused, and so is a batch plan
+  that misses a selected page. Running headers are removed unless removehf is false.
 - Passive PDF starts require a whole-selected-page plan derived from source.page_count.
   Ranges are inclusive, one-based, ordered, and non-overlapping; use
   singular modality names exactly as text, image, pdf, or audio (not images or
@@ -290,7 +294,8 @@ Translation project lifecycle:
   opt-in (enable_pre_analysis): its map and reduce requests are leased as work
   items before the first window. External inspection and research remain
   available before starting translation.
-- Use carlina_translator_list before creating anything. Inspect source metadata,
+- Use carlina_translator_list before creating anything: each project has its state
+  and the number of translated units. Inspect source metadata,
   outline and bounded excerpts with document_review_outline/search/fetch.
   After planning, translator_review_outline/search/fetch provide stable block IDs
   and sentence anchors; packet-local n values are not durable block IDs.

@@ -21,7 +21,6 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from html import unescape
-from itertools import islice
 
 from carlina.core.semantic_html import SAFE_LANGUAGE_RE
 
@@ -91,7 +90,6 @@ _PAGE_LABEL_RE = re.compile(
 _LONGEST_PAGE_LABEL = 40
 # Formulas and icons that a program draws out of letters.
 _DRAWN_RE = re.compile(r"katex|mathjax|mjx|icon", re.IGNORECASE)
-_LOOKED_THROUGH = 200
 # Spacers that some books put alone into a paragraph.
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"))
 
@@ -309,7 +307,21 @@ def _texts(items: Iterable[_Item]) -> Iterator[_Text]:
             yield from _texts(item.children)
 
 
-def _is_out_of_sight(node: _Node) -> bool:
+def is_out_of_sight(node: _Node | None) -> bool:
+    """Say whether an element or one around it hides its text."""
+
+    unknown: list[_Node] = []
+    while node is not None and node.out_of_sight is None:
+        unknown.append(node)
+        node = node.parent
+    hidden = node is not None and bool(node.out_of_sight)
+    for item in reversed(unknown):
+        hidden = hidden or _hides_its_text(item)
+        item.out_of_sight = hidden
+    return hidden
+
+
+def _hides_its_text(node: _Node) -> bool:
     """Say whether an element hides its text, or only draws something with it.
 
     ``aria-hidden`` hides nothing from a reader who sees the page. Words that
@@ -322,7 +334,7 @@ def _is_out_of_sight(node: _Node) -> bool:
         _has_class_ancestor(node, _DRAWN_RE)
         or not any(
             character.isalpha()
-            for text in islice(_texts(node.children), _LOOKED_THROUGH)
+            for text in _texts(node.children)
             for character in unescape(text.raw)
         )
     )
@@ -331,9 +343,7 @@ def _is_out_of_sight(node: _Node) -> bool:
 def exclusion_reason(node: _Node | None) -> str | None:
     """Why content at ``node`` stays out of a translation, if it does."""
 
-    if _has_ancestor(node, _EXCLUDED_TAGS) or any(
-        map(_is_out_of_sight, _ancestors(node))
-    ):
+    if _has_ancestor(node, _EXCLUDED_TAGS) or is_out_of_sight(node):
         return "hidden-or-nonprose"
     if _has_ancestor(node, _RUBY_READING_TAGS):
         return "ruby-reading"
@@ -349,16 +359,23 @@ def goes_back_whole(node: _Node) -> bool:
     drawn. A translator cannot see it, so it returns to its place as it is.
     """
 
-    if node.tag not in _INLINE:
-        return False
-    has_text = False
-    for text in _texts(node.children):
-        if is_blank(text.raw):
-            continue
-        if not any(map(_is_out_of_sight, _ancestors(text.parent))):
-            return False
-        has_text = True
-    return has_text
+    return node.tag in _INLINE and _texts_held(node) == (False, True)
+
+
+def _texts_held(node: _Node) -> tuple[bool, bool]:
+    """Say whether an element holds text that is seen, and text that is not."""
+
+    if node.texts_held is None:
+        seen = unseen = False
+        for item in node.children:
+            if isinstance(item, _Node):
+                inner = _texts_held(item)
+                seen, unseen = seen or inner[0], unseen or inner[1]
+            elif not is_blank(item.raw):
+                hidden = is_out_of_sight(node)
+                seen, unseen = seen or not hidden, unseen or hidden
+        node.texts_held = seen, unseen
+    return node.texts_held
 
 
 def _placed_elements(items: Iterable[_Item]) -> Iterator[_Node]:

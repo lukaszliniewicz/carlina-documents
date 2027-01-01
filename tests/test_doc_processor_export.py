@@ -819,6 +819,17 @@ class DocProcessorExportTests(unittest.TestCase):
         self.assertIn("A note.", prepared)
         self.assertIn('href="#fn1"', prepared)
 
+    def test_word_files_keep_a_note_that_has_only_hidden_text(self):
+        from test_doc_processor_import_references import _docx
+
+        prepared = _docx.preprocess_html_for_docx(
+            '<p>One <a href="#fn-1" hidden="hidden">1</a>.</p>'
+            '<div role="doc-footnote" id="fn-1" hidden="hidden"><h3>1</h3>'
+            '<p><span hidden="hidden">A note.</span></p></div>'
+        )
+        self.assertIn("A note.", prepared)
+        self.assertNotIn("<h3", prepared)
+
     def test_docx_preprocessor_preserves_unlinked_note_body(self):
         from iarf_assistant.addons.doc_processor.docx_preprocessor import (
             preprocess_html_for_docx,

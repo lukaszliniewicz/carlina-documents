@@ -1050,7 +1050,7 @@ def test_passive_wrapper_enters_context_for_each_named_handler(monkeypatch):
         (390, {"metadata_pages": 10}, 128_000, False),
         (390, {"metadata_pages": 10, "metadata_end_pages": 10}, 128_000, True),
         (12, {"metadata_pages": 10, "metadata_end_pages": 10}, 128_000, False),
-        (20, {"excluded_pages": list(range(10))}, 128_000, False),
+        (20, {"exclude_page_numbers": list(range(1, 11))}, 128_000, False),
         (390, {"page_range": "1-4"}, 128_000, True),
         (390, {"metadata_prepass": False}, 128_000, False),
     ],

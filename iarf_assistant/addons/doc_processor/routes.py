@@ -33,9 +33,14 @@ from flask_login import current_user, login_required
 from PIL import Image, ImageFilter, ImageOps
 from sqlalchemy.orm import selectinload
 from sqlalchemy.orm.attributes import flag_modified
-from werkzeug.utils import secure_filename
 
 from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.file_names import (
+    attachment_headers,
+    document_stem,
+    safe_stem,
+    stored_file_name,
+)
 from carlina.core.utc import utc_now_db
 from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_root
 from iarf_assistant.extensions import db
@@ -103,6 +108,14 @@ from .models import (
     ProjectDocument,
     ProjectRun,
     ProjectRunDocument,
+)
+from .page_selection import (
+    PageSelectionError,
+    checked_page_range,
+    crop_sides,
+    parse_page_indexes,
+    parse_page_range,
+    selected_pages,
 )
 from .pdf_recovery import is_complete_pdf_image_review_state
 from .prompting import (
@@ -467,10 +480,14 @@ def _requested_epub_image_mode() -> str | None:
 
 
 def _coerce_request_data():
-    if request.is_json:
-        payload = request.get_json(silent=True) or {}
-        return {key: _parse_value(value) for key, value in payload.items()}
-    return {key: _parse_value(value) for key, value in request.form.items()}
+    values = (
+        request.get_json(silent=True) or {} if request.is_json else request.form
+    )
+    # A page range is text, and "false" is no range.
+    return {
+        key: value if key == "page_range" else _parse_value(value)
+        for key, value in values.items()
+    }
 
 
 def _get_current_user_addon_settings() -> dict:
@@ -548,9 +565,7 @@ def _validate_upload(file) -> tuple[str | None, str | None]:
     original_name = str(getattr(file, "filename", "") or "").strip()
     if not original_name:
         return None, "Empty filename."
-    safe_name = secure_filename(original_name)
-    if not safe_name:
-        return None, "Filename does not contain any safe characters."
+    safe_name = stored_file_name(original_name)
     if Path(safe_name).suffix.lower() not in SUPPORTED_DOCUMENT_EXTENSIONS:
         allowed = ", ".join(sorted(SUPPORTED_DOCUMENT_EXTENSIONS))
         return None, f"Unsupported document type. Allowed extensions: {allowed}."
@@ -861,59 +876,6 @@ def _managed_document_storage_dir(document: ProcessedDocument) -> Path | None:
         return None
 
 
-def _parse_page_range(range_str: str, total_pages: int) -> set[int]:
-    pages = set()
-
-    for part in str(range_str or "").split(","):
-        part = part.strip()
-        if not part:
-            continue
-
-        if "-" in part:
-            try:
-                start, end = map(int, part.split("-", 1))
-            except ValueError:
-                continue
-
-            start = max(1, start)
-            end = min(total_pages, end)
-            if start <= end:
-                pages.update(range(start - 1, end))
-            continue
-
-        try:
-            page_index = int(part) - 1
-        except ValueError:
-            continue
-
-        if 0 <= page_index < total_pages:
-            pages.add(page_index)
-
-    return pages if pages else set(range(total_pages))
-
-
-def _parse_page_index_list(value) -> list[int]:
-    if value is None:
-        return []
-
-    if isinstance(value, (list, tuple, set)):
-        raw_values = value
-    else:
-        raw_values = str(value).split(",")
-
-    page_indices = set()
-    for raw_value in raw_values:
-        try:
-            page_index = int(raw_value)
-        except TypeError, ValueError:
-            continue
-
-        if page_index >= 0:
-            page_indices.add(page_index)
-
-    return sorted(page_indices)
-
-
 def _sanitize_crop_box(crop_box) -> list[float] | None:
     if not isinstance(crop_box, (list, tuple)) or len(crop_box) != 4:
         return None
@@ -963,7 +925,7 @@ def _get_document_crop_settings(document: ProcessedDocument) -> dict:
                 stored_crop_boxes.get("first_page_side")
             ),
         },
-        "excluded_pages": _parse_page_index_list(pdf_options.get("excluded_pages")),
+        "excluded_pages": parse_page_indexes(pdf_options.get("excluded_pages")),
         "page_range": str(pdf_options.get("page_range", "") or "").strip(),
     }
 
@@ -971,27 +933,14 @@ def _get_document_crop_settings(document: ProcessedDocument) -> dict:
 def _build_page_selection(
     total_pages: int, page_range: str, excluded_pages, first_page_side: str
 ) -> tuple[set[int], list[int], dict[int, str], set[int]]:
-    allowed_pages = _parse_page_range(page_range, total_pages)
+    allowed_pages = parse_page_range(page_range, total_pages)
     excluded_set = {
-        page
-        for page in _parse_page_index_list(excluded_pages)
-        if 0 <= page < total_pages
+        page for page in parse_page_indexes(excluded_pages) if page < total_pages
     }
-    included_pages = [
-        page_index
-        for page_index in range(total_pages)
-        if page_index in allowed_pages and page_index not in excluded_set
-    ]
-
-    page_sides = {}
-    current_side = _normalize_first_page_side(first_page_side)
-    for page_index in range(total_pages):
-        if page_index not in allowed_pages:
-            continue
-        page_sides[page_index] = current_side
-        current_side = "left" if current_side == "right" else "right"
-
-    return allowed_pages, included_pages, page_sides, excluded_set
+    sides = crop_sides(
+        allowed_pages, allowed_pages, _normalize_first_page_side(first_page_side)
+    )
+    return allowed_pages, sorted(allowed_pages - excluded_set), sides, excluded_set
 
 
 def _pdf_page_count(pdf_path: Path) -> int:
@@ -1006,6 +955,27 @@ def _pdf_page_count(pdf_path: Path) -> int:
     from pypdf import PdfReader
 
     return len(PdfReader(pdf_path).pages)
+
+
+def _check_page_selection(settings: dict, pdf_path: Path) -> None:
+    """Refuse a page selection for a new run that does not fit the PDF.
+
+    Only a new run may be refused: one that has begun keeps its pages.
+    """
+
+    options = settings.get("pdf_options")
+    if pdf_path.suffix.lower() != ".pdf" or not isinstance(options, dict):
+        return
+    if not (options.get("page_range") or options.get("excluded_pages")):
+        return
+    options["page_range"] = checked_page_range(options.get("page_range"))
+    try:
+        total_pages = _pdf_page_count(pdf_path)
+    except Exception:
+        # The run itself reports a PDF that cannot be opened.
+        current_app.logger.warning("Unable to count the pages of a PDF.", exc_info=True)
+        return
+    selected_pages(options, total_pages)
 
 
 def _metadata_flagged_page_indexes(metadata: dict, total_pages: int) -> set[int]:
@@ -1508,7 +1478,7 @@ def _build_density_stack_preview(
 
     excluded_set = {
         page_index
-        for page_index in _parse_page_index_list(excluded_page_indices)
+        for page_index in parse_page_indexes(excluded_page_indices)
         if page_index in unique_pages
     }
     candidate_pages = [
@@ -2674,6 +2644,11 @@ def upload_document():
             return jsonify(
                 {"error": "Document exceeds the configured upload limit."}
             ), 413
+        try:
+            _check_page_selection(settings, file_path)
+        except PageSelectionError as exc:
+            shutil.rmtree(user_dir, ignore_errors=True)
+            return jsonify({"error": str(exc)}), 400
 
         web_path = (
             f"/uploads/{current_user.id}/doc_processor_docs/{doc_uuid}/{safe_filename}"
@@ -3338,6 +3313,8 @@ def process_document(document_id):
         candidate_settings, _ = _retry_settings_with_explicit_overrides(
             document, choices
         )
+        if not (resumable_pdf or recovery_pdf):
+            _check_page_selection(candidate_settings, source_path)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
@@ -3419,7 +3396,7 @@ def get_pdf_preview(document_id):
     excluded_pages = (
         current_crop_settings["excluded_pages"]
         if raw_excluded_pages is None
-        else _parse_page_index_list(raw_excluded_pages)
+        else parse_page_indexes(raw_excluded_pages)
     )
 
     doc = None
@@ -3652,7 +3629,7 @@ def get_source_file(document_id):
         ".epub": "application/epub+zip",
     }
     mimetype = mime_map.get(suffix, "application/octet-stream")
-    download_name = secure_filename(document.filename) or local_path.name
+    download_name = stored_file_name(document.filename) or local_path.name
 
     response = send_file(
         local_path,
@@ -3692,7 +3669,7 @@ def set_pdf_crop(document_id):
             raw_crop_boxes.get("first_page_side")
         ),
     }
-    excluded_pages = _parse_page_index_list(data.get("excluded_pages"))
+    excluded_pages = parse_page_indexes(data.get("excluded_pages"))
 
     pdf_path = _resolve_local_path(document.file_path)
     if not pdf_path or not pdf_path.is_file():
@@ -4192,9 +4169,7 @@ def download_job_result(job_id):
 
 def _render_text_document_export(document, export_format: str) -> tuple[str, str]:
     """Render the same portable text artifact for HTTP and queued MCP exports."""
-    safe_name = secure_filename(document.filename.rsplit(".", 1)[0])
-    if not safe_name:
-        safe_name = "processed_document"
+    safe_name = document_stem(document.filename)
     document_metadata = get_canonical_document_metadata(document)
     document_title = (
         get_document_display_title(document, document_metadata) or safe_name
@@ -4352,11 +4327,8 @@ def export_document(document_id):
                 content, mimetype = _render_text_document_export(document, export_format)
             except (OSError, RuntimeError, ValueError):
                 return jsonify({"error": "Diagram rendering is unavailable. Please try the export again."}), 503
-        safe_name = secure_filename(document.filename.rsplit(".", 1)[0]) or "processed_document"
-        return Response(
-            content, mimetype=mimetype,
-            headers={"Content-disposition": f'attachment; filename="{safe_name}.{export_format}"'},
-        )
+        name = f"{document_stem(document.filename)}.{export_format}"
+        return Response(content, mimetype=mimetype, headers=attachment_headers(name))
 
     if export_format in {"epub", "docx", "pdf"}:
         epub_image_mode = (
@@ -4601,18 +4573,11 @@ def export_debug_artifacts(document_id):
                 arcname = file_path.relative_to(output_folder)
                 zf.write(file_path, arcname)
 
-    memory_file.seek(0)
-
-    safe_name = secure_filename(document.filename.rsplit(".", 1)[0])
-    if not safe_name:
-        safe_name = "document"
-
+    name = f"{document_stem(document.filename)}_debug_pipeline.zip"
     return Response(
         memory_file.getvalue(),
         mimetype="application/zip",
-        headers={
-            "Content-disposition": f'attachment; filename="{safe_name}_debug_pipeline.zip"'
-        },
+        headers=attachment_headers(name),
     )
 
 
@@ -4951,6 +4916,13 @@ def upload_project_documents(project_id):
                 return jsonify(
                     {"error": f"'{file.filename}' exceeds the configured upload limit."}
                 ), 413
+            try:
+                _check_page_selection(settings, file_path)
+            except PageSelectionError as exc:
+                db.session.rollback()
+                for created_dir in created_dirs:
+                    shutil.rmtree(created_dir, ignore_errors=True)
+                return jsonify({"error": f"{file.filename}: {exc}"}), 400
 
             web_path = f"/uploads/{current_user.id}/doc_processor_docs/{doc_uuid}/{safe_filename}"
             document = ProcessedDocument(
@@ -5062,6 +5034,11 @@ def start_project_run(project_id):
                 proj_doc.settings_overrides,
                 user=current_user,
             )
+            source_path = _resolve_local_path(document.file_path)
+            if source_path is not None and not (
+                _has_resumable_pdf_state(document) or _has_pdf_recovery_state(document)
+            ):
+                _check_page_selection(effective_settings, source_path)
         except ValueError as exc:
             return jsonify({"error": f"{document.filename}: {exc}"}), 400
         planned.append((document, "queued", effective_settings, None))
@@ -5476,7 +5453,7 @@ def export_project(project_id):
             {"error": "No completed documents available to export in this project."}
         ), 400
 
-    safe_project_name = secure_filename(project.name) or "project_export"
+    safe_project_name = safe_stem(project.name, "project_export")
 
     if export_mode == "separate":
         if export_format in ["epub", "docx", "pdf"]:
@@ -5554,13 +5531,10 @@ def export_project(project_id):
 
                 zip_file.writestr(filename, content)
 
-        zip_buffer.seek(0)
         return Response(
             zip_buffer.getvalue(),
             mimetype="application/zip",
-            headers={
-                "Content-disposition": f'attachment; filename="{safe_project_name}.zip"'
-            },
+            headers=attachment_headers(f"{safe_project_name}.zip"),
         )
 
     if export_mode == "concatenated":
@@ -5599,9 +5573,7 @@ def export_project(project_id):
             return Response(
                 final_content,
                 mimetype="text/markdown",
-                headers={
-                    "Content-disposition": f'attachment; filename="{safe_project_name}.md"'
-                },
+                headers=attachment_headers(f"{safe_project_name}.md"),
             )
 
         elif export_format == "html":
@@ -5652,9 +5624,7 @@ def export_project(project_id):
             return Response(
                 project_diagrams_html(final_html),
                 mimetype="text/html",
-                headers={
-                    "Content-disposition": f'attachment; filename="{safe_project_name}.html"'
-                },
+                headers=attachment_headers(f"{safe_project_name}.html"),
             )
 
         elif export_format in ["epub", "docx", "pdf"]:

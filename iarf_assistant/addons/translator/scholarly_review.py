@@ -570,7 +570,10 @@ def _literal_occurrences(source: str, needle: str) -> list[tuple[int, int]]:
 
 
 def _anchor_witnesses(source: str, start: int, end: int) -> tuple[str, str]:
-    normalized = unicodedata.normalize("NFKC", source)
+    return _text_around(unicodedata.normalize("NFKC", source), start, end)
+
+
+def _text_around(normalized: str, start: int, end: int) -> tuple[str, str]:
     before = normalized[max(0, start - 40) : start][-40:]
     after = normalized[end : min(len(normalized), end + 40)][:40]
     return before, after
@@ -2421,10 +2424,11 @@ def _surviving_occurrence(previous: Any, target: str) -> int | None:
 
     places = _literal_occurrences(target, str(_get(previous, "anchor_text") or ""))
     witnesses = _get(previous, "witness_before"), _get(previous, "witness_after")
+    normalized = unicodedata.normalize("NFKC", target)
     alike = [
         index
         for index, (start, end) in enumerate(places)
-        if _anchor_witnesses(target, start, end) == witnesses
+        if _text_around(normalized, start, end) == witnesses
     ]
     index = _get(previous, "occurrence_index")
     if index in alike:

@@ -15,6 +15,11 @@ Import only from an authorized source path. For PDFs, use `source.page_count`
 to derive the intended physical page set. Configure only advertised properties
 and inspect their effective values; do not probe guessed settings during a run.
 
+Pages count from 1 everywhere: `page_range` (`"1-20, 25"`) selects them, and
+`exclude_page_numbers` leaves some of them out. A choice that the PDF does not have
+is refused at import, configuration and start (`invalid_page_selection`). Running
+headers and footers are removed unless `removehf` is `false`.
+
 Metadata prepass, initial cropping, extracted-image boxes, and visual boundary
 correction are separate stages. Passive extraction defaults to full pages with
 initial cropping off. Keep visual boundary correction opt-in unless requested;
@@ -86,7 +91,8 @@ the frozen limits of any existing execution.
 
 Use schema `carlina.document-batches.v1`. Ranges are inclusive, physical,
 one-based, ordered, and non-overlapping. Cover the entire intended page set
-exactly once, within the advertised maximum number of batches.
+exactly once, within the advertised maximum number of batches. Start refuses a plan
+that misses a selected page and names the first ones (`invalid_batch_plan`).
 
 Budget each actual multi-page packet for **all** images, prompts, schema, shared
 context, and the combined HTML output. Current planning estimates charge 8,192

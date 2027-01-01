@@ -10,6 +10,7 @@ from pydantic import Field
 from ...core.mcp_tool_runtime import McpToolRuntime
 from .mcp_execution import create_mcp_project
 from .mcp_settings import ExportMetadataSettings, TranslatorSettings
+from .project_list import ProjectState
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -458,28 +459,26 @@ def register_project_tools(
     @server.tool(
         name="carlina_translator_list",
         description=(
-            "List owner-scoped translation projects in Translator. Filter by status "
-            "(e.g. 'completed', 'in_progress') to inspect progress, segments, and "
-            "completed target documents."
+            "List the owner's translation projects, newest first. Each has its state "
+            "(not_planned, planning, planned, translating, partly_translated or "
+            "translated) with total_units and translated_units. Its own status field "
+            "is only that of the latest operation. Filter the list by state with "
+            "status: completed means translated, and in_progress means planning, "
+            "translating or partly_translated. If has_more is true, pass next_offset "
+            "as offset for the next page."
         ),
     )
     async def translator_list(
-        status: str | None = None,
-        limit: int = 50,
+        status: ProjectState | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 50,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> dict[str, Any]:
         principal = runtime.authorize("mcp.translator")
 
         def run() -> dict[str, Any]:
-            project_client = client(runtime.app, principal.owner_user_id)
-            projects = project_client.list_projects(limit=limit)
-            if status:
-                normalized = str(status).strip().lower()
-                projects = [
-                    p
-                    for p in projects
-                    if str(p.get("status") or "").strip().lower() == normalized
-                ]
-            return {"projects": projects}
+            return client(runtime.app, principal.owner_user_id).project_page(
+                state=status, limit=limit, offset=offset
+            )
 
         try:
             return await runtime.run(run)

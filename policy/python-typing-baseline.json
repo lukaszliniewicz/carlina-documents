@@ -1270,14 +1270,6 @@
         }
       },
       {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 23,
-          "endColumn": 26,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportArgumentType",
         "range": {
           "startColumn": 83,
@@ -7974,38 +7966,6 @@
         "range": {
           "startColumn": 16,
           "endColumn": 29,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportArgumentType",
-        "range": {
-          "startColumn": 31,
-          "endColumn": 38,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 40,
-          "endColumn": 44,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 31,
-          "endColumn": 38,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 34,
-          "endColumn": 36,
           "lineCount": 1
         }
       }
