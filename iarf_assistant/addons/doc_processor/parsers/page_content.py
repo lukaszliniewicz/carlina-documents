@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 
 from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString, PageElement, PreformattedString
@@ -10,6 +10,7 @@ from bs4.element import NavigableString, PageElement, PreformattedString
 from .page_seam import serialize_nodes
 
 _ROOTS = ("main_content", "footnotes")
+_SCOPE = "data-footnote-scope"
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _BLOCKS = _HEADINGS | {
     "article",
@@ -72,44 +73,34 @@ def split_page_roots(soup: BeautifulSoup) -> tuple[str, str]:
     return "".join(parts["main_content"]), "".join(parts["footnotes"])
 
 
-def join_note_fragments(
-    notes: BeautifulSoup,
-    *,
-    continues: Callable[[Tag, Tag], bool],
-    merge: Callable[[Tag, Tag], None],
-) -> None:
-    """Give a note the rest of its text that the next page wrote as a paragraph."""
+def as_rest_of_note(soup: BeautifulSoup, note: Tag, rest: Tag) -> Tag:
+    """Give a paragraph that continues a note the element of that note."""
 
-    previous: Tag | None = None
-    for node in _significant(notes):
-        if not isinstance(node, Tag):
-            previous = None
-        elif _is_note(node):
-            previous = node
-        elif previous is None or node.name != "p" or not continues(previous, node):
-            previous = None
-        else:
-            if previous.name != "p":
-                rest = notes.new_tag(previous.name)
-                rest["class"] = node.get("class") or ""
-                node.wrap(rest)
-                node = rest
-            merge(previous, node)
+    if rest.name != "p" or note.name == "p" or not _is_note(note) or _is_note(rest):
+        return rest
+    wrapper = soup.new_tag(note.name)
+    wrapper["class"] = rest.get("class") or ""
+    rest.wrap(wrapper)
+    return wrapper
 
 
 def arrange_notes(notes: BeautifulSoup) -> str:
     """Put the notes into lists, with headings and loose text between the lists.
 
-    A heading that the next page of the same notes repeats is kept once.
+    A heading that the next page of the same notes repeats is kept once. The notes
+    of another chapter can have the same heading; their scope tells them apart.
     """
 
     arranged: list[Tag] = []
     heading = ""
+    scope: object = None
     items: Tag | None = None
     loose: Tag | None = None
-    for node in list(_flattened(notes)):
+    nodes = list(_flattened(notes))
+    for index, node in enumerate(nodes):
         if isinstance(node, Tag) and _is_note(node):
             loose = None
+            scope = node.get(_SCOPE)
             if items is None:
                 items = notes.new_tag("ol", attrs={"class": "endnotes-list"})
                 arranged.append(items)
@@ -118,7 +109,7 @@ def arrange_notes(notes: BeautifulSoup) -> str:
             loose = None
             if node.name in _HEADINGS:
                 text = " ".join(node.get_text().split())
-                if text == heading:
+                if text == heading and _next_scope(nodes[index:], scope) == scope:
                     continue
                 heading = text
             if _has_content(node):
@@ -132,6 +123,19 @@ def arrange_notes(notes: BeautifulSoup) -> str:
             loose.append(node.extract())
             arranged.append(loose)
     return "\n".join(part.decode() for part in arranged)
+
+
+def _next_scope(nodes: list[PageElement], default: object) -> object:
+    """Return the scope of the next note, or the default if there is none."""
+
+    return next(
+        (
+            node.get(_SCOPE)
+            for node in nodes
+            if isinstance(node, Tag) and _is_note(node)
+        ),
+        default,
+    )
 
 
 def _flattened(parent: Tag) -> Iterator[PageElement]:
@@ -150,19 +154,6 @@ def _flattened(parent: Tag) -> Iterator[PageElement]:
         yield child
         if isinstance(child, Tag):
             yield from child.find_all(class_="footnote")
-
-
-def _significant(parent: Tag) -> list[PageElement]:
-    return [
-        child
-        for child in parent.contents
-        if isinstance(child, Tag)
-        or (
-            isinstance(child, NavigableString)
-            and not isinstance(child, PreformattedString)
-            and child.strip()
-        )
-    ]
 
 
 def _is_note(tag: Tag) -> bool:

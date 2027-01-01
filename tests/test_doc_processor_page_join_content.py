@@ -25,10 +25,10 @@ def _table(first: str, second: str) -> Tag:
     return table
 
 
-def _notes(*pages: str) -> Tag:
+def _notes(*pages: str, **options) -> Tag:
     body = "<main_content><p>Text on this page.</p></main_content>"
     html = concatenate_html_pages(
-        [f"{body}<footnotes>{page}</footnotes>" for page in pages]
+        [f"{body}<footnotes>{page}</footnotes>" for page in pages], **options
     )
     section = BeautifulSoup(html, "html.parser").find("section", id="footnotes")
     assert isinstance(section, Tag)
@@ -128,6 +128,7 @@ def test_loose_rows_and_row_groups_are_not_mixed():
         ("Table 3. Members by year", False),
         ("Table 3 (continued)", False),
         ("Table 3. Members by year, cont.", False),
+        ("(continued)", False),
         ("Table 3 (women)", True),
         ("Table 4. Guests", True),
     ],
@@ -155,6 +156,25 @@ def test_a_table_without_rows_takes_over_the_header_of_the_next_page():
     assert table.find("thead") is not None
 
 
+@pytest.mark.parametrize("empty", ["<thead></thead>", "<tbody></tbody>"])
+def test_an_empty_row_group_does_not_stand_beside_the_new_header(empty):
+    table = _table(
+        f"<caption>Members</caption>{empty}", f"{HEAD}<tr><td>1846</td><td>2</td></tr>"
+    )
+    groups = [child.name for child in table.find_all(True, recursive=False)]
+    assert groups == ["caption", "thead", "tbody"]
+    assert len(table.find_all("tr")) == 2
+
+
+def test_a_split_row_is_joined_past_an_empty_row_group():
+    table = _table(
+        '<tbody><tr class="continues"><td class="continues">A long</td></tr></tbody>'
+        "<tbody></tbody>",
+        '<tbody><tr class="continued"><td class="continued">entry</td></tr></tbody>',
+    )
+    assert _texts(table.find_all("tr")) == ["A long entry"]
+
+
 def test_a_split_row_is_joined_even_when_the_header_changes():
     table = _table(
         "<thead><tr><th>Year</th></tr></thead>"
@@ -165,6 +185,25 @@ def test_a_split_row_is_joined_even_when_the_header_changes():
     )
     assert "A long entry" in _texts(table.find_all("tr"))
     assert len(table.find_all("tr")) == 4
+
+
+@pytest.mark.parametrize("joined", [True, False])
+def test_the_page_begins_before_the_first_text_of_the_page(joined):
+    row = (
+        '<td class="continued">entry</td>' if joined else "<td>entry</td><td>more</td>"
+    )
+    table = _table(
+        "<thead><tr><th>Year</th></tr></thead>"
+        '<tbody><tr class="continues"><td class="continues">A long</td></tr></tbody>',
+        "<thead><tr><th>Other</th></tr></thead>"
+        f'<tbody><tr class="continued">{row}</tr></tbody>',
+    )
+    (marker,) = table.find_all("span", class_="pagebreak")
+    marker.replace_with("|")
+    text = " ".join(table.get_text(" ").split())
+    assert text == (
+        "Year A long | entry Other" if joined else "Year A long | Other entry more"
+    )
 
 
 @pytest.mark.parametrize(
@@ -252,6 +291,46 @@ def test_the_rest_of_a_note_written_as_a_paragraph_joins_the_note():
     ]
 
 
+@pytest.mark.parametrize(
+    "options",
+    [{"boundary_flags": {0: {"footnotes": "separate"}}}, {"page_numbers": [1, 3]}],
+)
+def test_the_rest_of_a_note_joins_only_across_an_open_boundary(options):
+    section = _notes(
+        '<div class="footnote continues" id="a" data-footnote-label="1">A note.</div>',
+        '<p class="continued">Something else.</p>',
+        **options,
+    )
+    assert _texts(section.find_all("li")) == ["1 A note."]
+    assert _texts(section.find_all("p")) == ["Something else."]
+
+
+def test_a_requested_merge_joins_the_rest_of_a_note():
+    section = _notes(
+        '<div class="footnote" id="a" data-footnote-label="1">A long note that</div>',
+        "<p>ends here.</p>",
+        boundary_flags={0: {"footnotes": "merge"}},
+    )
+    assert _texts(section.find_all("li")) == ["1 A long note that ends here."]
+
+
+def test_the_same_heading_opens_the_notes_of_the_next_chapter():
+    def notes(scope, *labels):
+        return f'<section data-footnote-scope="{scope}"><h2>Notes</h2>' + "".join(
+            f'<div class="footnote" id="{scope}-{label}" '
+            f'data-footnote-label="{label}">Note.</div>'
+            for label in labels
+        )
+
+    section = _notes(
+        f"{notes('ch1', 1)}</section>{notes('ch2', 1)}</section>",
+        f"{notes('ch2', 2)}</section>",
+    )
+    children = section.find_all(True, recursive=False)
+    assert [child.name for child in children] == ["h2", "ol", "h2", "ol"]
+    assert [len(notes.find_all("li")) for notes in section.find_all("ol")] == [1, 2]
+
+
 def test_content_outside_the_page_roots_is_kept():
     page = normalize_extracted_page_html(
         "Here is the page:<main_content><p>First column.</p></main_content>"
@@ -287,9 +366,30 @@ def test_notes_inside_the_main_root_are_not_repeated():
         ("f1", "1"),
         ("f12a", "12a"),
         ("fiv", "iv"),
+        ("fIV", "IV"),
+        ("fCD", "CD"),
+        ("fmid", ""),
         ("f*", "*"),
+        ("f注1", "注1"),
+        ("f注-1", ""),
     ],
 )
 def test_a_note_label_is_read_only_from_a_plain_id(note_id, label):
     section = _notes(f'<div class="footnote" id="{note_id}">Smith 1990.</div>')
     assert _texts(section.find_all("li")) == [f"{label} Smith 1990.".strip()]
+
+
+def test_a_described_target_is_found_on_another_page():
+    page = concatenate_html_pages(
+        [
+            '<main_content><p>A<span class="footnote_marker">'
+            '<a href="#f注-1">1</a></span>'
+            ".</p></main_content><footnotes></footnotes>",
+            "<main_content><p>B.</p></main_content><footnotes>"
+            '<div class="footnote" id="f注-1">1 Note.</div></footnotes>',
+        ]
+    )
+    soup = BeautifulSoup(page, "html.parser")
+    assert soup.find("sup", class_="footnote-unresolved") is None
+    target = soup.select_one("sup a")["href"][1:]
+    assert soup.find(id=target).get_text().strip().startswith("1 Note.")

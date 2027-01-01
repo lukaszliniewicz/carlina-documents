@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 from .pdf_rendering import get_optimal_scale_factor as get_optimal_scale_factor
 from .table_assembly import merge_continued_table, merge_split_row
 from .assembly_report import AssemblyReport, collecting, set_boundary
-from .page_content import arrange_notes, join_note_fragments, split_page_roots
+from .page_content import arrange_notes, as_rest_of_note, split_page_roots
 from .page_seam import join_container, join_text, serialize_nodes
 from carlina.core.language import SENTENCE_FINAL_PUNCTUATION
 from ..image_crops import process_extracted_images as _process_extracted_images
@@ -545,8 +545,11 @@ def _display_footnote_label(value: str) -> str:
 
 
 # What can follow "f" or "fm" as a printed label: 12, 12a, a, iv, * or a label in
-# another script. "fn1" and "foot1" are names and say nothing about the label.
-_LABEL_IN_ID = re.compile(r"\d+[A-Za-z]?|[A-Za-z]|[ivxlc]+|[*†‡§#]+|[^\x00-\x7f].*")
+# another script. "fn1", "fmid" and "f注-1" are names and say nothing about the label.
+_LABEL_IN_ID = re.compile(
+    r"\d+[A-Za-z]?|[A-Za-z]|[*†‡§#]+|(?:[^\x00-\x7f][0-9A-Za-z]*)+"
+    r"|(?i:m*(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))(?<=.)"
+)
 
 
 def _footnote_label_from_id(raw_id: str) -> str:
@@ -1513,6 +1516,13 @@ def _concatenate_html_pages(
                     )
                 )
 
+                if (
+                    section_name == "footnotes"
+                    and can_merge
+                    and (has_class_signal or force_text_merge)
+                ):
+                    first_t2 = as_rest_of_note(soup, last_t1, first_t2)
+
                 source_toc_pair = _is_source_toc(last_t1) and _is_source_toc(
                     first_t2
                 )
@@ -1600,9 +1610,6 @@ def _concatenate_html_pages(
         normalize_toc_lists(soup_main)
     else:
         remove_source_toc_blocks(soup_main)
-    join_note_fragments(
-        soup_footnotes, continues=has_boundary_continuation, merge=merge_nodes
-    )
     normalize_footnote_links(soup_main, soup_footnotes, preserve_note_labels=preserve_note_labels)
 
     footnotes_html = arrange_notes(soup_footnotes)

@@ -30,6 +30,7 @@ _BLOCK_TAGS = frozenset(
     }
 )
 
+_GROUPS = ["thead", "tbody", "tfoot"]
 # "Table 3 (continued)" repeats the caption "Table 3. Members by year".
 _CONTINUATION_NOTE = re.compile(
     r"[\s.,;:(\[\u2013\u2014-]*"
@@ -55,7 +56,7 @@ def _place_page_markers(
     )
     if incoming_cell is not None:
         for marker in reversed(markers):
-            incoming_cell.insert(0, marker)
+            incoming_cell.insert(0, marker.extract())
         return
 
     target_cell = next(
@@ -73,9 +74,9 @@ def _place_page_markers(
     )
     for marker in markers:
         if isinstance(destination, Tag):
-            destination.append(marker)
+            destination.append(marker.extract())
         else:
-            first.insert_before(marker)
+            first.insert_before(marker.extract())
 
 
 def merge_continued_table(
@@ -92,7 +93,7 @@ def merge_continued_table(
     group and foot keeps its place.
     """
 
-    page_markers = list(second.find_all("span", class_="pagebreak"))
+    markers = list(second.find_all("span", class_="pagebreak"))
     header, bodies, foot = _incoming_rows(first, second)
 
     target = _last_body(first)
@@ -103,27 +104,33 @@ def merge_continued_table(
     ):
         split_row = None
 
-    incoming = [*header, *(row for rows in bodies for row in rows), *foot]
+    following = [*(row for rows in bodies for row in rows), *foot]
+    joined = False
     if split_row is not None:
-        incoming.sort(key=lambda row: row is not split_row)
-    kept = {id(row) for row in incoming}
-    pending = [
-        marker
-        for marker in page_markers
-        if not any(id(ancestor) in kept for ancestor in marker.parents)
-    ]
-    for marker in pending:
-        marker.extract()
-    if pending:
-        _place_page_markers(first, incoming, pending)
-
-    if split_row is not None and merge_split_row(
-        last_row[0], split_row, cell_continues=row_continues, join_cells=merge_row
-    ):
-        bodies[0].remove(split_row)
+        # Its text comes first now, in front of a header that stays.
+        markers = _markers_outside(markers, following)
+        _place_page_markers(first, [split_row], markers)
+        joined = merge_split_row(
+            last_row[0], split_row, cell_continues=row_continues, join_cells=merge_row
+        )
+    if joined:
+        bodies[0].pop(0)
+    else:
+        if split_row is None:
+            markers = _markers_outside(markers, [*header, *following])
+        _place_page_markers(first, [*header, *following], markers)
 
     _append_rows(first, target, header, bodies, foot)
     second.decompose()
+
+
+def _markers_outside(markers: Sequence[Tag], rows: Sequence[Tag]) -> list[Tag]:
+    kept = {id(row) for row in rows}
+    return [
+        marker
+        for marker in markers
+        if not any(id(ancestor) in kept for ancestor in marker.parents)
+    ]
 
 
 def _incoming_rows(
@@ -171,10 +178,13 @@ def _append_rows(
     first: Tag, target: Tag, header: list[Tag], bodies: list[list[Tag]], foot: list[Tag]
 ) -> None:
     bodies = [rows for rows in bodies if rows]
-    first_foot = first.find("tfoot", recursive=False)
     if header and not _has_rows(first):
+        for group in first.find_all(_GROUPS, recursive=False):
+            if group.find(True) is None:
+                group.decompose()
         _append_group(first, "thead", header)
         header = []
+    first_foot = first.find("tfoot", recursive=False)
     if first_foot is not None and (header or bodies):
         # A foot closes the table, so one from an earlier page becomes a group.
         first_foot.name = "tbody"
@@ -211,11 +221,12 @@ def _append_group(table: Tag, name: str, rows: list[Tag]) -> None:
 
 def _last_body(table: Tag) -> Tag:
     bodies = table.find_all("tbody", recursive=False)
-    return bodies[-1] if bodies else table
+    filled = [body for body in bodies if _rows(body)]
+    return (filled or bodies or [table])[-1]
 
 
 def _has_rows(table: Tag) -> bool:
-    groups = table.find_all(["thead", "tbody", "tfoot"], recursive=False)
+    groups = table.find_all(_GROUPS, recursive=False)
     return any(_rows(group) for group in (table, *groups))
 
 
@@ -251,7 +262,7 @@ def _repeats_header(row: Tag, known: set[tuple[str, ...]]) -> bool:
 
 def _repeats_caption(caption: Tag, first: Tag | None) -> bool:
     text = _CONTINUATION_NOTE.sub("", _plain_text(caption))
-    if first is None:
+    if first is None or not text:
         return not text
     printed = _plain_text(first)
     return printed.startswith(text) and not printed[len(text) :][:1].isalnum()
