@@ -15,7 +15,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
@@ -934,25 +934,29 @@ class DocumentReview:
         # A target can be a note container while its explicitly identified
         # children are also discoverable. Keep the outer body once.
         roots: list[Tag] = []
+        root_by_id: dict[int, Tag] = {}
+
+        def enclosing_root(tag: Tag) -> Tag | None:
+            current: PageElement | None = tag
+            while current is not None:
+                root = root_by_id.get(id(current))
+                if root is not None:
+                    return root
+                current = current.parent
+            return None
+
         for body in sorted(
             [*explicit, *targets], key=lambda tag: self._positions.get(id(tag), 0)
         ):
-            if any(root is body or _is_descendant(body, root) for root in roots):
+            if enclosing_root(body) is not None:
                 continue
             roots.append(body)
+            root_by_id[id(body)] = body
 
         body_refs: dict[int, list[Tag]] = {id(body): [] for body in roots}
+        target_by_id = {id(tag): tag for tag in targets}
         for target_id, refs in refs_by_target.items():
-            target = next((body for body in roots if id(body) == target_id), None)
-            if target is None:
-                target_tag = next(
-                    (tag for tag in targets if id(tag) == target_id), None
-                )
-                if target_tag is not None:
-                    target = next(
-                        (body for body in roots if _is_descendant(target_tag, body)),
-                        None,
-                    )
+            target = enclosing_root(target_by_id[target_id])
             if target is not None:
                 body_refs.setdefault(id(target), []).extend(refs)
 
@@ -996,18 +1000,13 @@ class DocumentReview:
                 or id(tag.parent) in note_tags
             ):
                 note_tags.add(id(tag))
-        body_by_id = {id(body): body for body in roots}
         body_by_tag: dict[int, Tag] = {}
         for tag in self._soup.find_all(True):
             if id(tag) not in note_tags:
                 continue
-            current: PageElement | None = tag
-            while current is not None:
-                body = body_by_id.get(id(current))
-                if body is not None:
-                    body_by_tag[id(tag)] = body
-                    break
-                current = current.parent
+            body = enclosing_root(tag)
+            if body is not None:
+                body_by_tag[id(tag)] = body
         self._note_index = {
             "bodies": roots,
             "refs": body_refs,
@@ -2501,9 +2500,22 @@ class DocumentReview:
         cloned_tags = list(successor.find_all(True))
         if len(tags) != len(cloned_tags):
             raise _error("unable to prepare cleanup")
-        for original, cloned in zip(tags, cloned_tags):
-            if id(original) in accepted:
-                cloned.extract()
+        removals = [
+            cloned
+            for original, cloned in zip(tags, cloned_tags)
+            if id(original) in accepted
+        ]
+        # Without a known position, extract() searches the parent's children.
+        # Removing from the end leaves the earlier positions valid.
+        positions: dict[int, dict[int, int]] = {}
+        for cloned in reversed(removals):
+            parent = cast("Tag", cloned.parent)
+            siblings = positions.get(id(parent))
+            if siblings is None:
+                siblings = positions[id(parent)] = {
+                    id(child): index for index, child in enumerate(parent.contents)
+                }
+            cloned.extract(_self_index=siblings[id(cloned)])
         return str(successor), {
             "roles": sorted(roles),
             "scope": "document" if pages is None else "pages",

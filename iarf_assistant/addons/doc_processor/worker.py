@@ -14,7 +14,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from flask import current_app as app
 from sqlalchemy import and_, case, func, inspect as sa_inspect, or_, update
@@ -833,9 +833,6 @@ def _document_source_path(doc: ProcessedDocument) -> Path:
 
 def _partial_output_from_state(partial_state: dict, doc: ProcessedDocument):
     from .note_arrangement import note_arrangement_enabled
-    from iarf_assistant.addons.doc_processor.parsers.pdf_utils import (
-        convert_html_to_clean_markdown,
-    )
 
     try:
         partial_html = concatenate_html_pages(
@@ -849,12 +846,10 @@ def _partial_output_from_state(partial_state: dict, doc: ProcessedDocument):
             source_file_path=doc.file_path,
             relaxed=True,
         )
-        return semantic.html, convert_html_to_clean_markdown(semantic.html)
+        return semantic.html
     except Exception as exc:
-        logger.error(
-            "Failed to generate preview HTML/Markdown for partial state: %s", exc
-        )
-        return "", ""
+        logger.error("Failed to generate preview HTML for partial state: %s", exc)
+        return ""
 
 
 @dataclass(frozen=True)
@@ -1126,10 +1121,6 @@ def _process_with_native_parser(
 ):
     import time
 
-    from iarf_assistant.addons.doc_processor.parsers.pdf_utils import (
-        convert_html_to_clean_markdown,
-    )
-
     start_time = time.time()
     reasoning_metadata = _reasoning_run_metadata(doc.settings)
     invocation_settings = doc.settings if isinstance(doc.settings, dict) else {}
@@ -1314,7 +1305,7 @@ def _process_with_native_parser(
     db.session.commit()
 
     if partial:
-        partial_html, partial_markdown = _partial_output_from_state(partial_state, doc)
+        partial_html = _partial_output_from_state(cast("dict", partial_state), doc)
 
         return {
             "paused": False,
@@ -1326,23 +1317,13 @@ def _process_with_native_parser(
             if status == "STOPPED_USER"
             else None,
             "html": partial_html,
-            "markdown": partial_markdown,
             "pdf_state": partial_state,
         }
-
-    try:
-        final_html = html_content or ""
-        final_markdown = convert_html_to_clean_markdown(final_html)
-    except Exception as e:
-        logger.error("Failed to generate Markdown for final state: %s", e)
-        final_html = str(html_content) if html_content else ""
-        final_markdown = ""
 
     result = {
         "paused": False,
         "partial_error": False,
-        "html": final_html,
-        "markdown": final_markdown,
+        "html": html_content or "",
         "image_crop_sources": getattr(parser, "image_crop_sources", {}),
         "assembly_inputs": getattr(parser, "assembly_inputs", None),
         "import_repairs": getattr(parser, "import_repairs", ()),

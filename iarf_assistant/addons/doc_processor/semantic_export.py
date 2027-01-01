@@ -233,6 +233,9 @@ class DocumentResourceResolver:
 
     def __init__(self, *, user_id: int):
         self.user_id = int(user_id)
+        # Reference to the owning document and its index entry.
+        self._entries: dict[str, tuple[str, dict[str, object]]] = {}
+        self._scanned = False
 
     def resolve_pdf_cover(self, request: SemanticExportRequest, page: int) -> bytes:
         from .cover_source import owned_pdf_source
@@ -272,69 +275,116 @@ class DocumentResourceResolver:
             ),
         )
 
-    def resolve(self, resource: SemanticExportResource) -> bytes:
+    def index(self, request: SemanticExportRequest) -> None:
+        """Start one export's reference map with the document the request names."""
+
         from .models import ProcessedDocument
 
-        documents = ProcessedDocument.query.filter_by(user_id=self.user_id).all()
+        self._entries = {}
+        self._scanned = False
+        snapshot = request.metadata.get("source-snapshot")
+        named = snapshot.get("document-id") if isinstance(snapshot, Mapping) else None
+        if request.resources and named and isinstance(named, str):
+            document = ProcessedDocument.query.filter_by(
+                id=named, user_id=self.user_id
+            ).first()
+            if document is not None:
+                self._add_entries(document)
+
+    def _add_entries(self, document) -> None:
+        entries = (document.settings or {}).get(RESOURCE_INDEX_KEY)
+        if not isinstance(entries, list):
+            # A legacy source snapshot may have been handed off before a
+            # request transaction committed the private index. Rebuild it
+            # from the owned current row only; every opaque identity and
+            # every byte is still verified below, so this never turns into
+            # a mutable upload-path fallback.
+            try:
+                entries, _unused_sources = _document_resource_entries(document)
+            except SemanticExportError:
+                return
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(ref := entry.get("ref"), str):
+                self._entries.setdefault(ref, (str(document.id), entry))
+
+    def _add_library_entries(self) -> None:
+        """Read every owned document, for snapshots that name no usable one."""
+
+        from sqlalchemy.orm import load_only
+
+        from .models import ProcessedDocument
+
+        columns = load_only(
+            ProcessedDocument.id,
+            ProcessedDocument.user_id,
+            ProcessedDocument.settings,
+        )
+        library = ProcessedDocument.query.filter_by(user_id=self.user_id)
+        documents = library.options(columns).all()
+        # Only those without an index need their text, to make one.
+        unindexed = [
+            document.id
+            for document in documents
+            if not isinstance((document.settings or {}).get(RESOURCE_INDEX_KEY), list)
+        ]
+        if unindexed:
+            library.filter(ProcessedDocument.id.in_(unindexed)).all()
         for document in documents:
-            entries = (document.settings or {}).get(RESOURCE_INDEX_KEY)
-            if not isinstance(entries, list):
-                # A legacy source snapshot may have been handed off before a
-                # request transaction committed the private index. Rebuild it
-                # from the owned current row only; every opaque identity and
-                # every byte is still verified below, so this never turns into
-                # a mutable upload-path fallback.
-                try:
-                    entries, _unused_sources = _document_resource_entries(document)
-                except SemanticExportError:
-                    continue
-            for entry in entries:
-                if not isinstance(entry, dict) or entry.get("ref") != resource.ref:
-                    continue
-                expected = {
-                    key: entry.get(key)
-                    for key in (
-                        "ref",
-                        "media_type",
-                        "filename",
-                        "byte_length",
-                        "sha256",
-                        "owner_attestation",
-                    )
-                }
-                if expected != resource.to_dict():
-                    raise SemanticExportError("semantic-export-resource-attestation")
-                if entry.get("owner_attestation") != _owner_attestation(
-                    user_id=self.user_id,
-                    document_id=str(document.id),
-                    ref=resource.ref,
-                    digest=resource.sha256,
-                ):
-                    raise SemanticExportError("semantic-export-resource-attestation")
-                source = entry.get("source")
-                if not isinstance(source, str):
-                    raise SemanticExportError("semantic-export-resource-index")
-                try:
-                    path = resolve_upload_reference(
-                        source, uploads_dir=uploads_root(), require_within_uploads=True
-                    )
-                    if path is None or not path.is_file():
-                        raise OSError("missing")
-                    path.resolve().relative_to(
-                        (uploads_root() / str(self.user_id)).resolve()
-                    )
-                    data = path.read_bytes()
-                except OSError, RuntimeError, TypeError, ValueError:
-                    raise SemanticExportError(
-                        "semantic-export-resource-unavailable"
-                    ) from None
-                if (
-                    len(data) != resource.byte_length
-                    or hashlib.sha256(data).hexdigest() != resource.sha256
-                ):
-                    raise SemanticExportError("semantic-export-resource-changed")
-                return data
-        raise SemanticExportError("semantic-export-resource-not-found")
+            self._add_entries(document)
+        self._scanned = True
+
+    def resolve(self, resource: SemanticExportResource) -> bytes:
+        if resource.ref not in self._entries and not self._scanned:
+            self._add_library_entries()
+        if resource.ref not in self._entries:
+            raise SemanticExportError("semantic-export-resource-not-found")
+        return self._verified_bytes(resource, *self._entries[resource.ref])
+
+    def _verified_bytes(
+        self,
+        resource: SemanticExportResource,
+        document_id: str,
+        entry: dict[str, object],
+    ) -> bytes:
+        expected = {
+            key: entry.get(key)
+            for key in (
+                "ref",
+                "media_type",
+                "filename",
+                "byte_length",
+                "sha256",
+                "owner_attestation",
+            )
+        }
+        if expected != resource.to_dict():
+            raise SemanticExportError("semantic-export-resource-attestation")
+        if entry.get("owner_attestation") != _owner_attestation(
+            user_id=self.user_id,
+            document_id=document_id,
+            ref=resource.ref,
+            digest=resource.sha256,
+        ):
+            raise SemanticExportError("semantic-export-resource-attestation")
+        source = entry.get("source")
+        if not isinstance(source, str):
+            raise SemanticExportError("semantic-export-resource-index")
+        try:
+            path = resolve_upload_reference(
+                source, uploads_dir=uploads_root(), require_within_uploads=True
+            )
+            if path is None or not path.is_file():
+                raise OSError("missing")
+            path.resolve().relative_to((uploads_root() / str(self.user_id)).resolve())
+            data = path.read_bytes()
+        except OSError, RuntimeError, TypeError, ValueError:
+            raise SemanticExportError("semantic-export-resource-unavailable") from None
+        if (
+            len(data) != resource.byte_length
+            or hashlib.sha256(data).hexdigest() != resource.sha256
+        ):
+            raise SemanticExportError("semantic-export-resource-changed")
+        return data
 
 
 def _materialized_html(
@@ -446,6 +496,8 @@ def export_semantic_document(
         raise SemanticExportError("semantic-export-cover-format")
     # Every projection, including byte-exact HTML, proves that the declared
     # manifest still belongs to this provider scope before returning an artifact.
+    if isinstance(resolver, DocumentResourceResolver):
+        resolver.index(request)
     resolved = {
         resource.ref: resolver.resolve(resource) for resource in request.resources
     }

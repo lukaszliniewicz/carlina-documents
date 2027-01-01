@@ -83,7 +83,24 @@ class _Placement:
     ordinal: int | None
 
 
-def _native_list_context(note: Tag) -> _Placement:
+def _list_ordinals(parent: Tag) -> dict[int, int]:
+    items = parent.find_all("li", recursive=False)
+    step = -1 if parent.has_attr("reversed") else 1
+    try:
+        ordinal = int(str(parent.get("start", str(len(items) if step < 0 else 1))))
+    except ValueError:
+        ordinal = 1
+    ordinals: dict[int, int] = {}
+    for item in items:
+        with suppress(ValueError):
+            ordinal = int(str(item.get("value", str(ordinal))))
+        ordinals[id(item)] = ordinal
+        ordinal += step
+    return ordinals
+
+
+def _native_list_context(note: Tag, ordinals: dict[int, dict[int, int]]) -> _Placement:
+    """``ordinals`` holds each list's numbering, read before any note moves."""
     parent = note.parent
     if (
         note.name != "li"
@@ -93,19 +110,10 @@ def _native_list_context(note: Tag) -> _Placement:
         return _Placement(note, "div", None, None)
     if parent.name == "ul":
         return _Placement(note, "ul", None, None)
-    items = parent.find_all("li", recursive=False)
-    step = -1 if parent.has_attr("reversed") else 1
-    try:
-        ordinal = int(str(parent.get("start", str(len(items) if step < 0 else 1))))
-    except ValueError:
-        ordinal = 1
-    for item in items:
-        with suppress(ValueError):
-            ordinal = int(str(item.get("value", str(ordinal))))
-        if item is note:
-            break
-        ordinal += step
-    return _Placement(note, "ol", str(parent.get("type") or "1"), ordinal)
+    numbering = ordinals.get(id(parent))
+    if numbering is None:
+        numbering = ordinals[id(parent)] = _list_ordinals(parent)
+    return _Placement(note, "ol", str(parent.get("type") or "1"), numbering[id(note)])
 
 
 def _index_units(
@@ -311,6 +319,7 @@ def place_chapter_notes(soup: BeautifulSoup, metadata: Mapping[str, object]) -> 
     units, references, scope_units = _index_units(soup, level, note_ids)
     addressed = _addressed_collections(soup)
     groups: dict[_Unit, list[_Placement]] = defaultdict(list)
+    ordinals: dict[int, dict[int, int]] = {}
     for note in notes:
         if any(id(parent) in addressed for parent in note.parents):
             continue
@@ -321,7 +330,7 @@ def place_chapter_notes(soup: BeautifulSoup, metadata: Mapping[str, object]) -> 
             document_numbering=arrangement.get("numbering") == "document",
         )
         if unit is not None:
-            groups[unit].append(_native_list_context(note))
+            groups[unit].append(_native_list_context(note, ordinals))
     if not groups:
         return
     collections: dict[_Unit, Tag] = {}

@@ -1465,6 +1465,10 @@ def _concatenate_html_pages(
 
     def merge_parts(parts, section_name):
         combined = []
+        # The last entry stays parsed, as later pages may still join it. It is
+        # written out only once another entry takes its place.
+        tail = None
+        tail_page_index = 0
 
         def merge_boundary(
             merge: Callable[..., None], *args: Any, **kwargs: Any
@@ -1502,13 +1506,13 @@ def _concatenate_html_pages(
                 pagebreak["aria-label"] = str(page_index + 1)
                 soup.insert(0, pagebreak)
 
-            if not combined:
+            if tail is None:
                 if has_page_content:
-                    combined.append((page_index, str(soup)))
+                    tail = BeautifulSoup(str(soup), "html.parser")
+                    tail_page_index = page_index
                 continue
 
-            prev_page_index, prev_html = combined[-1]
-            prev_soup = BeautifulSoup(prev_html, "html.parser")
+            prev_page_index, prev_soup = tail_page_index, tail
             top_tags_1 = [
                 t
                 for t in prev_soup.contents
@@ -1617,7 +1621,6 @@ def _concatenate_html_pages(
                     merge_boundary(merge_nodes, last_t1, first_t2, force_text_merge)
                     merged_boundary = True
 
-            combined[-1] = (prev_page_index, str(prev_soup))
             has_remaining_content = bool(
                 soup.get_text(strip=True)
                 or soup.find("img")
@@ -1625,14 +1628,18 @@ def _concatenate_html_pages(
                 or soup.find(class_="pagebreak")
             )
             if has_page_content and has_remaining_content:
-                combined.append((page_index, str(soup)))
+                combined.append(str(prev_soup))
+                tail = BeautifulSoup(str(soup), "html.parser")
+                tail_page_index = page_index
             elif has_page_content and merged_boundary:
                 # A fully merged page still advances the physical tail.  The
                 # next page must compare against this page, not the page where
                 # the now-spanning block originally began.
-                combined[-1] = (page_index, str(prev_soup))
+                tail_page_index = page_index
 
-        return [html for _, html in combined]
+        if tail is not None:
+            combined.append(str(tail))
+        return combined
 
     final_main = merge_parts(main_content_parts, "main_content")
     final_footnotes = merge_parts(footnotes_parts, "footnotes")

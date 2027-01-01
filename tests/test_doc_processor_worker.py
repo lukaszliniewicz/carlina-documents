@@ -138,14 +138,9 @@ def test_direct_native_parser_keeps_source_html_unchanged():
             with patch.object(worker, "_sync_document_metadata"):
                 with patch.object(worker, "flag_modified"):
                     with patch.object(worker.db.session, "commit"):
-                        with patch(
-                            "iarf_assistant.addons.doc_processor.parsers.pdf_utils.convert_html_to_clean_markdown",
-                            return_value="Kept structure",
-                        ):
-                            result = worker._process_with_native_parser(document)
+                        result = worker._process_with_native_parser(document)
 
     assert result["html"] == source_html
-    assert result["markdown"] == "Kept structure"
     expected_source = Path(worker.app.root_path) / "uploads" / "1" / "example.docx"
     assert Path(get_parser.call_args.args[0]) == expected_source.resolve()
 
@@ -192,13 +187,10 @@ def test_native_worker_uses_configured_upload_root_when_package_root_is_split(tm
     with app.app_context(), patch.object(worker, "get_parser", return_value=parser) as get_parser:
         with patch.object(worker, "LLMService"), patch.object(worker, "_sync_document_metadata"), patch.object(
             worker, "flag_modified"
-        ), patch.object(worker.db.session, "commit"), patch(
-            "iarf_assistant.addons.doc_processor.parsers.pdf_utils.convert_html_to_clean_markdown",
-            return_value="Parsed from live data",
-        ):
+        ), patch.object(worker.db.session, "commit"):
             result = worker._process_with_native_parser(document)
 
-    assert result["markdown"] == "Parsed from live data"
+    assert result["html"] == "<p>Parsed from live data</p>"
     assert Path(get_parser.call_args.args[0]) == source.resolve()
 
 
@@ -903,7 +895,7 @@ def test_native_worker_reads_txt_from_stored_upload_web_path(tmp_path, monkeypat
         result = worker._process_with_native_parser(document)
 
     assert "<h1>Document title</h1>" in result["html"]
-    assert "First paragraph" in result["markdown"]
+    assert "First paragraph" in result["html"]
 
 
 def test_native_engine_preserves_direct_parser_html():
@@ -919,7 +911,6 @@ def test_native_engine_preserves_direct_parser_html():
         "paused": False,
         "partial_error": False,
         "html": "<p><span class='kept'>Semantic HTML</span></p>",
-        "markdown": "Semantic HTML",
     }
 
     with patch.object(worker, "_get_client", return_value=client):
@@ -929,7 +920,6 @@ def test_native_engine_preserves_direct_parser_html():
     direct_parser.assert_called_once_with(document, queue, "job-1")
     client.parse_document.assert_not_called()
     assert result["html"] == direct_result["html"]
-    assert result["markdown"] == direct_result["markdown"]
     assert result["resolved_engine"] == "native"
 
 
