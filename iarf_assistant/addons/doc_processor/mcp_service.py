@@ -180,6 +180,13 @@ class DocProcessorMcpServiceError(RuntimeError):
         super().__init__(message)
 
 
+def _document_changed() -> DocProcessorMcpServiceError:
+    return DocProcessorMcpServiceError(
+        "The document changed in this moment. Read its current state and try again.",
+        code="document_changed",
+    )
+
+
 # A compatibility alias is useful to callers that name the boundary error
 # after the service rather than the add-on product.
 DocProcessorMcpError = DocProcessorMcpServiceError
@@ -750,6 +757,14 @@ class DocProcessorMcpService:
             )
         return document
 
+    def has_document(self, document_id: str) -> bool:
+        return (
+            db.session.query(ProcessedDocument.id)
+            .filter_by(id=document_id, user_id=self.owner_user_id)
+            .first()
+            is not None
+        )
+
     def _safe_document(
         self,
         document_id: str,
@@ -1128,6 +1143,8 @@ class DocProcessorMcpService:
             raise DocProcessorMcpServiceError(
                 "Document settings are invalid.", code="invalid_settings"
             ) from exc
+        if not lock_unchanged(document):
+            raise _document_changed()
         document.settings = effective_settings
         flag_modified(document, "settings")
         try:
@@ -1439,6 +1456,8 @@ class DocProcessorMcpService:
             document.status == "needs_cropping"
             and not (normalized_mode == "passive" and is_pdf)
         ):
+            if not lock_unchanged(document):
+                raise _document_changed()
             document.settings = settings
             flag_modified(document, "settings")
             db.session.commit()
@@ -1478,11 +1497,7 @@ class DocProcessorMcpService:
                 }
         keep_finished_version(document, settings)
         if not lock_unchanged(document):
-            raise DocProcessorMcpServiceError(
-                "The document changed while it was being started. Read its current "
-                "state and try again.",
-                code="document_changed",
-            )
+            raise _document_changed()
         document.settings = settings
         document.status = document_state
         document.error_message = None

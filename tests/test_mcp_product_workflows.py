@@ -25,6 +25,7 @@ from iarf_assistant.addons.translator import (
     models,
     operation_delivery,
     operations,
+    scholarly_review,
     target_contract,
     target_persistence,
     worker as translator_worker,
@@ -37,7 +38,12 @@ from iarf_assistant.addons.translator.models import (
 )
 from iarf_assistant.core.encryption import EncryptionService, InstallationKeyStore
 from iarf_assistant.core.mcp_gateway_runtime import start_mcp_gateway
-from iarf_assistant.core.mcp_jobs import get_execution, issue_access_key
+from iarf_assistant.core.mcp_jobs import (
+    create_execution,
+    get_execution,
+    issue_access_key,
+    transition_execution,
+)
 from iarf_assistant.extensions import db
 from iarf_assistant.models import LLMModel, LLMProvider, McpExecution, User
 
@@ -297,6 +303,23 @@ def test_document_import_configure_start_and_poll_over_mcp(
         assert "metadata" not in started.structured_content["document"]
     assert polled.structured_content["product"]["state"] == "queued"
     assert product_gateway.doc_queue.enqueued[0][0] == "process_document"
+
+
+def test_an_agent_learns_that_its_book_was_deleted(product_gateway):
+    async def calls(client: Client):
+        with product_gateway.app.app_context():
+            execution = create_execution(1, "doc_processor", "document", "gone", {})
+            transition_execution(execution, "cancelled")
+            db.session.commit()
+            execution_id = execution.id
+        answer = await client.call_tool(
+            "carlina_job_get", {"execution_id": execution_id}
+        )
+        assert not answer.is_error, answer.content
+        assert answer.structured_content["execution"]["status"] == "cancelled"
+        assert "deleted" in str(answer.structured_content), answer.structured_content
+
+    asyncio.run(_with_client(product_gateway, calls))
 
 
 @pytest.mark.parametrize("recoverable_state", ["failed", "partial", "cancelled"])
@@ -1180,3 +1203,155 @@ def test_translator_start_rejects_missing_dossier_before_queue_dispatch(
             ).count()
             == 0
         )
+
+
+def test_an_agent_prepares_a_project_again_whose_preparation_was_cancelled(
+    product_gateway,
+):
+    async def calls(client: Client):
+        request = {
+            "name": "Cancelled preparation",
+            "target_lang": "pl",
+            "document_id": "doc-cancelled-planning",
+            "mode": "passive",
+        }
+        created = await client.call_tool("carlina_translator_create", request)
+        project_id = created.structured_content["project_id"]
+        with product_gateway.app.app_context():
+            operation = TranslationOperation.query.filter_by(
+                project_id=project_id
+            ).one()
+            operations.request_cancellation(operation)
+            db.session.commit()
+        refused = await client.call_tool(
+            "carlina_translator_start",
+            {
+                "project_id": project_id,
+                "mode": "passive",
+                "executor_profile": EXECUTOR_PROFILE,
+            },
+        )
+        assert refused.is_error
+        assert "Call carlina_translator_create again" in refused.content[0].text
+        assert "the same idempotency_key" in refused.content[0].text
+        again = await client.call_tool("carlina_translator_create", request)
+        assert again.structured_content["project_id"] == project_id
+        with product_gateway.app.app_context():
+            operation = TranslationOperation.query.filter_by(
+                project_id=project_id, state="queued"
+            ).one()
+            _run_source_planning(product_gateway, operation)
+
+    asyncio.run(_with_client(product_gateway, calls))
+
+
+def test_an_agent_carries_out_a_retranslation_that_the_owner_asked_for(
+    product_gateway,
+):
+    product_gateway.translator_queue.request_cancel = lambda *_args, **_kwargs: None
+
+    def ask(project_id):
+        project = db.session.get(models.TranslationProject, project_id)
+        # What Carlina researches by itself does not concern the agent.
+        project.settings = {**project.settings, "enable_research": True}
+        plan = models.TranslationSourcePlan.query.filter_by(project_id=project_id).one()
+        scholarly_review.create_retranslation_request(
+            project,
+            scope={"kind": "blocks", "block_ids": [plan.blocks[0].id]},
+            custom_prompt="Use the formal address.",
+            annotation_profile="none",
+            research_choice="await_external",
+            dossier_revision_id=None,
+            rationale=None,
+            idempotency_key=str(uuid.uuid4()),
+            actor=scholarly_review.ReviewActor("owner", 1),
+        )
+        db.session.commit()
+
+    async def calls(client: Client):
+        project_id = await _create_planned_passive_translation(
+            client, product_gateway, "doc-retranslation"
+        )
+        with product_gateway.app.app_context():
+            ask(project_id)
+        shown = await client.call_tool(
+            "carlina_translator_get", {"project_id": project_id}
+        )
+        (listed,) = shown.structured_content["retranslation_requests"]
+        assert listed["state"] == "requested"
+        assert listed["block_count"] == 1
+        assert listed["instruction"] == "Use the formal address."
+        start = {
+            "project_id": project_id,
+            "mode": "passive",
+            "executor_profile": EXECUTOR_PROFILE,
+            "retranslation_request_id": listed["id"],
+        }
+        refused = await client.call_tool("carlina_translator_start", start)
+        assert refused.is_error
+        assert "carlina_translator_research_dossier_submit" in refused.content[0].text
+        dossier = await client.call_tool(
+            "carlina_translator_research_dossier_submit",
+            {
+                "project_id": project_id,
+                "client_submission_id": "for-the-request",
+                "payload": {"document_brief": "A letter to a bishop."},
+                "provenance": None,
+                "scope": {"kind": "blocks", "block_ids": listed["block_ids"]},
+            },
+        )
+        assert not dossier.is_error, dossier.content
+        start["research_dossier_revision_id"] = dossier.structured_content[
+            "revision_id"
+        ]
+        started = await client.call_tool("carlina_translator_start", start)
+        assert not started.is_error, started.content
+        with product_gateway.app.app_context():
+            request = db.session.get(models.TranslationRetranslationRequest, listed["id"])
+            assert request.state == "started"
+            config = TranslationBlockWorkflowConfig.query.filter_by(
+                operation_id=request.operation_id
+            ).one()
+            scope = config.config_json["translation_scope"]
+            assert (scope["mode"], scope["block_ids"]) == (
+                "explicit",
+                listed["block_ids"],
+            )
+            assert "Use the formal address." in str(config.config_json)
+            assert config.config_json["research_dossier"]["revision_id"] == (
+                start["research_dossier_revision_id"]
+            )
+        shown = await client.call_tool(
+            "carlina_translator_get", {"project_id": project_id}
+        )
+        assert shown.structured_content["retranslation_requests"] == []
+        execution_id = started.structured_content["execution"]["execution_id"]
+        for _attempt in range(2):
+            cancelled = await client.call_tool(
+                "carlina_job_cancel", {"execution_id": execution_id}
+            )
+            assert not cancelled.is_error, cancelled.content
+            assert cancelled.structured_content["cancelled"] is True
+        with product_gateway.app.app_context():
+            request = db.session.get(models.TranslationRetranslationRequest, listed["id"])
+            assert request.state == "cancelled"
+        closed = await client.call_tool("carlina_translator_start", start)
+        assert closed.is_error
+        assert "closed already" in closed.content[0].text
+        with product_gateway.app.app_context():
+            project = db.session.get(models.TranslationProject, project_id)
+            assert project.settings["enable_research"] is True
+            project.settings = {**project.settings, "enable_research": False}
+            db.session.commit()
+        # The rest of the book is a run of its own.
+        del start["retranslation_request_id"]
+        del start["research_dossier_revision_id"]
+        rest = await client.call_tool("carlina_translator_start", start)
+        assert not rest.is_error, rest.content
+        with product_gateway.app.app_context():
+            operation = TranslationOperation.query.filter_by(
+                project_id=project_id, state="queued"
+            ).one()
+            assert operation.idempotency_key.startswith("translate-")
+
+    asyncio.run(_with_client(product_gateway, calls))

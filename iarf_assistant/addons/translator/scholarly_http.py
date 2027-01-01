@@ -24,7 +24,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ...database_utils import run_transaction_with_retry
 from ...extensions import db
-from . import document_review, refusals, review_records, scholarly_review
+from . import (
+    document_review,
+    refusals,
+    retranslation,
+    review_records,
+    scholarly_review,
+)
 from .block_workspace_api import BlockWorkspaceIntegrityError, load_block_source_plan
 from .models import TranslationProject, TranslationShareGrant
 from .qa_diagnostics import QaDiagnosticsError, set_qa_disposition
@@ -1101,6 +1107,30 @@ def scholarly_attach_retranslation_dossier(project_id: str, request_id: str):
     return jsonify({"request": retranslation_request(result)})
 
 
+def scholarly_close_retranslation_request(project_id: str, request_id: str):
+    """Close a request that the owner does not want to carry out."""
+
+    role_error = _role_required("owner")
+    if role_error is not None:
+        return role_error
+    body = _json_body(keys={"expected_version"}, maximum_bytes=1024)
+    if not isinstance(body, dict):
+        return body
+    version = body["expected_version"]
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return _error_response("retranslation-request-shape", 400)
+    result, error = _call_service(
+        lambda: retranslation.close(
+            g.project, request_id, expected_version=version, actor=g.review_actor
+        ),
+        mutation=True,
+        latest_projector=retranslation_request,
+    )
+    if error is not None:
+        return error
+    return jsonify({"request": retranslation_request(result)})
+
+
 def scholarly_document_review_outline(project_id: str):
     role_error = _role_required("owner", "reviewer", "viewer")
     if role_error is not None:
@@ -1358,6 +1388,7 @@ def register_scholarly_routes(blueprint: Blueprint) -> Blueprint:
         ("/api/projects/<project_id>/glossary-suggestions/<suggestion_id>/resolve", "scholarly_resolve_glossary_suggestion", project_access_required(scholarly_resolve_glossary_suggestion), ("POST",)),
         ("/api/projects/<project_id>/retranslation-requests", "scholarly_list_retranslation_requests", project_access_required(scholarly_list_retranslation_requests), ("GET",)),
         ("/api/projects/<project_id>/retranslation-requests", "scholarly_create_retranslation_request", project_access_required(scholarly_create_retranslation_request), ("POST",)),
+        ("/api/projects/<project_id>/retranslation-requests/<request_id>/close", "scholarly_close_retranslation_request", project_access_required(scholarly_close_retranslation_request), ("POST",)),
         ("/api/projects/<project_id>/retranslation-requests/<request_id>/dossier", "scholarly_attach_retranslation_dossier", project_access_required(scholarly_attach_retranslation_dossier), ("POST",)),
         ("/api/projects/<project_id>/document-review/outline", "scholarly_document_review_outline", project_access_required(scholarly_document_review_outline), ("GET",)),
         ("/api/projects/<project_id>/document-review/fetch", "scholarly_document_review_fetch", project_access_required(scholarly_document_review_fetch), ("POST",)),

@@ -1,6 +1,7 @@
 import io
 import tempfile
 import time
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -29,6 +30,8 @@ from iarf_assistant.core import safe_sqlite_store
 from iarf_assistant.core.task_queue import TaskQueue
 from iarf_assistant.extensions import db
 from iarf_assistant.models import User
+
+_mcp_jobs = import_module(f"{routes.__name__.partition('.')[0]}.core.mcp_jobs")
 
 
 class FakeQueue:
@@ -886,7 +889,7 @@ def test_project_run_control_pause_resume_and_stop():
 
             stop_payload = response.get_json()
             assert stop_payload["stop_requested"] is True
-            assert stop_payload["status"] == "stopping"
+            assert stop_payload["status"] == "cancelled"
             assert fake_queue.cancel_requests == [("job-active", 1, "User requested project stop")]
             assert db.session.get(ProjectRunDocument, queued_entry.id).status == "cancelled"
             assert db.session.get(ProcessedDocument, queued_doc.id).status == "cancelled"
@@ -1852,3 +1855,239 @@ def test_project_start_uses_configured_upload_root_when_package_root_is_split():
             db.session.remove()
             db.drop_all()
             db.engine.dispose()
+
+
+@pytest.fixture
+def collection(tmp_path):
+    """A run with two books, whose states each test sets."""
+
+    app = _make_app(tmp_path)
+    (tmp_path / "uploads").mkdir(exist_ok=True)
+    with app.app_context():
+        db.create_all()
+        db.session.add(User(id=1, email="stop@example.test", password_hash="test"))
+        db.session.commit()
+        project = DocumentProject(user_id=1, name="Collection")
+        run = ProjectRun(project=project, user_id=1, concurrency_limit=1)
+        for position, name in enumerate(["first.txt", "second.txt"]):
+            (tmp_path / "uploads" / name).write_bytes(b"source")
+            document = ProcessedDocument(
+                user_id=1, filename=name, file_path=f"/uploads/{name}", status="created"
+            )
+            run.documents.append(
+                ProjectRunDocument(
+                    document=document,
+                    position=position,
+                    status="queued",
+                    effective_settings={"engine_id": "auto"},
+                )
+            )
+        db.session.add_all([project, run])
+        db.session.commit()
+        queue = FakeQueue()
+
+        def set_states(*states, run_status="running", **flags):
+            run.status = run_status
+            for name, value in flags.items():
+                setattr(run, name, value)
+            for entry, (entry_state, document_state) in zip(
+                run.documents, states, strict=True
+            ):
+                entry.status, entry.document.status = entry_state, document_state
+                if entry_state != "queued" and document_state not in {
+                    "created",
+                    "completed",
+                }:
+                    entry.job_id = f"job-of-{entry.document.filename}"
+                    entry.document.settings = {
+                        "active_project_run_document_id": entry.id,
+                        "active_job_id": entry.job_id,
+                    }
+            db.session.commit()
+
+        def call(view, *arguments, method="POST", **data):
+            with (
+                app.test_request_context("/", method=method, json=data),
+                patch.object(routes, "current_user", SimpleNamespace(id=1)),
+                patch.object(routes, "_get_task_queue", return_value=queue),
+            ):
+                response = view.__wrapped__(*arguments)
+            db.session.expire_all()
+            return response
+
+        def control(action):
+            return call(
+                routes.control_project_run, run.id, action=action
+            ).get_json()["status"]
+
+        yield SimpleNamespace(
+            call=call, control=control, queue=queue, run=run, set_states=set_states
+        )
+        db.session.remove()
+        db.drop_all()
+        db.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("states", "flags"),
+    [
+        ([("paused", "paused"), ("paused", "paused")], {"pause_requested": True}),
+        ([("processing", "processing"), ("queued", "created")], {}),
+        ([("scheduling", "created"), ("completed", "completed")], {}),
+        # An earlier version left this behind: nobody works on it any more.
+        (
+            [("processing", "processing"), ("completed", "completed")],
+            {"run_status": "stopping", "stop_requested": True},
+        ),
+    ],
+)
+def test_stop_ends_a_run_whatever_its_books_wait_for(collection, states, flags):
+    collection.set_states(*states, **flags)
+    assert collection.control("stop") == "cancelled"
+    for entry, (_entry_state, document_state) in zip(
+        collection.run.documents, states, strict=True
+    ):
+        ended = "completed" if document_state == "completed" else "cancelled"
+        assert (entry.status, entry.job_id) == (ended, None)
+        if entry.document.status != "created":
+            assert entry.document.status == ended
+        assert "active_job_id" not in (entry.document.settings or {})
+    # An ended run stays ended.
+    assert collection.control("resume") == "cancelled"
+    assert collection.control("pause") == "cancelled"
+    assert collection.run.stop_requested is True
+    response = collection.call(
+        routes.delete_project, collection.run.project_id, method="DELETE"
+    )
+    assert response.get_json() == {"success": True}
+
+
+def test_stop_lets_a_worker_store_the_text_it_has_finished(collection):
+    collection.set_states(("processing", "finalizing"), ("queued", "created"))
+    assert collection.control("stop") == "stopping"
+    first, second = collection.run.documents
+    assert (first.status, first.document.status) == ("processing", "finalizing")
+    assert second.status == "cancelled"
+    first.document.status = "completed"
+    sync_project_run_document(first.id, "completed", collection.queue)
+    assert collection.run.status == "cancelled"
+
+
+def test_a_book_that_another_worker_is_storing_is_left_alone(collection):
+    collection.set_states(("completed", "completed"), ("queued", "finalizing"))
+    schedule_project_run(collection.run.id, collection.queue)
+    second = collection.run.documents[1]
+    assert (second.status, second.document.status) == ("cancelled", "finalizing")
+    assert collection.queue.enqueued == []
+    collection.set_states(("completed", "completed"), ("queued", "finalizing"))
+    assert collection.control("stop") == "cancelled"
+    assert second.document.status == "finalizing"
+
+
+def test_stop_leaves_a_book_to_the_agent_that_took_it_over(collection):
+    collection.set_states(("processing", "processing"), ("queued", "created"))
+    document = collection.run.documents[0].document
+    execution = _mcp_jobs.create_execution(1, "doc_processor", "document", document.id, {})
+    document.settings = {**document.settings, "mcp_execution_id": execution.id}
+    db.session.commit()
+    assert collection.control("stop") == "cancelled"
+    assert document.status == "processing"
+    assert execution.status == "queued"
+
+
+def test_deleting_a_book_lets_the_rest_of_its_run_go_on(collection):
+    collection.set_states(("processing", "processing"), ("queued", "created"))
+    first, second = collection.run.documents
+    remaining = second.id
+    collection.call(routes.delete_document, first.document_id, method="DELETE")
+    (entry,) = collection.run.documents
+    assert (entry.id, entry.status) == (remaining, "processing")
+    assert [payload["document_id"] for _name, payload in collection.queue.enqueued] == [
+        entry.document_id
+    ]
+    collection.call(routes.delete_document, entry.document_id, method="DELETE")
+    assert collection.run.documents == []
+    assert collection.run.status == "completed"
+
+
+def test_a_book_is_deleted_although_its_run_cannot_go_on(collection, tmp_path):
+    collection.set_states(("processing", "processing"), ("queued", "created"))
+    folder = tmp_path / "book"
+    folder.mkdir()
+    first = collection.run.documents[0]
+    with (
+        patch.object(routes, "_managed_document_storage_dir", return_value=folder),
+        patch.object(
+            project_service, "schedule_project_run", side_effect=OSError("queue")
+        ),
+    ):
+        response = collection.call(
+            routes.delete_document, first.document_id, method="DELETE"
+        )
+    assert response.get_json() == {"success": True}
+    assert not folder.exists()
+
+
+def test_deleting_a_book_ends_the_run_of_its_agent(collection):
+    document = collection.run.documents[0].document
+    execution = _mcp_jobs.create_execution(1, "doc_processor", "document", document.id, {})
+    document.settings = {"mcp_execution_id": execution.id}
+    document.status = "processing"
+    db.session.commit()
+    collection.call(routes.delete_document, document.id, method="DELETE")
+    assert execution.status == "cancelled"
+
+
+def test_a_book_that_was_stopped_does_not_come_back_as_waiting(
+    collection, tmp_path, monkeypatch
+):
+    import fitz
+
+    worker = import_module(f"{routes.__package__}.worker")
+    source = tmp_path / "uploads" / "first.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page()
+        pdf.save(source)
+    collection.set_states(
+        ("preparing_crop_review", "preparing_crop_review"), ("queued", "created")
+    )
+    entry = collection.run.documents[0]
+    document = entry.document
+    document.file_path = "/uploads/first.pdf"
+    db.session.commit()
+
+    def stopped_while_the_model_answers(*_arguments, **_options):
+        assert collection.control("stop") == "cancelled"
+
+    monkeypatch.setattr(worker, "_document_source_path", lambda _document: source)
+    monkeypatch.setattr(
+        routes,
+        "_ensure_crop_review_metadata_suggestions",
+        stopped_while_the_model_answers,
+    )
+    payload = {
+        "document_id": document.id,
+        "user_id": 1,
+        "project_run_document_id": entry.id,
+    }
+    result = worker.prepare_crop_review(payload, collection.queue, entry.job_id)
+    assert result["superseded"] is True
+    db.session.expire_all()
+    assert (entry.status, document.status) == ("cancelled", "cancelled")
+
+
+def test_a_job_that_ends_while_it_is_cancelled_stays_ended(tmp_path, monkeypatch):
+    queue = TaskQueue(str(tmp_path), "doc_processor")
+    job_id = queue.enqueue("any", {})
+    queue.set_status(job_id, {"status": "processing"})
+    change, ended = queue.cache.change_dict, []
+
+    def change_after_the_end(key, updates_for, **options):
+        if not ended:
+            ended.append(key)
+            queue.set_status(job_id, {"status": "completed"})
+        return change(key, updates_for, **options)
+
+    monkeypatch.setattr(queue.cache, "change_dict", change_after_the_end)
+    assert queue.request_cancel(job_id, requested_by=1)["status"] == "completed"
+    assert queue.is_cancel_requested(job_id) is False

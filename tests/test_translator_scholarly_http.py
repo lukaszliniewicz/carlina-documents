@@ -549,6 +549,44 @@ def test_viewer_cannot_list_editorial_retranslation_requests(app, project, monke
     listing.assert_not_called()
 
 
+def test_only_the_owner_closes_a_retranslation_request(app, project, monkeypatch):
+    monkeypatch.setattr(http, "_project", lambda _value: project)
+    url = (
+        f"/addons/translator/api/projects/{PROJECT_ID}"
+        "/retranslation-requests/request-1/close"
+    )
+    closed = {"id": "request-1", "state": "cancelled", "version": 3}
+    actor = ReviewActor("reviewer", share_grant_id="grant-reviewer")
+    with (
+        patch.object(http.db.session, "commit"),
+        patch.object(http.retranslation, "close", return_value=closed) as close,
+        patch.object(http, "retranslation_request", side_effect=dict),
+    ):
+        client = app.test_client()
+        with (
+            patch.object(http, "current_user", _anon()),
+            patch.object(
+                http.scholarly_review, "resolve_share_grant", return_value=actor
+            ),
+            patch.object(http, "_grant_label", return_value="Reviewer"),
+        ):
+            refused = client.post(
+                url,
+                json={"expected_version": 2},
+                headers={http.SHARE_TOKEN_HEADER: "trg_reviewer.secret"},
+            )
+        assert refused.status_code == 403
+        close.assert_not_called()
+        owner = SimpleNamespace(is_authenticated=True, id=7)
+        with patch.object(http, "current_user", owner):
+            unclear = client.post(url, json={"expected_version": True})
+            answered = client.post(url, json={"expected_version": 2})
+    assert unclear.status_code == 400
+    assert answered.get_json() == {"request": closed}
+    assert close.call_args.args[1] == "request-1"
+    assert close.call_args.kwargs["expected_version"] == 2
+
+
 def test_flag_and_qa_disposition_routes_forward_actor_and_map_errors(
     app, project, monkeypatch
 ):

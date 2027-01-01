@@ -77,4 +77,22 @@ describe("RetranslationRequestsDialog", () => {
     await fireEvent.click(view.getByRole("button", { name: "Start exact request" }));
     expect(onExecute).toHaveBeenCalledWith(request);
   });
+
+  it("lets the owner close a request and, without a model, give it to an agent", async () => {
+    const onAskAgent = vi.fn();
+    const onCloseRequest = vi.fn();
+    const started = { ...awaitingRequest, state: "started", research_choice: "reuse_dossier" };
+    const view = render(RetranslationRequestsDialog, {
+      props: { open: true, accessRole: "owner", requests: [started], modelChosen: false, onAskAgent, onCloseRequest }
+    });
+
+    expect(view.queryByRole("button", { name: /check or retry/i })).toBeNull();
+    await fireEvent.click(view.getByRole("button", { name: "Give it to an agent" }));
+    expect(onAskAgent).toHaveBeenCalledOnce();
+    await fireEvent.click(view.getByRole("button", { name: "Close request" }));
+    expect(onCloseRequest).toHaveBeenCalledWith(started);
+
+    await view.rerender({ requests: [{ ...started, state: "cancelled" }] });
+    expect(view.queryByRole("button", { name: "Close request" })).toBeNull();
+  });
 });

@@ -34,7 +34,6 @@ from carlina.core.semantic_html import SAFE_LANGUAGE_RE
 from carlina.core.tool_risk import tool_is_read_only
 from carlina.core.utc import as_utc, utc_iso, utc_now_db
 from iarf_assistant.core.addons.capability_runtime import CapabilityUseError
-from iarf_assistant.core.model_capabilities import resolve_model_capabilities
 from iarf_assistant.extensions import db
 from iarf_assistant.models import LLMCost, User
 from iarf_assistant.pages import render_frontend_shell
@@ -109,6 +108,7 @@ from .block_workspace_api import (
     persist_manual_candidate,
     require_segment_engine,
 )
+from .failure_messages import WORKER_FAILED, operation_failure
 from .glossary_persistence import SOURCE_FORMS_FULL
 from .document_review import DocumentReviewError
 from .qa_diagnostics import QaDiagnosticsError, qa_diagnostics
@@ -116,6 +116,7 @@ from .qa_patterns import normalize_qa_patterns
 from .project_deletion import (
     cleanup_deleted_project_vectors,
     collect_project_deletion_artifacts,
+    delete_agent_runs,
     delete_project_aggregate,
 )
 from .models import (
@@ -129,6 +130,7 @@ from .models import (
     TranslationSourcePlan,
 )
 from .operations import (
+    ACTIVE_OPERATION_STATES,
     TranslationOperationActiveConflict,
     TranslationOperationIdempotencyConflict,
     TranslationOperationTransitionConflict,
@@ -149,7 +151,7 @@ from .rendering import (
 )
 from .research_selection import (
     exact_research_tool_catalog,
-    freeze_research_selections,
+    freeze_block_research,
     normalize_research_tool_selections,
 )
 from .scholarly_http import (
@@ -158,6 +160,7 @@ from .scholarly_http import (
     register_scholarly_routes,
 )
 from .scholarly_wire import retranslation_request as scholarly_retranslation_request
+from .retranslation import prepare as prepare_retranslation, started_operation
 from .source_plan_correction_persistence import (
     SourcePlanCorrectionError,
     correct_active_source_plan,
@@ -223,11 +226,6 @@ MAX_GLOSSARY_TERM_CHARS = 255
 MAX_GLOSSARY_NOTES_CHARS = 10_000
 MAX_RESEARCH_PLUGIN_IDS = 20
 RESEARCH_PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-BLOCK_RESEARCH_BUDGET = {
-    "max_model_calls": 128,
-    "max_tool_calls": 64,
-    "output_tokens": 128_000,
-}
 MAX_PROJECT_NAME_CHARS = 255
 MAX_LANGUAGE_LABEL_CHARS = 50
 MAX_SOURCE_DOCUMENT_ID_CHARS = 36
@@ -1021,36 +1019,7 @@ def _validate_block_model_settings(settings: dict, *, user_id: int) -> None:
 
 
 def _frozen_block_research(settings: dict, *, user_id: int) -> dict | None:
-    if not settings.get("enable_research"):
-        return None
-    manager = _addon_manager()
-    if manager is None:
-        raise BlockContractError("research-tool-catalog")
-    frozen = freeze_research_selections(
-        manager,
-        int(user_id),
-        settings.get("research_tool_selections", ()),
-    )
-    declarations = [dict(item) for item in frozen["tool_declarations"]]
-    if not declarations:
-        raise BlockContractError("research-tool-selection")
-    capability = resolve_model_capabilities(
-        str(settings.get("researcher_model") or ""),
-        user_id=int(user_id),
-    )
-    budget = dict(BLOCK_RESEARCH_BUDGET)
-    budget["output_tokens"] = min(
-        budget["output_tokens"],
-        capability.max_output_tokens,
-    )
-    return {
-        "budget": budget,
-        "tool_declarations": declarations,
-        "selected_provider_ids": sorted(
-            {str(item["provider_id"]) for item in declarations}
-        ),
-        "selected_addon_ids": sorted({str(item["addon_id"]) for item in declarations}),
-    }
+    return freeze_block_research(_addon_manager(), settings, owner_user_id=int(user_id))
 
 
 def _block_translation_request_payload(
@@ -1367,7 +1336,12 @@ def _deliver_queued_operation(
 
 def _repair_reused_document_ingestion(project: TranslationProject):
     """Close a create/outbox crash gap using only the pinned source snapshot."""
-    from .source_planning import is_async_source_operation, planning_payload, snapshot_for_operation
+    from .source_planning import (
+        RETRYABLE_PLANNING_STATES,
+        is_async_source_operation,
+        planning_payload,
+        snapshot_for_operation,
+    )
 
     latest = (TranslationOperation.query.filter_by(
         project_id=project.id, owner_user_id=project.user_id, kind="plan_document_blocks",
@@ -1380,7 +1354,7 @@ def _repair_reused_document_ingestion(project: TranslationProject):
         payload = planning_payload(project.source_content_hash)
         if latest.state == "queued" and not latest.queue_job_id:
             return _deliver_queued_operation(project, latest, handler="plan_document_blocks", queue_payload=payload)
-        if latest.state == "failed":
+        if latest.state in RETRYABLE_PLANNING_STATES:
             checkpoint = {**latest.checkpoint_json, "phase": "queued"}
             return _publish_operation(
                 project, kind="plan_document_blocks", handler="plan_document_blocks",
@@ -2942,14 +2916,14 @@ def _create_subtitle_translation_project(
 @blueprint.route("/api/projects/<project_id>/source-planning/retry", methods=["POST"])
 @login_required
 def retry_source_planning(project_id):
-    from .source_planning import is_async_source_operation
+    from .source_planning import RETRYABLE_PLANNING_STATES, is_async_source_operation
 
     project = TranslationProject.query.filter_by(id=project_id, user_id=current_user.id).first_or_404()
     latest = _latest_operation(project)
     if latest is None or not is_async_source_operation(latest):
         return jsonify({"error": "This project has no asynchronous source-planning operation."}), 409
-    if latest.state not in {"failed", "queued", "running"}:
-        return jsonify({"error": "Only failed or already-active planning can be retried."}), 409
+    if latest.state not in RETRYABLE_PLANNING_STATES | {"queued", "running"}:
+        return jsonify({"error": "The source is already prepared."}), 409
     operation, error_response = _repair_reused_document_ingestion(project)
     if error_response is not None:
         return error_response
@@ -3508,12 +3482,14 @@ def delete_project(project_id):
                 reason="Project deletion requested.",
             )
         db.session.commit()
-        return _operation_conflict_response(
-            active_operation,
-            message="Cancellation was requested. Delete the project after the operation reaches a terminal state.",
-        )
+        if active_operation.state in ACTIVE_OPERATION_STATES:
+            return _operation_conflict_response(
+                active_operation,
+                message="The running work is being stopped. Delete the project again in a moment.",
+            )
 
     artifacts = collect_project_deletion_artifacts(project)
+    delete_agent_runs(project)
     delete_project_aggregate(project)
     db.session.commit()
     # The database deletion is authoritative. Physical vector cleanup remains
@@ -4244,10 +4220,13 @@ def trigger_translation(project_id):
             return _model_error(exc)
         except (BlockContractError, BlockWorkspaceIntegrityError) as exc:
             db.session.rollback()
+            failure = operation_failure(exc)
             return (
                 jsonify(
                     {
-                        "error": "The document-block translation could not be started.",
+                        "error": "The document-block translation could not be started."
+                        if failure == WORKER_FAILED
+                        else failure[0],
                         "code": getattr(exc, "code", "block-workflow-invalid"),
                     }
                 ),
@@ -5560,59 +5539,6 @@ def _retranslation_execute_error(code: str, *, status: int = 409):
     return jsonify({"error": code, "code": code}), status
 
 
-def _retranslation_operation_matches(request_row, operation) -> bool:
-    return bool(
-        operation is not None
-        and operation.project_id == g.project.id
-        and operation.kind == "document_block_translate"
-        and operation.source_plan_id == request_row.source_plan_id
-    )
-
-
-def _retranslation_operation_settings(request_row) -> tuple[dict, dict | None]:
-    """Derive the operation-only scholarly choices from current settings."""
-
-    settings = dict(g.project.settings or {})
-    profile = scholarly_review.normalize_annotation_profile(
-        request_row.annotation_profile
-    )
-    settings["annotation_profile"] = profile
-    settings["enable_translator_notes"] = profile != "none"
-    choice = request_row.research_choice
-    dossier_pin: dict | None = None
-    if choice == "reuse_dossier":
-        dossier_pin = scholarly_review.retranslation_dossier_pin(request_row)
-        settings["enable_pre_analysis"] = False
-        settings["enable_research"] = False
-    elif choice == "fresh_document":
-        settings["enable_pre_analysis"] = True
-        settings["enable_research"] = True
-    else:
-        raise scholarly_review.ScholarlyReviewError("retranslation-research-choice")
-
-    base_policy = settings.get("owner_policy")
-    if base_policy is None:
-        base_policy = settings.get("custom_prompt")
-    if base_policy is not None and not isinstance(base_policy, str):
-        raise ValueError("The current owner policy is invalid.")
-    custom_prompt = str(request_row.custom_prompt or "")
-    if custom_prompt.strip():
-        addendum = f"Retranslation request addendum:\n{custom_prompt}"
-        combined_policy = f"{base_policy}\n\n{addendum}" if base_policy else addendum
-    else:
-        combined_policy = base_policy
-    if combined_policy is not None and len(combined_policy.encode("utf-8")) > 20_000:
-        raise ValueError(
-            "The owner policy and retranslation prompt exceed the 20,000-character limit."
-        )
-    settings.pop("custom_prompt", None)
-    if combined_policy is None:
-        settings.pop("owner_policy", None)
-    else:
-        settings["owner_policy"] = combined_policy
-    return settings, dossier_pin
-
-
 @blueprint.post(
     "/api/projects/<project_id>/retranslation-requests/<request_id>/execute"
 )
@@ -5643,56 +5569,32 @@ def execute_retranslation_request(project_id: str, request_id: str):
     ):
         return _retranslation_execute_error("invalid-request-shape", status=400)
     expected_version = body["expected_version"]
+
+    def safe_request() -> dict[str, Any]:
+        return scholarly_retranslation_request(
+            scholarly_review.retranslation_request_projection(request_row)
+        )
+
     try:
         request_row = scholarly_review.retranslation_request_record(
             g.project, request_id, actor=g.review_actor
         )
-        safe_request = lambda: scholarly_retranslation_request(
-            scholarly_review.retranslation_request_projection(request_row)
-        )
-        if request_row.source_plan_id != load_block_source_plan(g.project).record.id:
-            return _retranslation_execute_error("retranslation-source-plan-conflict")
-        if request_row.state in {"completed", "cancelled", "rejected"}:
-            return _retranslation_execute_error("retranslation-terminal")
-        recovery_from = None
-        if request_row.state == "started":
-            operation = (
-                get_operation(request_row.operation_id, owner_user_id=g.project.user_id)
-                if request_row.operation_id
-                else None
-            )
-            if not _retranslation_operation_matches(request_row, operation):
-                return _retranslation_execute_error("retranslation-operation-conflict")
-            if operation.state in {"queued", "running", "completed"}:
-                return _operation_response(operation, extra={"request": safe_request()})
-            if request_row.version != expected_version:
-                return jsonify(
-                    {
-                        "error": "retranslation-version-conflict",
-                        "code": "retranslation-version-conflict",
-                        "latest": safe_request(),
-                    }
-                ), 409
-            if operation.state in {"partial", "cancelled"}:
-                return _retranslation_execute_error("retranslation-recovery-conflict")
-            if operation.state != "failed":
-                return _retranslation_execute_error("retranslation-operation-conflict")
-            recovery_from = operation
-        elif request_row.state != "requested":
-            return _retranslation_execute_error("retranslation-transition")
-        elif request_row.research_choice == "await_external":
-            return _retranslation_execute_error("retranslation-await-external")
-        if request_row.version != expected_version:
-            return jsonify(
-                {
-                    "error": "retranslation-version-conflict",
-                    "code": "retranslation-version-conflict",
-                    "latest": safe_request(),
-                }
-            ), 409
-
         source_plan = load_block_source_plan(g.project).record
-        settings, dossier_pin = _retranslation_operation_settings(request_row)
+        if request_row.source_plan_id == source_plan.id:
+            operation = started_operation(g.project, request_row)
+            if operation is not None and operation.state in {
+                "queued",
+                "running",
+                "completed",
+            }:
+                return _operation_response(operation, extra={"request": safe_request()})
+        retranslation = prepare_retranslation(
+            g.project,
+            request_row,
+            source_plan_id=source_plan.id,
+            version=expected_version,
+        )
+        settings = retranslation.settings
         _validate_block_model_settings(settings, user_id=current_user.id)
         effective_context_mode = resolve_translation_context_mode(
             settings, execution_mode=settings["execution_mode"]
@@ -5713,24 +5615,7 @@ def execute_retranslation_request(project_id: str, request_id: str):
             return _retranslation_execute_error(
                 "retranslation-owner-required", status=403
             )
-        translation_scope = {
-            "contract_version": TRANSLATION_SCOPE_CONTRACT_VERSION,
-            "mode": "explicit",
-            "block_ids": list(request_row.scope_json.get("resolved_block_ids", [])),
-        }
-        retranslation_payload = {
-            "request_id": request_row.id,
-            "request_fingerprint": request_row.request_fingerprint,
-            "request_version": expected_version,
-            "research_choice": request_row.research_choice,
-            "dossier_revision_id": dossier_pin["revision_id"] if dossier_pin else None,
-            "dossier_record_hash": dossier_pin["record_hash"] if dossier_pin else None,
-        }
-        operation_key = (
-            f"retranslate-recover-{recovery_from.id}"
-            if recovery_from is not None
-            else f"retranslate-{request_row.id}"
-        )
+        translation_scope = retranslation.scope
 
         def initialize_retranslation(
             operation: TranslationOperation, created: bool
@@ -5755,25 +5640,11 @@ def execute_retranslation_request(project_id: str, request_id: str):
                 protected_targets=snapshot_protected_targets(source_plan),
                 translation_scope=translation_scope,
                 translation_reasoning=None,
-                research_dossier=dossier_pin,
+                research_dossier=retranslation.dossier,
                 context_mode=effective_context_mode,
             )
             persist_block_workflow_config(operation, source_plan, config)
-            if recovery_from is None:
-                scholarly_review.start_retranslation_request(
-                    request_row,
-                    expected_version=expected_version,
-                    operation=operation,
-                    actor=g.review_actor,
-                )
-            else:
-                scholarly_review.recover_retranslation_request(
-                    request_row,
-                    expected_version=expected_version,
-                    failed_operation=recovery_from,
-                    recovery_operation=operation,
-                    actor=g.review_actor,
-                )
+            retranslation.bind(operation, g.review_actor)
 
         payload = _block_translation_request_payload(
             g.project,
@@ -5783,13 +5654,13 @@ def execute_retranslation_request(project_id: str, request_id: str):
             translation_reasoning=None,
             context_mode=effective_context_mode,
         )
-        payload["retranslation"] = retranslation_payload
+        payload["retranslation"] = retranslation.identity
         operation, error_response = _publish_operation(
             g.project,
             kind="document_block_translate",
             handler="translate_document_blocks",
             request_payload=payload,
-            idempotency_key=operation_key,
+            idempotency_key=retranslation.idempotency_key,
             source_plan_id=source_plan.id,
             source_plan_hash=source_plan.plan_hash,
             initialize_operation=initialize_retranslation,
@@ -5803,6 +5674,8 @@ def execute_retranslation_request(project_id: str, request_id: str):
     except scholarly_review.ScholarlyReviewError as exc:
         db.session.rollback()
         code = str(getattr(exc, "code", "retranslation-invalid"))
+        if code == "retranslation-version-conflict":
+            return jsonify({"error": code, "code": code, "latest": safe_request()}), 409
         status = 404 if "missing" in code else 403 if "owner" in code else 409
         return _retranslation_execute_error(code, status=status)
     except (BlockContractError, BlockWorkspaceIntegrityError) as exc:

@@ -12,7 +12,15 @@ from carlina.core.utc import utc_now_db
 from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_root
 from iarf_assistant.extensions import db
 
-from .document_runs import FINISHED, busy_reason, lock_unchanged
+from .document_runs import (
+    FINISHED,
+    STOPPABLE,
+    busy_reason,
+    has_agent_run,
+    lock_in_status,
+    lock_unchanged,
+    stop_document,
+)
 from .intake import build_effective_settings as _build_effective_settings
 from .models import ProcessedDocument, ProjectRun, ProjectRunDocument
 
@@ -20,6 +28,7 @@ logger = logging.getLogger(__name__)
 ACTIVE_STATUSES = {"scheduling", "preparing_crop_review", "processing"}
 MANUAL_STATUSES = {"needs_cropping", "reviewing_images"}
 TERMINAL_STATUSES = {"completed", "error", "cancelled"}
+ENDED_RUNS = {"completed", "completed_with_errors", "cancelled"}
 MAX_PROJECT_CONCURRENCY = 10
 SOURCE_MISSING_ERROR = "Source file missing."
 # What a run decides about a document when it is created. Everything else in the
@@ -166,7 +175,8 @@ def refresh_project_run(run_id: str) -> ProjectRun | None:
 
     statuses = [entry.status for entry in run.documents]
     now = utc_now_db()
-    if statuses and all(status in TERMINAL_STATUSES for status in statuses):
+    # The documents of a run can be deleted, and then nothing is left to wait for.
+    if all(status in TERMINAL_STATUSES for status in statuses):
         if run.stop_requested:
             run.status = "cancelled"
         elif any(status == "error" for status in statuses):
@@ -174,10 +184,10 @@ def refresh_project_run(run_id: str) -> ProjectRun | None:
         else:
             run.status = "completed"
         run.completed_at = run.completed_at or now
-    elif run.pause_requested and not any(status in ACTIVE_STATUSES for status in statuses):
-        run.status = "paused"
     elif run.stop_requested:
         run.status = "stopping"
+    elif run.pause_requested and not any(status in ACTIVE_STATUSES for status in statuses):
+        run.status = "paused"
     elif any(status in ACTIVE_STATUSES for status in statuses):
         run.status = "running"
     elif any(status in MANUAL_STATUSES for status in statuses):
@@ -186,6 +196,73 @@ def refresh_project_run(run_id: str) -> ProjectRun | None:
         run.status = "queued"
     db.session.commit()
     return run
+
+
+def active_runs_of(document: ProcessedDocument) -> list[str]:
+    """Return the unfinished project runs that a document belongs to."""
+
+    rows = (
+        db.session.query(ProjectRunDocument.run_id)
+        .join(ProjectRun)
+        .filter(
+            ProjectRunDocument.document_id == document.id,
+            ProjectRun.status.not_in(ENDED_RUNS),
+        )
+        .distinct()
+    )
+    return [run_id for (run_id,) in rows]
+
+
+def stop_project_run(run: ProjectRun, task_queue, *, requested_by: int) -> ProjectRun | None:
+    """End a run, whatever its documents wait for.
+
+    Stopping again also ends a run that an earlier version left behind.
+    """
+
+    run_id = run.id
+    run.stop_requested = True
+    run.pause_requested = False
+    # The scheduler and the workers of this run see it from here on.
+    db.session.commit()
+    for entry in ProjectRunDocument.query.filter_by(run_id=run_id).all():
+        if entry.status not in TERMINAL_STATUSES:
+            _stop_entry(entry, task_queue, requested_by=requested_by)
+    return refresh_project_run(run_id)
+
+
+def _stop_entry(entry: ProjectRunDocument, task_queue, *, requested_by: int) -> None:
+    document: Any = entry.document
+    if entry.job_id:
+        try:
+            task_queue.request_cancel(
+                entry.job_id,
+                requested_by=requested_by,
+                reason="User requested project stop",
+            )
+        except Exception:
+            # Its worker finds the document stopped.
+            logger.warning("Unable to signal job %s.", entry.job_id, exc_info=True)
+    if document is not None and entry.status == "queued":
+        # It has no claim yet on a document that others work on.
+        if (
+            document.status not in FINISHED
+            and busy_reason(document) is None
+            and lock_unchanged(document)
+        ):
+            document.status = "cancelled"
+    elif document is not None:
+        if lock_in_status(document, STOPPABLE):
+            working_for = (document.settings or {}).get("active_project_run_document_id")
+            if working_for in {None, entry.id} and not has_agent_run(document):
+                clear_project_document_activity(document)
+                stop_document(document, "Stopped with the project run.")
+        elif document.status == "finalizing":
+            # Its worker is storing the finished text and ends the entry itself.
+            return
+    entry.status = "completed" if document is not None and document.status in FINISHED else "cancelled"
+    entry.job_id = None
+    entry.completed_at = utc_now_db()
+    db.session.commit()
 
 
 def schedule_project_run(run_id: str, task_queue) -> ProjectRun | None:
@@ -273,7 +350,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
     run = db.session.get(ProjectRun, run_id)
     if not run:
         return None
-    if run.pause_requested or run.stop_requested or run.status in {"completed", "completed_with_errors", "cancelled"}:
+    if run.pause_requested or run.stop_requested or run.status in ENDED_RUNS:
         return refresh_project_run(run_id)
 
     active_count = ProjectRunDocument.query.filter(
@@ -385,6 +462,12 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             entry.status = "queued"
             db.session.commit()
             attempts_remaining += 1
+            continue
+        # Nobody else can write from here to the commit. The run may have been
+        # stopped since it was read above, and then this entry has ended.
+        db.session.refresh(entry)
+        if entry.status != "scheduling":
+            db.session.rollback()
             continue
         document.settings = _dispatch_settings(entry, document)
         task_name, status = _initial_task(entry)

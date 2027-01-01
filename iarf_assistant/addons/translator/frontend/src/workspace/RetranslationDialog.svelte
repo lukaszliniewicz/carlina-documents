@@ -8,6 +8,7 @@
   export let accessRole = "owner";
   export let dossiers = [];
   export let defaultAnnotationProfile = "none";
+  export let modelChosen = true;
   export let busy = false;
   export let error = "";
   export let onClose = () => {};
@@ -65,7 +66,7 @@
       research_choice: researchChoice,
       dossier_revision_id: dossierRequired ? dossierRevisionId : null,
       rationale: rationale.trim() || null,
-      execute_now: owner && !waitsForExternal
+      execute_now: owner && modelChosen && !waitsForExternal
     });
   }
 </script>
@@ -84,7 +85,9 @@
       <p class="notice">A Reviewer can record the exact scope and rationale, but cannot spend model or research capacity. The owner will inspect and execute the request.</p>
     {/if}
 
-    {#if owner}
+    {#if owner && !modelChosen}
+      <p class="notice">No translation model is chosen for this project. The request is saved here, and your agent can carry it out.</p>
+    {:else if owner}
       <p class="notice">Execution uses the project&rsquo;s current translator model and reasoning settings. This request freezes only the selected blocks, its instruction, annotation profile, and research choice.</p>
     {/if}
 
@@ -102,8 +105,8 @@
       Research context
       <select bind:value={researchChoice} disabled={busy}>
         <option value="reuse_dossier" disabled={!eligibleDossiers.length}>Reuse a saved dossier covering every selected block</option>
-        <option value="fresh_document">Run fresh whole-document research</option>
-        <option value="await_external">Wait for a new externally prepared dossier</option>
+        <option value="fresh_document" disabled={!modelChosen}>Run fresh whole-document research</option>
+        <option value="await_external">{modelChosen ? "Wait for a new externally prepared dossier" : "Let the agent do its own research"}</option>
       </select>
       <small>Selection-scoped research is submitted as a dossier, so the evidence and conclusions remain reviewable instead of being hidden inside one model call.</small>
     </label>
@@ -132,7 +135,7 @@
 
     <div class="form-actions">
       <button type="button" class="btn secondary" disabled={busy} on:click={onClose}>Cancel</button>
-      <button type="submit" class="btn primary" disabled={busy || !valid}>{busy ? "Recording…" : owner ? waitsForExternal ? "Record and wait for dossier" : "Record and start" : "Send request to owner"}</button>
+      <button type="submit" class="btn primary" disabled={busy || !valid}>{busy ? "Recording…" : !owner ? "Send request to owner" : !modelChosen ? "Record request" : waitsForExternal ? "Record and wait for dossier" : "Record and start"}</button>
     </div>
   </form>
 </Dialog>

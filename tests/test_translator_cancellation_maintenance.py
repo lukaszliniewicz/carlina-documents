@@ -1639,3 +1639,195 @@ def test_operations_that_wait_for_agents_do_not_keep_others_from_ending(app):
     operation.lease_expires_at = _now() - timedelta(seconds=1)
     db.session.commit()
     assert ops._expired_lease_candidate_ids(now=_now(), limit=1) == [operation.id]
+
+
+# --- Stop ends everything that belongs to a run ---
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+def test_a_stop_in_the_browser_ends_the_agent_run(app, claimed):
+    """An agent could go on leasing packets whose answers nobody would use."""
+
+    jobs, execution_id, operation_id = _passive_operation(app, "stopped")
+    operation = db.session.get(TranslationOperation, operation_id)
+    if not claimed:
+        operation.state = "queued"
+        db.session.commit()
+    ops.request_cancellation(operation)
+    db.session.commit()
+    execution = db.session.get(app_models.McpExecution, execution_id)
+    assert execution.status == "cancelled"
+    (packet,) = db.session.query(app_models.McpWorkItem).all()
+    assert packet.state == "cancelled"
+    settings = db.session.get(TranslationProject, operation.project_id).settings
+    # A worker that still runs clears the binding when it stops.
+    assert ("mcp_execution_id" in settings) is claimed
+
+    owner = SimpleNamespace(id=operation.owner_user_id)
+    projection = _unbound_client(owner, _UnboundQueue()).cancel_mcp_execution(
+        operation.project_id,
+        execution_id=execution_id,
+        queue_job_id=operation.queue_job_id,
+    )
+    assert projection["state"] == "cancelled"
+
+
+def test_a_cancelled_queued_run_closes_its_request(app):
+    owner = _owner("queued-request@example.test")
+    project = _project(owner, "Queued request")
+    _plan, operation, request = _plan_operation_with_started_request(
+        owner, project, "queued-request", state="queued", queue_job_id="job-q"
+    )
+    ops.request_cancellation(operation)
+    db.session.commit()
+    assert (operation.state, request.state) == ("cancelled", "cancelled")
+
+
+def test_the_owner_closes_a_request_whose_run_has_ended(app):
+    retranslation = import_module(f"{_translator}.retranslation")
+    review = import_module(f"{_translator}.scholarly_review")
+    owner = _owner("close-request@example.test")
+    project = _project(owner, "Close a request")
+    _plan, operation, request = _plan_operation_with_started_request(
+        owner, project, "close-request", state="running"
+    )
+    actor = review.ReviewActor("owner", user_id=owner.id)
+
+    def close(version):
+        return retranslation.close(
+            project, request.id, expected_version=version, actor=actor
+        )
+
+    with pytest.raises(review.ScholarlyReviewError) as refused:
+        close(request.version)
+    assert refused.value.code == "retranslation-operation-conflict"
+
+    operation.state = "partial"
+    db.session.commit()
+    with pytest.raises(review.ScholarlyReviewError) as refused:
+        close(request.version + 1)
+    assert refused.value.code == "retranslation-version-conflict"
+    assert close(request.version)["state"] == "cancelled"
+    db.session.commit()
+    with pytest.raises(review.ScholarlyReviewError):
+        close(request.version)
+
+
+def test_a_request_that_was_closed_meanwhile_does_not_start_again(app):
+    retranslation = import_module(f"{_translator}.retranslation")
+    review = import_module(f"{_translator}.scholarly_review")
+    owner = _owner("closed-meanwhile@example.test")
+    project = _project(owner, "Closed meanwhile")
+    plan, operation, request = _plan_operation_with_started_request(
+        owner, project, "closed-meanwhile", state="partial"
+    )
+    db.session.commit()
+    prepared = retranslation.prepare(project, request, source_plan_id=plan.id)
+    with db.engine.begin() as connection:
+        connection.exec_driver_sql(
+            "UPDATE translation_retranslation_request "
+            "SET state = 'cancelled', version = version + 1"
+        )
+    with pytest.raises(review.ScholarlyReviewError) as refused:
+        prepared.bind(operation, review.ReviewActor("owner", user_id=owner.id))
+    assert refused.value.code == "retranslation-version-conflict"
+
+
+@pytest.mark.parametrize("ended", ["failed", "completed", "partial", "cancelled"])
+def test_an_operation_that_has_ended_keeps_the_next_run_of_its_project(app, ended):
+    _jobs, execution_id, operation_id = _passive_operation(app, f"ended-{ended}")
+    operation = db.session.get(TranslationOperation, operation_id)
+    ops.finish_operation(operation, ended, message="Ended elsewhere.")
+    project = db.session.get(TranslationProject, operation.project_id)
+    project.settings = {**project.settings, "mcp_execution_id": "the-next-run"}
+    db.session.commit()
+    worker_module._record_operation_failure(operation, RuntimeError("late"))
+    db.session.expire_all()
+    assert project.settings["mcp_execution_id"] == "the-next-run"
+    assert (operation.state, operation.message) == (ended, "Ended elsewhere.")
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_a_request_that_changes_the_run_at_its_end_does_not_lock_the_project(
+    app, monkeypatch, stopped
+):
+    owner = _owner("race@example.test")
+    project = _project(owner, "Race")
+    operation = _operation(project, "race")
+    db.session.commit()
+    finish, met = worker_module.finish_operation, []
+
+    def finish_after_a_request(record, state, **outcome):
+        if not met:
+            met.append(state)
+            raise ops.TranslationOperationTransitionConflict(record.id, record.version)
+        return finish(record, state, **outcome)
+
+    def handler(_payload, _queue, _job):
+        if stopped:
+            raise ops.TranslationOperationCancellation("stop at boundary")
+        raise ValueError("broken")
+
+    monkeypatch.setattr(worker_module, "finish_operation", finish_after_a_request)
+    payload = {
+        "project_id": project.id,
+        "operation_id": operation.id,
+        "user_id": owner.id,
+    }
+    with pytest.raises(worker_module.JobCancelledError if stopped else ValueError):
+        worker_module._guard_project_job(handler)(payload, _queue(), "job-race")
+    db.session.expire_all()
+    state = "cancelled" if stopped else "failed"
+    assert met == [state]
+    assert (operation.state, project.status) == (state, state)
+
+
+@pytest.mark.parametrize("kind", ["export", "document_block_export"])
+@pytest.mark.parametrize("ended", ["completed", "failed", "cancelled"])
+def test_an_export_leaves_the_state_of_the_translation(app, kind, ended):
+    owner = _owner("export@example.test")
+    project = _project(owner, "Export")
+    translation = ops.claim_operation(_operation(project, "translation").id, "job-1")
+    ops.finish_operation(translation, "partial")
+    db.session.commit()
+    assert project.status == "partial"
+    export = ops.claim_operation(_operation(project, "file", kind).id, "job-2")
+    assert project.status == "exporting"
+    if ended == "cancelled":
+        ops.request_cancellation(export)
+    ops.finish_operation(export, ended)
+    db.session.commit()
+    assert project.status == "partial"
+
+
+def test_an_export_needs_no_agent(app):
+    """A binding that was left behind made the next export fail."""
+
+    jobs = import_module(f"{_ROOT}.core.mcp_jobs")
+    owner = _owner("stale@example.test")
+    project = _project(owner, "Stale")
+    execution = jobs.create_execution(
+        owner.id, "translator", "project", project.id, {}, mode="passive"
+    )
+    jobs.transition_execution(execution, "cancelled")
+    project.settings = {"execution_mode": "passive", "mcp_execution_id": execution.id}
+    operation = _operation(project, "file", "document_block_export")
+    db.session.commit()
+    payload = {
+        "project_id": project.id,
+        "operation_id": operation.id,
+        "user_id": owner.id,
+    }
+    guarded = worker_module._guard_project_job(lambda *_arguments: {"made": True})
+    assert guarded(payload, _queue(), "job-file") == {"made": True}
+
+
+def test_deleting_a_project_removes_its_agent_runs(app):
+    _jobs, execution_id, operation_id = _passive_operation(app, "deleted")
+    operation = db.session.get(TranslationOperation, operation_id)
+    project = db.session.get(TranslationProject, operation.project_id)
+    deletion = import_module(f"{_translator}.project_deletion")
+    deletion.delete_agent_runs(project)
+    db.session.commit()
+    assert db.session.get(app_models.McpExecution, execution_id) is None
+    assert db.session.query(app_models.McpWorkItem).count() == 0

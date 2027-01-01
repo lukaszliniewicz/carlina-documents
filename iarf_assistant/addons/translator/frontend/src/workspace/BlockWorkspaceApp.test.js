@@ -1587,6 +1587,34 @@ describe("BlockWorkspaceApp semantic actions", () => {
     expect(JSON.parse(postCall[1].body)).not.toHaveProperty("translation_reasoning");
   });
 
+  it("offers the work to an agent when no model is chosen", async () => {
+    const fetchMock = vi.fn((url) => {
+      if (String(url).includes("/block-workspace")) {
+        const page = workspacePage([block(candidate, 1)], { total: 2 });
+        return Promise.resolve(jsonResponse({ ...page, project: { ...page.project, id: "project-1", name: "A Book", model_chosen: false } }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const view = render(BlockWorkspaceApp, {
+      props: {
+        project: { id: "project-1", name: "A Book", engine_contract: "document-block-v1" },
+        bootstrapData: { projectId: "project-1" }
+      }
+    });
+
+    await fireEvent.click(await view.findByRole("button", { name: "Translate remaining blocks" }));
+    const message = await view.findByRole("textbox", { name: "Message for your agent" });
+    expect(message.value).toContain('"A Book" (project_id project-1)');
+    expect(message.value).toContain("carlina_translator_start");
+    await fireEvent.click(view.getByRole("button", { name: "Copy message" }));
+    expect(writeText).toHaveBeenCalledWith(message.value);
+    expect(await view.findByText(/^Copied/)).toBeTruthy();
+    expect(fetchMock.mock.calls.every(([, options]) => options?.method !== "POST")).toBe(true);
+  });
+
   it("opens only a sandboxed preview after every block has a candidate", async () => {
     const fetchMock = vi.fn((url) => {
       if (String(url).includes("/block-workspace")) return Promise.resolve(jsonResponse(workspace(block(candidate, 1))));

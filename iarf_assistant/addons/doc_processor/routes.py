@@ -3131,8 +3131,11 @@ def delete_document(document_id):
     document = ProcessedDocument.query.filter_by(
         id=document_id, user_id=current_user.id
     ).first_or_404()
+    from .project_service import active_runs_of, schedule_project_run
+
     target_dir = _managed_document_storage_dir(document)
     job_id = (document.settings or {}).get("active_job_id")
+    run_ids = active_runs_of(document)
     if job_id:
         try:
             _get_task_queue().request_cancel(
@@ -3149,9 +3152,21 @@ def delete_document(document_id):
 
     from .knowledge_adapter import delete_processed_document_source
 
+    # An agent could otherwise go on leasing the pages of a deleted book.
+    release_execution(document)
     delete_processed_document_source(document)
     db.session.delete(document)
     db.session.commit()
+    for run_id in run_ids:
+        try:
+            # Its place in the run is free for the next document.
+            schedule_project_run(run_id, _get_task_queue())
+        except Exception:
+            # The document is gone. The next change of the run continues it.
+            db.session.rollback()
+            current_app.logger.warning(
+                "Could not continue project run %s.", run_id, exc_info=True
+            )
 
     if target_dir and target_dir.exists():
         try:
@@ -5119,9 +5134,11 @@ def start_project_run(project_id):
 @blueprint.route("/api/project-runs/<run_id>/control", methods=["POST"])
 @login_required
 def control_project_run(run_id):
-    from iarf_assistant.addons.doc_processor.project_service import (
+    from .project_service import (
+        ENDED_RUNS,
         refresh_project_run,
         schedule_project_run,
+        stop_project_run,
     )
 
     run = ProjectRun.query.filter_by(id=run_id, user_id=current_user.id).first_or_404()
@@ -5129,14 +5146,14 @@ def control_project_run(run_id):
     action = data.get("action")
     if action not in {"pause", "resume", "stop"}:
         return jsonify({"error": "Invalid project run action."}), 400
+    if run.status in ENDED_RUNS:
+        return jsonify(run.to_dict())
 
     queue = _get_task_queue()
-    now = utc_now_db()
 
     if action == "pause":
         run.pause_requested = True
-        if run.status not in {"completed", "completed_with_errors", "cancelled"}:
-            run.status = "pausing"
+        run.status = "pausing"
         for entry in run.documents:
             if entry.job_id and entry.status in {
                 "scheduling",
@@ -5168,33 +5185,7 @@ def control_project_run(run_id):
         refreshed = schedule_project_run(run.id, queue)
         return jsonify(refreshed.to_dict() if refreshed else run.to_dict())
 
-    run.stop_requested = True
-    run.status = "stopping"
-    for entry in run.documents:
-        if entry.job_id and entry.status in {
-            "scheduling",
-            "preparing_crop_review",
-            "processing",
-        }:
-            queue.request_cancel(
-                entry.job_id,
-                requested_by=current_user.id,
-                reason="User requested project stop",
-            )
-        if entry.status in {"queued", "needs_cropping", "reviewing_images"}:
-            # A queued entry has no claim yet on a document that others work on.
-            was_waiting = entry.status != "queued"
-            entry.status = "cancelled"
-            entry.completed_at = entry.completed_at or now
-            document = entry.document
-            if (
-                document is not None
-                and document.status not in FINISHED
-                and (was_waiting or busy_reason(document) is None)
-            ):
-                document.status = "cancelled"
-    db.session.commit()
-    refreshed = refresh_project_run(run.id)
+    refreshed = stop_project_run(run, queue, requested_by=current_user.id)
     return jsonify(refreshed.to_dict() if refreshed else run.to_dict())
 
 

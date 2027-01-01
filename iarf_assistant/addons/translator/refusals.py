@@ -55,6 +55,30 @@ _BY_CODE = {
         "with its spaces and punctuation."
     ),
     "note-target-missing": "The block has no translation yet, so a note cannot refer to it.",
+    "retranslation-await-external": (
+        "The request waits for research. Submit a dossier for its blocks with "
+        "carlina_translator_research_dossier_submit, then start it again with "
+        "research_dossier_revision_id."
+    ),
+    "retranslation-dossier": (
+        "The dossier has to belong to this project's active source plan and to cover "
+        "the blocks that you start."
+    ),
+    "retranslation-missing": (
+        "The project has no such request. Read carlina_translator_get for the open ones."
+    ),
+    "retranslation-operation-conflict": (
+        "A run for this request is still going on. Read carlina_translator_get."
+    ),
+    "retranslation-recovery-conflict": (
+        "The run of this request has ended and left nothing to go on with. The owner "
+        "has to close it and ask again in the workspace."
+    ),
+    "retranslation-source-plan-conflict": (
+        "The units of the project changed after this request. The owner has to ask "
+        "again in the workspace."
+    ),
+    "retranslation-terminal": "This request is closed already.",
     "review-block-ids-invalid": (
         "Give a list of different block ids, no more than the tool allows in one call."
     ),

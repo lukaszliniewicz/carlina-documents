@@ -10,6 +10,9 @@
   export let onClose = () => {};
   export let onAttach = () => {};
   export let onExecute = () => {};
+  export let modelChosen = true;
+  export let onAskAgent = () => {};
+  export let onCloseRequest = () => {};
 
   let dossierSelections = {};
 
@@ -81,8 +84,8 @@
           <li class:terminal={["completed", "rejected", "cancelled"].includes(request.state)}>
             <header>
               <div>
-                <p class="eyebrow">{scopeLabel(request)} · {request.annotation_profile || "none"} notes</p>
-                <h3>{researchLabel(request.research_choice)}</h3>
+                <h3>{scopeLabel(request)}</h3>
+                <p>{researchLabel(request.research_choice)} · notes: {request.annotation_profile || "none"}</p>
               </div>
               <span class={`state ${request.state}`}>{stateLabel(request.state)}</span>
             </header>
@@ -116,27 +119,31 @@
                 </button>
               </div>
               {#if !eligible.length}<p class="hint">Record a whole-document dossier or one covering every requested block, then return here.</p>{/if}
-            {:else if owner && request.state === "requested"}
+            {/if}
+            {#if owner && ["requested", "started"].includes(request.state)}
               <div class="actions">
-                <button
-                  type="button"
-                  class="btn primary"
-                  disabled={Boolean(busyRequestId)}
-                  on:click={() => onExecute(request)}
-                >
-                  {busyRequestId === request.id ? "Starting…" : "Start exact request"}
-                </button>
-              </div>
-            {:else if owner && request.state === "started"}
-              <div class="actions">
-                <button
-                  type="button"
-                  class="btn secondary"
-                  disabled={Boolean(busyRequestId)}
-                  on:click={() => onExecute(request)}
-                >
-                  {busyRequestId === request.id ? "Checking…" : "Check or retry operation"}
-                </button>
+                <button type="button" class="btn" disabled={Boolean(busyRequestId)} on:click={() => onCloseRequest(request)}>Close request</button>
+                {#if !modelChosen}
+                  <button type="button" class="btn primary" disabled={Boolean(busyRequestId)} on:click={onAskAgent}>Give it to an agent</button>
+                {:else if request.state === "started"}
+                  <button
+                    type="button"
+                    class="btn secondary"
+                    disabled={Boolean(busyRequestId)}
+                    on:click={() => onExecute(request)}
+                  >
+                    {busyRequestId === request.id ? "Checking…" : "Check or retry operation"}
+                  </button>
+                {:else if request.research_choice !== "await_external"}
+                  <button
+                    type="button"
+                    class="btn primary"
+                    disabled={Boolean(busyRequestId)}
+                    on:click={() => onExecute(request)}
+                  >
+                    {busyRequestId === request.id ? "Starting…" : "Start exact request"}
+                  </button>
+                {/if}
               </div>
             {/if}
           </li>
@@ -160,7 +167,6 @@
   li { display:grid; gap:.58rem; padding:.82rem; border:1px solid var(--color-rule); background:var(--color-surface); }
   li.terminal { opacity:.72; }
   header { display:flex; justify-content:space-between; align-items:start; gap:1rem; }
-  .eyebrow { margin:0 0 .15rem; color:var(--color-clay); font-size:.61rem; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
   h3 { margin:0; color:var(--color-ink); font-family:var(--font-editorial,Georgia,serif); font-size:1rem; font-weight:550; }
   p { margin:0; color:var(--color-ink-muted); font-size:.76rem; line-height:1.48; white-space:pre-wrap; overflow-wrap:anywhere; }
   p strong { color:var(--color-ink-soft); }

@@ -121,17 +121,24 @@ def validate_extraction_grounding(
 
 
 def same_transcription(first_html: str, second_html: str) -> bool:
-    """Say whether two answers for a page read the same words from it."""
+    """Say whether two answers for a page read the same words and numbers from it."""
 
     texts = [_read_page(answer).text for answer in (first_html, second_html)]
-    first, second = map(comparable_tokens, texts)
+    first, second = (comparable_tokens(text, shortest=1) for text in texts)
     if not first and not second:
         return texts[0].split() == texts[1].split()
-    longer = max(len(first), len(second))
-    return _shared(first, second) >= _MIN_REPEATED * longer
+    # A table can differ in every figure and still share most of its words.
+    figures = [
+        [token for token in tokens if any(map(str.isdigit, token))]
+        for tokens in (first, second)
+    ]
+    return all(
+        _shared(one, other) >= _MIN_REPEATED * max(len(one), len(other))
+        for one, other in ((first, second), figures)
+    )
 
 
-def comparable_tokens(value: object) -> list[str]:
+def comparable_tokens(value: object, *, shortest: int = 3) -> list[str]:
     """Return the longer words, and pairs of characters where no spaces are used."""
 
     text = html_lib.unescape(str(value or ""))
@@ -139,7 +146,7 @@ def comparable_tokens(value: object) -> list[str]:
     text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text).casefold()
     unspaced = "".join(filter(_is_unspaced_letter, sorted(set(text))))
     if not unspaced:
-        return [word for word in re.findall(_WORD, text) if len(word) >= 3]
+        return [word for word in re.findall(_WORD, text) if len(word) >= shortest]
     # A line ends anywhere in these scripts, so its end says nothing.
     kind = f"[{re.escape(unspaced)}]"
     text = re.sub(rf"(?<={kind})\s+(?={kind})", "", text)
@@ -147,7 +154,7 @@ def comparable_tokens(value: object) -> list[str]:
     for run in re.findall(rf"{kind}+|(?:(?!{kind})[^\W_])+", text):
         if run[0] in unspaced:
             tokens.extend(run[at : at + 2] for at in range(len(run) - 1))
-        elif len(run) >= 3:
+        elif len(run) >= shortest:
             tokens.append(run)
     return tokens
 

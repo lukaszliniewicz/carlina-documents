@@ -11,6 +11,7 @@ from sqlalchemy import delete, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from ...extensions import db
+from ...models import McpExecution
 
 from .embedding_reclaimer import cleanup_embedding_vector_identities
 from .models import TranslationEmbeddingGeneration, TranslationProject
@@ -68,6 +69,21 @@ def collect_project_deletion_artifacts(
     )
 
 
+def delete_agent_runs(project: TranslationProject) -> None:
+    """Stage the removal of a project's agent runs, with the text in their packets.
+
+    The runs have no foreign key to the project. Without this, an agent could
+    still claim a packet of a project that is gone.
+    """
+
+    McpExecution.query.filter(
+        McpExecution.owner_user_id == project.user_id,
+        McpExecution.addon_id == "translator",
+        McpExecution.resource_kind == "project",
+        McpExecution.resource_id == project.id,
+    ).delete(synchronize_session=False)
+
+
 def delete_project_aggregate(project: TranslationProject) -> None:
     """Stage one complete project delete without a partial ORM cascade flush."""
 
@@ -120,5 +136,6 @@ __all__ = [
     "ProjectDeletionArtifacts",
     "cleanup_deleted_project_vectors",
     "collect_project_deletion_artifacts",
+    "delete_agent_runs",
     "delete_project_aggregate",
 ]

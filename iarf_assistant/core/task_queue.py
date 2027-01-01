@@ -375,17 +375,25 @@ class TaskQueue:
     ):
         """Updates the status/progress of a job. Safe for concurrent workers."""
         status_payload = status_data if isinstance(status_data, dict) else {}
+        self._change_status(job_id, lambda _current: status_payload, input_payload)
+
+    def _change_status(
+        self,
+        job_id: str,
+        updates_for: Callable[[dict], dict | None],
+        input_payload: dict | None = None,
+    ) -> dict:
+        """Update a status by what it is at that moment, and return it."""
+
         expiry: dict[str, float] = {}
         if self.status_ttl_seconds is not None:
             expiry["expire"] = self.status_ttl_seconds
-        previous_status_data, merged_status = self.cache.merge_dict(
-            f"job_status:{job_id}", status_payload, **expiry
+        previous_status_data, merged_status = self.cache.change_dict(
+            f"job_status:{job_id}", updates_for, **expiry
         )
-        task_name = merged_status.get("task_name") or previous_status_data.get(
-            "task_name"
-        )
-        if task_name and "task_name" not in status_payload:
-            merged_status["task_name"] = task_name
+        if merged_status is previous_status_data:
+            return merged_status
+        task_name = merged_status.get("task_name")
 
         new_status = merged_status.get("status")
         previous_status = previous_status_data.get("status")
@@ -408,6 +416,7 @@ class TaskQueue:
                     merged_status.get("user_id")
                 ),
             )
+        return merged_status
 
     def _expire_statuses(self) -> None:
         if self.status_ttl_seconds is not None:
@@ -416,15 +425,6 @@ class TaskQueue:
     def request_cancel(
         self, job_id: str, requested_by: int | None = None, reason: str | None = None
     ) -> dict:
-        current = self.get_status(job_id)
-        if not isinstance(current, dict):
-            current = {"status": "unknown", "message": "Job not found."}
-
-        current_status = str(current.get("status") or "").lower()
-        terminal = {"completed", "failed", "cancelled", "unknown"}
-        if current_status in terminal:
-            return current
-
         message = str(reason or "Cancellation requested.")
         update = {
             "cancel_requested": True,
@@ -434,13 +434,16 @@ class TaskQueue:
         if requested_by not in (None, ""):
             update["cancel_requested_by"] = int(requested_by)
 
-        if current_status == "queued":
-            update["status"] = "cancelled"
-            update["progress"] = int(current.get("progress") or 0)
-        else:
-            update["status"] = "cancelling"
+        def request(current: dict) -> dict | None:
+            status = str(current.get("status") or "unknown").lower()
+            if status in {"completed", "failed", "cancelled", "unknown"}:
+                return None
+            if status == "queued":
+                progress = int(current.get("progress") or 0)
+                return {**update, "status": "cancelled", "progress": progress}
+            return {**update, "status": "cancelling"}
 
-        self.set_status(job_id, update)
+        self._change_status(job_id, request)
         return self.get_status(job_id)
 
     def is_cancel_requested(self, job_id: str) -> bool:
@@ -590,7 +593,6 @@ class WorkerNode:
     # What else has to be recorded about a job that ended too many workers.
     _lost_job = None
     _others_first_until = 0.0
-    _clock_drift = math.inf
 
     def on_lost_job(self, func):
         """Register ``func(task_name, payload, task_queue, job_id, error)``."""
@@ -715,6 +717,7 @@ class WorkerNode:
                 heartbeat.start()
             handled = False
             retry_delay = None
+            unsettled: dict[str, bool] = {}
             try:
                 try:
                     if self._ended_too_many(task_queue, claim_token, job):
@@ -752,6 +755,7 @@ class WorkerNode:
                 )
                 if retry_delay is None:
                     retry_delay = STATUS_RETRY_SECONDS
+                    unsettled = {"keep_losses": True}
             finally:
                 stop_heartbeat.set()
                 if heartbeat is not None:
@@ -768,7 +772,7 @@ class WorkerNode:
                         elif retry_delay is not None:
                             defer = getattr(task_queue.queue, "defer", None)
                             if callable(defer):
-                                deferred = defer(claim_token, retry_delay)
+                                deferred = defer(claim_token, retry_delay, **unsettled)
                             else:
                                 # Compatibility adapters keep the historical
                                 # lease-extension behavior until they expose
@@ -795,20 +799,24 @@ class WorkerNode:
                     time.sleep(min(retry_delay, 5))
 
     def _claim(self, queue):
-        # Most systems stop the monotonic clock during sleep, also during a job.
-        drift = time.time() - time.monotonic()
-        if drift - self._clock_drift > SLEPT_SECONDS:
-            self._let_others_renew()
-        self._clock_drift = drift
         if time.monotonic() < self._others_first_until:
             return queue.claim(lease_seconds=CLAIM_SECONDS, take_over=False)
         return queue.claim(lease_seconds=CLAIM_SECONDS)
 
     def _rest(self, seconds: float) -> None:
+        self._watching_for_sleep(time.sleep, seconds)
+
+    def _watching_for_sleep[T](self, wait: Callable[[float], T], seconds: float) -> T:
+        """Wait, and notice by the time of day if the computer slept meanwhile.
+
+        Other clocks differ: on Windows they all go on during sleep.
+        """
+
         before = time.time()
-        time.sleep(seconds)
+        outcome = wait(seconds)
         if time.time() - before > seconds + SLEPT_SECONDS:
             self._let_others_renew()
+        return outcome
 
     def _waits_to_take_over(self, queue) -> bool:
         """Say whether a claim may lapse for good while this worker stands back."""
@@ -877,9 +885,8 @@ class WorkerNode:
                 delay_seconds=STATUS_RETRY_SECONDS,
             ) from exc
 
-    @staticmethod
-    def _renew_queue_claim(queue, claim_token: str, stop_event: threading.Event):
-        while not stop_event.wait(RENEWAL_SECONDS):
+    def _renew_queue_claim(self, queue, claim_token: str, stop_event: threading.Event):
+        while not self._watching_for_sleep(stop_event.wait, RENEWAL_SECONDS):
             try:
                 if not queue.renew_claim(claim_token, lease_seconds=CLAIM_SECONDS):
                     return

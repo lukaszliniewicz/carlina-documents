@@ -370,6 +370,7 @@ def _safe_project(project: Any) -> dict[str, Any]:
         "engine_contract": DOCUMENT_BLOCK_ENGINE_CONTRACT,
         "export_problem": settings.get(EXPORT_PROBLEM_SETTING),
         "text_left_out": settings.get(TEXT_LEFT_OUT_SETTING),
+        "model_chosen": bool(settings.get("translator_model")),
     }
 
 

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from content_storage_support import bind_content_policy
 from flask import Flask
+from sqlalchemy import update
 
 from iarf_assistant.addons.doc_processor import mcp_service
 from iarf_assistant.addons.doc_processor.models import ProcessedDocument
@@ -216,6 +217,43 @@ def test_configure_rejects_coerced_setting_types_without_mutation(app, tmp_path)
         assert error.value.code == "invalid_settings"
         assert "pdf_options.skip_cropping" in str(error.value)
         assert db.session.get(ProcessedDocument, document["id"]).settings == before
+
+
+@pytest.mark.parametrize("state", ["created", "needs_cropping"])
+def test_a_document_that_another_request_takes_is_not_overwritten(
+    app, tmp_path, monkeypatch, state
+):
+    application, _upload_root = app
+    with application.app_context():
+        service = _service(application, 1)
+        imported = service.import_document(_source(tmp_path))
+        document = db.session.get(ProcessedDocument, imported["id"])
+        document.status = state
+        db.session.commit()
+        taken = {**document.settings, "active_job_id": "job-of-the-other"}
+        read = service._stored_source
+
+        def taken_meanwhile(found):
+            with db.engine.begin() as connection:
+                connection.execute(
+                    update(ProcessedDocument)
+                    .where(ProcessedDocument.id == imported["id"])
+                    .values(status="processing", settings=taken)
+                )
+            return read(found)
+
+        monkeypatch.setattr(service, "_stored_source", taken_meanwhile)
+        with pytest.raises(mcp_service.DocProcessorMcpServiceError) as refused:
+            if state == "created":
+                service.configure_document(imported["id"], {})
+            else:
+                service.start_document(
+                    imported["id"], execution_id="late", mode="managed"
+                )
+        assert refused.value.code == "document_changed"
+        db.session.expire_all()
+        document = db.session.get(ProcessedDocument, imported["id"])
+        assert (document.status, document.settings) == ("processing", taken)
 
 
 @pytest.mark.parametrize("accepted_before_error", [False, True])

@@ -541,6 +541,13 @@ terminal partial/failed, inspect the existing project and retained active
 targets before starting a new continuation operation on that same project.
 Confirm that the next packet contains the remaining scope; do not retranslate
 already accepted blocks or recreate the project as a recovery shortcut.
+
+The owner can ask for selected blocks to be translated again in the workspace.
+`carlina_translator_get` lists these requests under `retranslation_requests`, with
+their blocks and instruction. Start one with `carlina_translator_start` in passive
+mode and its id as `retranslation_request_id`. If its `research` is not
+`reuse_dossier`, submit a dossier for exactly its blocks first and pass
+`research_dossier_revision_id`.
 If the user abandons the translation, cancel that execution so unfinished work
 is fenced; do not delete the completed source document, translations, or glossary.
 

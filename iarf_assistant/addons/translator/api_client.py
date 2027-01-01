@@ -109,9 +109,15 @@ from .operations import (
 from .project_deletion import (
     cleanup_deleted_project_vectors,
     collect_project_deletion_artifacts,
+    delete_agent_runs,
     delete_project_aggregate,
 )
 from .rendering import render_project_html, translated_subtitle_cues
+from .retranslation import (
+    open_requests,
+    prepare as prepare_retranslation,
+    requested_blocks,
+)
 from .source_drift import not_compared, revision_recorded, source_sync_state
 from .source_providers import source_reference
 from .source_snapshot import (
@@ -351,15 +357,7 @@ class TranslatorClient:
 
         artifacts = collect_project_deletion_artifacts(project)
         try:
-            # MCP execution rows deliberately have no FK to Translator projects. Remove only
-            # terminal owner-scoped rows here; their work items/submissions cascade with them.
-            McpExecution.query.filter(
-                McpExecution.owner_user_id == self.user_id,
-                McpExecution.addon_id == "translator",
-                McpExecution.resource_kind == "project",
-                McpExecution.resource_id == project.id,
-                McpExecution.status.in_(("completed", "failed", "cancelled")),
-            ).delete(synchronize_session=False)
+            delete_agent_runs(project)
             delete_project_aggregate(project)
             db.session.commit()
         except BaseException:
@@ -678,9 +676,13 @@ class TranslatorClient:
         return sorted(ids)
 
     def _validate_existing_settings(
-        self, project: TranslationProject, *, require_analysis: bool
+        self,
+        project: TranslationProject,
+        *,
+        require_analysis: bool,
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
-        settings = dict(project.settings or {})
+        settings = dict((project.settings if settings is None else settings) or {})
         if project.engine_contract == DOCUMENT_BLOCK_ENGINE_CONTRACT:
             normalize_translation_unit_mode(settings.get("translation_unit_mode"))
             normalize_translation_context_mode(
@@ -747,7 +749,12 @@ class TranslatorClient:
                 raise InvalidRequest(
                     "A researcher model is required when research is enabled."
                 )
-            if not plugin_ids:
+            # Document blocks use exact tools, which the owner chooses in the settings.
+            if not (
+                settings.get("research_tool_selections")
+                if project.engine_contract == DOCUMENT_BLOCK_ENGINE_CONTRACT
+                else plugin_ids
+            ):
                 raise InvalidRequest(
                     "Select at least one research provider when research is enabled."
                 )
@@ -873,7 +880,12 @@ class TranslatorClient:
 
     def _ensure_document_ingestion_delivery(self, project: TranslationProject) -> str:
         """Repair an initial document outbox gap from its immutable snapshot."""
-        from .source_planning import is_async_source_operation, planning_payload, snapshot_for_operation
+        from .source_planning import (
+            RETRYABLE_PLANNING_STATES,
+            is_async_source_operation,
+            planning_payload,
+            snapshot_for_operation,
+        )
 
         latest = (TranslationOperation.query.filter_by(
             project_id=project.id, owner_user_id=self.user_id, kind="plan_document_blocks",
@@ -883,7 +895,7 @@ class TranslatorClient:
             payload = planning_payload(project.source_content_hash)
             if latest.state == "queued" and not latest.queue_job_id:
                 return self._deliver_operation(project, latest, handler="plan_document_blocks", payload=payload)
-            if latest.state == "failed":
+            if latest.state in RETRYABLE_PLANNING_STATES:
                 return self._record_job(
                     project, handler="plan_document_blocks", operation="plan_document_blocks",
                     payload=payload, idempotency_key=f"recover-{latest.id}",
@@ -2538,6 +2550,8 @@ class TranslatorClient:
 
             result["translation_progress"] = translation_progress(project.id)
             result["batch_settings"] = self._batch_settings(project)
+            if include_source_sync:
+                result["retranslation_requests"] = open_requests(project)
         if include_glossary and current_project_view:
             require_document_block_engine(project)
             result["glossary"] = build_block_glossary_payload(
@@ -2557,14 +2571,29 @@ class TranslatorClient:
         """Signal and durably request cancellation for one exact MCP run."""
 
         project = self._project(project_id)
+        execution = McpExecution.query.filter_by(
+            id=str(execution_id or "").strip(),
+            owner_user_id=self.user_id,
+            addon_id="translator",
+            resource_kind="project",
+            resource_id=project.id,
+        ).one_or_none()
+
+        def outcome() -> dict[str, Any]:
+            if execution is not None and execution.status == "cancelled":
+                return self.mcp_job_projection(project.id, execution_id=execution.id)
+            return self.mcp_job_projection(project.id)
+
         settings = dict(project.settings or {})
         if str(settings.get("mcp_execution_id") or "").strip() != str(
             execution_id or ""
         ).strip():
+            if execution is not None and execution.status == "cancelled":
+                return outcome()
             raise RequestConflict("The project is not bound to this MCP execution.")
         normalized_job_id = str(queue_job_id or "").strip()
         if not normalized_job_id:
-            return self._cancel_unbound_queued_operation(project)
+            return self._cancel_unbound_queued_operation(project, outcome)
         operation = TranslationOperation.query.filter_by(
             project_id=project.id,
             owner_user_id=self.user_id,
@@ -2573,7 +2602,7 @@ class TranslatorClient:
         if operation is None:
             raise RequestConflict("The Translator queue binding changed before cancellation.")
         if operation.state in {"completed", "partial", "failed", "cancelled"}:
-            return self.mcp_job_projection(project.id)
+            return outcome()
 
         try:
             self._queue().request_cancel(
@@ -2597,14 +2626,16 @@ class TranslatorClient:
                 "failed",
                 "cancelled",
             }:
-                return self.mcp_job_projection(project.id)
+                return outcome()
             raise
         except Exception:
             db.session.rollback()
             raise
-        return self.mcp_job_projection(project.id)
+        return outcome()
 
-    def _cancel_unbound_queued_operation(self, project: TranslationProject) -> dict:
+    def _cancel_unbound_queued_operation(
+        self, project: TranslationProject, outcome: Callable[[], dict[str, Any]]
+    ) -> dict:
         """Cancel the exact current queued-unbound operation after a bind crash.
 
         A publish/bind crash commits the queued ledger row without a queue
@@ -2643,12 +2674,12 @@ class TranslatorClient:
                 "failed",
                 "cancelled",
             }:
-                return self.mcp_job_projection(project.id)
+                return outcome()
             raise
         except Exception:
             db.session.rollback()
             raise
-        return self.mcp_job_projection(project.id)
+        return outcome()
 
     def create_from_document(
         self,
@@ -2994,6 +3025,7 @@ class TranslatorClient:
         context_mode: str,
         translation_reasoning: str | None = None,
         research_dossier: Mapping[str, Any] | None = None,
+        **retranslation: Any,
     ) -> str:
         return record_block_translation_job(
             project,
@@ -3006,6 +3038,7 @@ class TranslatorClient:
             translation_reasoning=translation_reasoning,
             research_dossier=research_dossier,
             publish=self._deliver_operation,
+            **retranslation,
         )
 
     def start_block_translation(
@@ -3015,8 +3048,12 @@ class TranslatorClient:
         executor_profile: ExecutorProfile | Mapping[str, Any] | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: object = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]:
-        """Start the active document-block plan using one exact mode binding."""
+        """Start the active document-block plan using one exact mode binding.
+
+        With a request, only its blocks are translated, again and as it says.
+        """
         from .source_planning import SourcePlanningNotReady, is_async_source_operation
 
         project = self._project(project_id)
@@ -3025,14 +3062,15 @@ class TranslatorClient:
                 project_id=project.id, owner_user_id=self.user_id, kind="plan_document_blocks",
             ).order_by(TranslationOperation.created_at.desc()).first()
             if source_operation is not None and is_async_source_operation(source_operation):
-                raise SourcePlanningNotReady()
+                raise SourcePlanningNotReady(source_operation.state)
         if project.engine_contract != DOCUMENT_BLOCK_ENGINE_CONTRACT:
             raise InvalidRequest("Translator start supports document-block projects only.")
         if context_mode is not None:
             normalize_translation_context_mode(context_mode)
         if reconcile_expired_active_operation(project.id, self.user_id) is not None:
             raise RequestConflict("Project already has translator work in progress.")
-        self._validate_existing_settings(project, require_analysis=False)
+        if retranslation_request_id is None:
+            self._validate_existing_settings(project, require_analysis=False)
         settings = dict(project.settings or {})
         execution_mode = self._execution_mode(settings.get("execution_mode", "managed"))
         effective_context_mode = resolve_translation_context_mode(
@@ -3078,13 +3116,22 @@ class TranslatorClient:
         if source_plan is None or source_plan.project_id != project.id:
             raise RequestConflict("The active document-block source plan is invalid.")
         hydrated_source_plan = rehydrate_source_plan(source_plan)
+        blocks = hydrated_source_plan.blocks
+        actor = scholarly_review.ReviewActor("owner", self.user_id)
+        request = None
+        if retranslation_request_id is not None:
+            request = scholarly_review.retranslation_request_record(
+                project, retranslation_request_id, actor=actor
+            )
+            wanted = set(requested_blocks(request))
+            blocks = tuple(block for block in blocks if block.id in wanted)
         research_dossier = None
         if research_dossier_revision_id is not None:
-            if self._parse_bool(
+            if request is None and (self._parse_bool(
                 settings.get("enable_pre_analysis", False), field="enable_pre_analysis"
             ) or self._parse_bool(
                 settings.get("enable_research", False), field="enable_research"
-            ):
+            )):
                 raise InvalidRequest(
                     "A pinned research dossier replaces Carlina's pre-analysis and research. "
                     "Turn pre-analysis off in the project settings, or start without the dossier."
@@ -3093,8 +3140,23 @@ class TranslatorClient:
                 project,
                 source_plan,
                 research_dossier_revision_id,
-                blocks=hydrated_source_plan.blocks,
+                blocks=blocks,
             )
+        retranslation = None
+        if request is not None:
+            retranslation = prepare_retranslation(
+                project,
+                request,
+                source_plan_id=source_plan.id,
+                dossier=research_dossier,
+                by_agent=execution_mode == "passive",
+            )
+            # The request decides on research, whatever the project does.
+            settings = retranslation.settings
+            self._validate_existing_settings(
+                project, require_analysis=False, settings=settings
+            )
+            research_dossier = retranslation.dossier
         window_profile = derive_window_profile(execution, **window_limits(settings))
         request_payload = {
             "engine_contract": DOCUMENT_BLOCK_ENGINE_CONTRACT,
@@ -3127,6 +3189,24 @@ class TranslatorClient:
             request_payload["research_dossier_revision_id"] = research_dossier[
                 "revision_id"
             ]
+        if retranslation is not None:
+            request_payload["retranslation"] = retranslation.identity
+            job_id = self._record_block_translation_job(
+                project,
+                source_plan=source_plan,
+                execution_profile={
+                    "window_profile": window_profile.to_dict(),
+                    "executor_profile": normalized_profile,
+                },
+                request_payload=request_payload,
+                idempotency_key=retranslation.idempotency_key,
+                context_mode=effective_context_mode,
+                research_dossier=research_dossier,
+                settings=settings,
+                translation_scope=retranslation.scope,
+                on_created=lambda operation: retranslation.bind(operation, actor),
+            )
+            return {**self._project_payload(project), "job_id": job_id}
         translation_history = (
             TranslationOperation.query.filter_by(
                 project_id=project.id,
@@ -3136,6 +3216,8 @@ class TranslatorClient:
                 source_plan_hash=source_plan.plan_hash,
                 source_content_hash=source_plan.source_content_hash,
             )
+            # A retranslation of some blocks is not the run that does the rest.
+            .filter(TranslationOperation.idempotency_key.not_like("retranslate-%"))
             .order_by(
                 TranslationOperation.created_at.desc(),
                 TranslationOperation.id.desc(),

@@ -85,7 +85,10 @@ def register_project_tools(
             "For passive runs, context_mode='retained' omits preceding prose already in this "
             "conversation; 'self_contained' supplies a bounded excerpt for a fresh executor. "
             "Omitting context_mode uses the saved policy (default self_contained). The override "
-            "is per-run; managed calls always use self_contained."
+            "is per-run; managed calls always use self_contained. "
+            "retranslation_request_id carries out one open request that "
+            "carlina_translator_get lists: only its blocks, with its instruction. If it "
+            "waits for research, give a dossier for those blocks as well."
         ),
     )
     async def translator_start(
@@ -94,6 +97,7 @@ def register_project_tools(
         executor_profile: dict[str, Any] | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: Literal["self_contained", "retained"] | None = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]:
         principal = runtime.authorize("mcp.translator")
         try:
@@ -111,6 +115,7 @@ def register_project_tools(
                     executor_profile=normalized_profile,
                     research_dossier_revision_id=research_dossier_revision_id,
                     context_mode=context_mode,
+                    retranslation_request_id=retranslation_request_id,
                 ),
             )
         except BaseException as exc:
@@ -123,6 +128,7 @@ def register_project_tools(
             "include_output=true to retrieve verified semantic target HTML after completion, "
             "include_glossary=true to read saved terms and reviewable suggestions, "
             "or include_export_metadata=true to read the saved export defaults and version. "
+            "retranslation_requests lists what the owner asked to have translated again. "
             "source_sync.state says whether the source document changed after capture: "
             "current, changed (corrected in Document Processor; this project still "
             "translates the captured text), unknown (not recorded, not comparable, or "

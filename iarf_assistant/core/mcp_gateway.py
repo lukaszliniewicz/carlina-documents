@@ -998,6 +998,7 @@ def _create_translator_execution(
     executor_profile: ExecutorProfile | None = None,
     research_dossier_revision_id: str | None = None,
     context_mode: Literal["self_contained", "retained"] | None = None,
+    retranslation_request_id: str | None = None,
 ) -> dict[str, Any]:
     from iarf_assistant.addons.translator.mcp_execution import start_mcp_execution
 
@@ -1016,6 +1017,7 @@ def _create_translator_execution(
         executor_profile=executor_profile,
         research_dossier_revision_id=research_dossier_revision_id,
         context_mode=context_mode,
+        retranslation_request_id=retranslation_request_id,
     )
 
 
@@ -1174,6 +1176,7 @@ def _register_product_tools(
         executor_profile: ExecutorProfile | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: Literal["self_contained", "retained"] | None = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]:
         return _create_translator_execution(
             app,
@@ -1183,6 +1186,7 @@ def _register_product_tools(
             executor_profile=executor_profile,
             research_dossier_revision_id=research_dossier_revision_id,
             context_mode=context_mode,
+            retranslation_request_id=retranslation_request_id,
         )
 
     def normalize_translator_executor_profile(
@@ -1310,9 +1314,21 @@ def _register_job_tools(server, app: Flask) -> None:
 
                 service = _doc_service(app, principal.owner_user_id)
                 recovery = (execution.request_json or {}).get("recovery", {})
-                if recovery.get("attempts") or recovery.get("initial_attempt"):
-                    reconcile_resume_dispatch(service, execution)
-                projection = service.job_projection(execution.resource_id, execution_id=execution.id)
+                if execution.status == "cancelled" and not service.has_document(
+                    execution.resource_id
+                ):
+                    # Deleting a book cancels its runs, and their agents ask here.
+                    projection = {
+                        "state": "cancelled",
+                        "message": "The document was deleted.",
+                        "ui_path": None,
+                    }
+                else:
+                    if recovery.get("attempts") or recovery.get("initial_attempt"):
+                        reconcile_resume_dispatch(service, execution)
+                    projection = service.job_projection(
+                        execution.resource_id, execution_id=execution.id
+                    )
             elif execution.addon_id == "translator":
                 projection = _translator_client(
                     app, principal.owner_user_id

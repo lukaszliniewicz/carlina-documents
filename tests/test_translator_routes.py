@@ -12,6 +12,8 @@ from iarf_assistant.addons import translator  # isort: skip
 
 routes = translator.routes
 project_deletion = translator.project_deletion
+research_selection = translator.research_selection
+retranslation = translator.retranslation
 MAX_DOCUMENT_SNAPSHOT_BYTES = translator.source_snapshot.MAX_DOCUMENT_SNAPSHOT_BYTES
 
 
@@ -30,9 +32,9 @@ class FakeQueue:
 
 class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
     def test_block_research_uses_generous_model_clamped_output_headroom(self):
-        self.assertEqual(routes.BLOCK_RESEARCH_BUDGET["max_model_calls"], 128)
-        self.assertEqual(routes.BLOCK_RESEARCH_BUDGET["max_tool_calls"], 64)
-        self.assertEqual(routes.BLOCK_RESEARCH_BUDGET["output_tokens"], 128_000)
+        self.assertEqual(research_selection.BLOCK_RESEARCH_BUDGET["max_model_calls"], 128)
+        self.assertEqual(research_selection.BLOCK_RESEARCH_BUDGET["max_tool_calls"], 64)
+        self.assertEqual(research_selection.BLOCK_RESEARCH_BUDGET["output_tokens"], 128_000)
 
     def test_base_project_settings_normalizes_export_metadata_defaults(self):
         settings = routes._base_project_settings(
@@ -1239,6 +1241,33 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
 
         self.assertEqual(status_code, 403)
         self.assertIn("cannot download", response.get_json()["error"])
+
+    def test_a_translation_without_a_model_says_what_is_missing(self):
+        app = self._app()
+        project = self._retranslation_project()
+        for code, expected in (
+            ("window-model-unselected", "No translation model is chosen."),
+            ("some-other-code", "The document-block translation could not be started."),
+        ):
+            with (
+                self.subTest(code=code),
+                app.test_request_context(method="POST"),
+                patch.object(routes, "is_document_block_engine", return_value=True),
+                patch.object(
+                    routes,
+                    "load_block_source_plan",
+                    side_effect=routes.BlockContractError(code),
+                ),
+                patch.object(routes.db.session, "rollback"),
+            ):
+                g.project = project
+                g.is_guest = False
+                response, status_code = routes.trigger_translation.__wrapped__(
+                    "project-1"
+                )
+                self.assertEqual(status_code, 409)
+                self.assertTrue(response.get_json()["error"].startswith(expected))
+                self.assertEqual(response.get_json()["code"], code)
 
     def test_guest_cannot_trigger_translation_jobs(self):
         app = self._app()
@@ -2449,7 +2478,8 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                     "rationale": request_row.rationale, "state": request_row.state, "version": request_row.version,
                 }),
                 patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=source_plan)),
-                patch.object(routes.scholarly_review, "retranslation_dossier_pin", return_value=dossier_pin),
+                patch.object(retranslation, "_read_for_writing"),
+                patch.object(retranslation, "retranslation_dossier_pin", return_value=dossier_pin),
                 patch.object(routes, "_validate_block_model_settings") as validate,
                 patch.object(routes, "resolve_execution_profile", return_value=SimpleNamespace()),
                 patch.object(routes, "derive_window_profile", return_value=SimpleNamespace(to_dict=lambda: {"profile": "v5"})),
@@ -2458,7 +2488,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "snapshot_protected_targets", return_value={"frozen": True}),
                 patch.object(routes, "freeze_block_workflow_config", return_value={"config": "frozen"}) as freeze,
                 patch.object(routes, "persist_block_workflow_config") as persist,
-                patch.object(routes.scholarly_review, "start_retranslation_request") as start,
+                patch.object(retranslation, "start_retranslation_request") as start,
                 patch.object(routes, "_block_translation_request_payload", return_value={"base": True}),
                 patch.object(routes, "_publish_operation", side_effect=publish),
                 patch.object(routes, "_operation_response", side_effect=operation_response),
@@ -2526,7 +2556,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                         patch.object(routes.scholarly_review, "retranslation_request_record", return_value=request_row),
                         patch.object(routes.scholarly_review, "retranslation_request_projection", return_value={"id": request_row.id, "state": "started", "version": 2}),
                         patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=SimpleNamespace(id="plan-1"))),
-                        patch.object(routes, "get_operation", return_value=operation),
+                        patch.object(retranslation, "get_operation", return_value=operation),
                         patch.object(routes, "_publish_operation") as publish,
                         patch.object(routes, "_operation_response", return_value=("replayed", 202)) as operation_response,
                     ):
@@ -2536,10 +2566,15 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 operation_response.assert_called_once()
 
     def test_retranslation_execute_recovers_failed_link_with_deterministic_key(self):
+        for state in ("failed", "partial"):
+            with self.subTest(state=state):
+                self._recovers_ended_link(state)
+
+    def _recovers_ended_link(self, state):
         app = self._app()
         project = self._retranslation_project()
         request_row = self._retranslation_row(state="started", version=2, operation_id="failed-operation")
-        failed = self._retranslation_operation(state="failed", operation_id="failed-operation")
+        failed = self._retranslation_operation(state=state, operation_id="failed-operation")
         recovery = self._retranslation_operation(operation_id="recovery-operation")
         source_plan = SimpleNamespace(id="plan-1", plan_hash="b" * 64)
         actor = SimpleNamespace(role="owner", user_id=7)
@@ -2560,8 +2595,9 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes.scholarly_review, "retranslation_request_record", return_value=request_row),
                 patch.object(routes.scholarly_review, "retranslation_request_projection", return_value={"id": request_row.id, "state": "started", "version": 2}),
                 patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=source_plan)),
-                patch.object(routes, "get_operation", return_value=failed),
-                patch.object(routes.scholarly_review, "retranslation_dossier_pin", return_value=dossier_pin),
+                patch.object(retranslation, "get_operation", return_value=failed),
+                patch.object(retranslation, "_read_for_writing"),
+                patch.object(retranslation, "retranslation_dossier_pin", return_value=dossier_pin),
                 patch.object(routes, "_validate_block_model_settings"),
                 patch.object(routes, "resolve_execution_profile", return_value=SimpleNamespace()),
                 patch.object(routes, "derive_window_profile", return_value=SimpleNamespace(to_dict=lambda: {})),
@@ -2569,7 +2605,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                 patch.object(routes, "snapshot_protected_targets", return_value={}),
                 patch.object(routes, "freeze_block_workflow_config", return_value={}),
                 patch.object(routes, "persist_block_workflow_config"),
-                patch.object(routes.scholarly_review, "recover_retranslation_request") as recover,
+                patch.object(retranslation, "recover_retranslation_request") as recover,
                 patch.object(routes, "_block_translation_request_payload", return_value={}),
                 patch.object(routes, "_publish_operation", side_effect=publish),
                 patch.object(routes, "_operation_response", return_value=("recovered", 202)),
@@ -2586,10 +2622,10 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
             actor=actor,
         )
 
-    def test_retranslation_execute_does_not_auto_recover_partial_or_cancelled_link(self):
+    def test_retranslation_execute_does_not_auto_recover_cancelled_link(self):
         app = self._app()
         project = self._retranslation_project()
-        for operation_state in ("partial", "cancelled"):
+        for operation_state in ("cancelled",):
             with self.subTest(operation_state=operation_state):
                 request_row = self._retranslation_row(state="started", version=2, operation_id="operation-1")
                 operation = self._retranslation_operation(state=operation_state)
@@ -2601,7 +2637,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
                         patch.object(routes.scholarly_review, "retranslation_request_record", return_value=request_row),
                         patch.object(routes.scholarly_review, "retranslation_request_projection", return_value={"id": request_row.id, "state": "started", "version": 2}),
                         patch.object(routes, "load_block_source_plan", return_value=SimpleNamespace(record=SimpleNamespace(id="plan-1"))),
-                        patch.object(routes, "get_operation", return_value=operation),
+                        patch.object(retranslation, "get_operation", return_value=operation),
                         patch.object(routes, "_publish_operation") as publish,
                     ):
                         response, status_code = routes.execute_retranslation_request.__wrapped__("project-1", "request-1")

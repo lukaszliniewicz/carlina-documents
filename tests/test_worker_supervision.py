@@ -371,6 +371,45 @@ def test_a_lapsed_claim_belongs_to_its_worker_until_another_takes_it(
     assert queue.ack(other)
 
 
+def test_taking_over_one_job_leaves_the_others_with_their_workers(
+    tmp_path: Path,
+) -> None:
+    queue = _queue.TaskQueue(str(tmp_path), "demo", mirror_runtime=False)
+    for name in ("first", "second"):
+        queue.queue.append({"job_id": name})
+    tokens = [queue.queue.claim(lease_seconds=300)[0] for _ in range(2)]
+    _lapse_claims(queue)
+    taken, job = queue.queue.claim(lease_seconds=300)
+    assert job["job_id"] == "first"
+    assert [
+        queue.queue.renew_claim(token, lease_seconds=300) for token in (*tokens, taken)
+    ] == [False, True, True]
+
+
+def test_a_busy_database_does_not_hide_that_workers_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_queue, "STATUS_RETRY_SECONDS", 0.01)
+    queue = _queue.TaskQueue(str(tmp_path), "demo", mirror_runtime=False)
+    job_id = queue.enqueue("work", {})
+    for _ in range(3):
+        _crash(queue)
+    node = _node(tmp_path, lambda *_job: pytest.fail("It ran again."), monkeypatch)
+    real = _queue.TaskQueue.get_status
+    asked: list[str] = []
+
+    def busy(self: Any, job: str) -> Any:
+        asked.append(job)
+        if len(asked) <= 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, job)
+
+    monkeypatch.setattr(_queue.TaskQueue, "get_status", busy)
+    node._run_loop()
+    assert len(asked) > 2
+    assert queue.get_status(job_id)["status"] == "failed"
+
+
 @pytest.mark.parametrize("holder_lives", [True, False])
 def test_a_new_worker_lets_the_others_renew_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holder_lives: bool
@@ -410,11 +449,12 @@ def test_a_new_worker_lets_the_others_renew_first(
 def test_after_a_sleep_the_others_may_renew_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
 ) -> None:
-    clock = SimpleNamespace(wall=1000.0, run=50.0, asleep=3600.0)
+    clock = SimpleNamespace(wall=1000.0, run=50.0)
 
-    def rest(seconds: float) -> None:
-        clock.wall += seconds + clock.asleep
-        clock.run += seconds
+    def rest(_seconds: float) -> bool:
+        # On Windows both clocks go on while the computer sleeps.
+        clock.wall, clock.run = clock.wall + 3600, clock.run + 3600
+        return True
 
     monkeypatch.setattr(
         _queue,
@@ -430,7 +470,7 @@ def test_after_a_sleep_the_others_may_renew_first(
     if during == "rest":
         node._rest(0.5)
     else:
-        clock.wall += 3600
+        node._renew_queue_claim(queue, "a claim", SimpleNamespace(wait=rest))
     node._claim(queue)
     clock.wall, clock.run = clock.wall + 100, clock.run + 100
     node._claim(queue)

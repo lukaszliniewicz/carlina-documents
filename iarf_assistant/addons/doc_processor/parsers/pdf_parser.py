@@ -4168,6 +4168,24 @@ class PdfParser(PdfImageRenderer):
         ).count()
         return BATCH_ATTEMPTS * (1 + answered // BATCH_ATTEMPTS)
 
+    @staticmethod
+    def _has_asked_again(batch_id: str, attempt: int) -> bool:
+        """Say whether a passive run has a packet that follows this answer."""
+
+        from ....core.mcp_completion import passive_execution_context
+
+        context = passive_execution_context()
+        if context is None:
+            return False
+        from ....models import McpWorkItem
+
+        packets = McpWorkItem.query.filter_by(
+            execution_id=context.execution_id,
+            batch_id=batch_id,
+            dispatch_phase="page_extraction",
+        ).count()
+        return packets > attempt + 1
+
     def _call_page_batch_model(
         self,
         rendered_pages: dict[int, tuple[str, str]],
@@ -4305,9 +4323,12 @@ class PdfParser(PdfImageRenderer):
                 )
                 finish_reason = getattr(choice, "finish_reason", "")
                 validated, refusals = check(pages, finish_reason, doubted)
-                if refusals and feedback_version != BATCH_FEEDBACK_VERSION:
-                    # The next packet of an older run may exist already. It names
-                    # the first page in doubt, whether or not that is settled now.
+                if feedback_version != BATCH_FEEDBACK_VERSION and (
+                    refusals or self._has_asked_again(batch_id, attempt)
+                ):
+                    # The next packet of an older run may exist already, and even
+                    # its answer. It names the first page in doubt, whether or
+                    # not that is settled now.
                     refusals = check(pages, finish_reason, None)[1]
                 if refusals:
                     refusals[0].others = tuple(refusals[1:])

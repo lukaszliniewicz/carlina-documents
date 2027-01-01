@@ -204,7 +204,9 @@ unknown sentence total is not shown as a measured percentage. The workspace
 waits for the plan instead of requesting nonexistent blocks. Premature starts
 return `source_planning_not_ready`. The owner-only HTTP retry at
 `POST /api/projects/<id>/source-planning/retry` reuses the captured source of a
-failed setup. It does not fetch a newer extraction or restart a cancelled run.
+setup that failed or was stopped. It does not fetch a newer extraction. So does
+`carlina_translator_create` when it is called again with the same
+`idempotency_key`; without one, a changed extraction gets a project of its own.
 
 MCP accepts an optional stable `idempotency_key`. When omitted, asynchronous
 creation derives an owner-scoped key from the exact source content hash and the
@@ -1022,7 +1024,9 @@ advertises it.
 The workspace also offers a compact next-run model and reasoning control. Its
 override belongs only to the newly created operation. Stopping an operation does
 not rewrite its frozen config, and resuming means starting a fresh scoped
-operation after cancellation becomes terminal. The owner can then keep the saved
+operation after cancellation becomes terminal. Stopping in the browser also ends
+the execution of an agent and fences its packets. An export has no such run, and
+its end leaves the state of the translation alone. The owner can then keep the saved
 reasoning preference, request the model or provider default, or choose one
 advertised level for the selected model.
 
@@ -2078,8 +2082,21 @@ project defaults, an in-flight baseline or an already prepared window. Only the
 selected targets may advance; every predecessor revision and unselected active
 target remains protected. Relevant notes are carried over only after anchor
 revalidation; otherwise they remain visible as `needs_review`. An accountless
-reviewer may create this request, but under the initial role contract only the
-owner executes model work.
+reviewer may create this request, but only the owner, or an agent of the owner,
+carries it out.
+
+The workspace starts a request with the project's model. Where no model is
+chosen, it records the request and shows a message for the owner's agent.
+`carlina_translator_get` lists the requests that can start now under
+`retranslation_requests`, and `carlina_translator_start` carries one out in
+passive mode with its `retranslation_request_id`. An agent brings its own
+research, so a request that reuses no dossier first needs one for its blocks
+(`carlina_translator_research_dossier_submit`, then
+`research_dossier_revision_id`). Both ways read the request through
+`retranslation.py`. Its run has a key of its own, so the ordinary start goes on
+with the rest of the book. After a failed or partial run the same request can
+start again. A stopped run closes its request, and the owner can close one that is
+not wanted any more (`POST …/retranslation-requests/<id>/close`).
 
 ## Translation memory
 

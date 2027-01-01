@@ -703,6 +703,35 @@ def test_a_book_finished_while_its_entry_waited_is_not_read_again(run):
     assert _contents(run) == finished
 
 
+def test_a_run_stopped_while_its_next_book_is_prepared_starts_nothing(run, monkeypatch):
+    _as_managed(run, "created")
+    run_id = _waiting_entry(run, {"engine_id": "llm_vision"})
+    unchanged = project_service.lock_unchanged
+    queued = []
+
+    def stop_first(document):
+        # The scheduler has read the run, and somebody stops it now.
+        def stop():
+            with run.application.app_context():
+                stopped = db.session.get(ProjectRun, run_id)
+                project_service.stop_project_run(stopped, run.queue, requested_by=1)
+                db.session.remove()
+
+        monkeypatch.setattr(project_service, "lock_unchanged", unchanged)
+        thread = threading.Thread(target=stop)
+        thread.start()
+        thread.join()
+        return unchanged(document)
+
+    monkeypatch.setattr(project_service, "lock_unchanged", stop_first)
+    monkeypatch.setattr(run.queue, "enqueue", lambda *job: queued.append(job) or "job")
+    project_service.schedule_project_run(run_id, run.queue)
+    assert queued == []
+    assert _entries(run_id)["synthetic"].status == "cancelled"
+    assert run.state()[0].status not in {"queued", "processing"}
+    assert db.session.get(ProjectRun, run_id).status == "cancelled"
+
+
 def test_a_book_taken_by_an_agent_while_its_entry_waited_is_skipped(run):
     run_id = _waiting_entry(run, {"engine_id": "llm_vision"})
     assert run.poll() is None

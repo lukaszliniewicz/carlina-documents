@@ -117,6 +117,10 @@ def _bound_execution(document: ProcessedDocument) -> McpExecution | None:
     return execution
 
 
+def has_agent_run(document: ProcessedDocument) -> bool:
+    return _bound_execution(document) is not None
+
+
 def busy_reason(document: ProcessedDocument) -> str | None:
     """Say why a project run has to leave this document alone, if it has to."""
 
@@ -126,7 +130,7 @@ def busy_reason(document: ProcessedDocument) -> str | None:
         return "Skipped: this document is waiting for its picture review."
     if _bound_execution(document) is not None:
         return "Skipped: an agent is working on this document."
-    if document.status in RUNNING or document.status == "suspended":
+    if document.status in RUNNING or document.status in {"suspended", "finalizing"}:
         return "Skipped: this document is already being processed."
     return None
 

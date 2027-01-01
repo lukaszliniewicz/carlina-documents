@@ -16,7 +16,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -827,12 +827,26 @@ class JsonSQLiteStore:
     ) -> tuple[dict, dict]:
         """Atomically merge a JSON object and return ``(previous, merged)``."""
 
-        normalized = _bounded_text(key, label="Store key", maximum=MAX_KEY_CHARS)
         if not isinstance(updates, dict):
             raise SafeSQLiteStoreError("Mapping updates must be a dictionary.")
         # Validate before acquiring the SQLite write lock. The merged payload
         # is validated again because its combined size may exceed the limit.
         _encode_json(updates)
+        return self.change_dict(key, lambda _previous: updates, expire=expire)
+
+    def change_dict(
+        self,
+        key: str,
+        updates_for: Callable[[dict[str, Any]], dict[str, Any] | None],
+        *,
+        expire: float | None = None,
+    ) -> tuple[dict, dict]:
+        """Merge what a function makes of the stored object, in one transaction.
+
+        Nobody else can write in between. Without updates nothing is written.
+        """
+
+        normalized = _bounded_text(key, label="Store key", maximum=MAX_KEY_CHARS)
         expiry_seconds = _expiry_seconds(expire)
         now = time.time()
         expires_at = None if expiry_seconds is None else now + expiry_seconds
@@ -850,6 +864,9 @@ class JsonSQLiteStore:
                     decoded = {}
                 if isinstance(decoded, dict):
                     previous = decoded
+            updates = updates_for(previous)
+            if updates is None:
+                return previous, previous
             merged = {**previous, **updates}
             payload = _encode_json(merged)
             connection.execute(
@@ -1096,25 +1113,7 @@ class JsonSQLiteQueue:
     def popleft(self) -> Any:
         with self.cache._write_transaction() as connection:
             now = time.time()
-            connection.execute(
-                "DELETE FROM json_queue_claims WHERE expires_at <= ?",
-                (now,),
-            )
-            row = connection.execute(
-                """
-                SELECT entry.id, entry.payload_json
-                FROM json_queue_entries AS entry
-                LEFT JOIN json_queue_claims AS claim
-                    ON claim.queue_name = entry.queue_name
-                    AND claim.entry_id = entry.id
-                WHERE entry.queue_name = ?
-                    AND claim.entry_id IS NULL
-                    AND entry.available_at <= ?
-                ORDER BY entry.available_at ASC, entry.id ASC
-                LIMIT 1
-                """,
-                (self.name, now),
-            ).fetchone()
+            row = self._next_entry(connection, now, take_over=True)
             if row is None:
                 raise IndexError("pop from an empty queue")
             connection.execute(
@@ -1124,6 +1123,27 @@ class JsonSQLiteQueue:
         # Decode only after deleting the row. Corrupt JSON can cause a bounded
         # job failure, but can never execute code or wedge every later job.
         return _decode_json(row[1])
+
+    def _next_entry(
+        self, connection: sqlite3.Connection, now: float, *, take_over: bool
+    ) -> Any:
+        """Find the oldest entry that is due and that no worker holds."""
+
+        return connection.execute(
+            """
+            SELECT entry.id, entry.payload_json
+            FROM json_queue_entries AS entry
+            LEFT JOIN json_queue_claims AS claim
+                ON claim.queue_name = entry.queue_name
+                AND claim.entry_id = entry.id
+            WHERE entry.queue_name = ?
+                AND (claim.entry_id IS NULL OR (? AND claim.expires_at <= ?))
+                AND entry.available_at <= ?
+            ORDER BY entry.available_at ASC, entry.id ASC
+            LIMIT 1
+            """,
+            (self.name, take_over, now, now),
+        ).fetchone()
 
     def claim(
         self, *, lease_seconds: float, take_over: bool = True
@@ -1137,27 +1157,8 @@ class JsonSQLiteQueue:
         now = time.time()
         token = str(uuid.uuid4())
         with self.cache._write_transaction() as connection:
-            if take_over:
-                connection.execute(
-                    "DELETE FROM json_queue_claims WHERE expires_at <= ?",
-                    (now,),
-                )
             while True:
-                row = connection.execute(
-                    """
-                    SELECT entry.id, entry.payload_json
-                    FROM json_queue_entries AS entry
-                    LEFT JOIN json_queue_claims AS claim
-                        ON claim.queue_name = entry.queue_name
-                        AND claim.entry_id = entry.id
-                    WHERE entry.queue_name = ?
-                        AND claim.entry_id IS NULL
-                        AND entry.available_at <= ?
-                    ORDER BY entry.available_at ASC, entry.id ASC
-                    LIMIT 1
-                    """,
-                    (self.name, now),
-                ).fetchone()
+                row = self._next_entry(connection, now, take_over=take_over)
                 if row is None:
                     raise IndexError("claim from an empty queue")
                 try:
@@ -1170,9 +1171,10 @@ class JsonSQLiteQueue:
                         (row[0],),
                     )
                     continue
+                # An expired claim ends here. Those on other entries still count.
                 connection.execute(
                     """
-                    INSERT INTO json_queue_claims(
+                    INSERT OR REPLACE INTO json_queue_claims(
                         queue_name, entry_id, claim_token, claimed_at, expires_at
                     ) VALUES (?, ?, ?, ?, ?)
                     """,
@@ -1236,8 +1238,14 @@ class JsonSQLiteQueue:
                 (self.name,),
             ).rowcount
 
-    def defer(self, claim_token: str, delay_seconds: float) -> bool:
-        """Atomically schedule an owned delivery for a later retry."""
+    def defer(
+        self, claim_token: str, delay_seconds: float, *, keep_losses: bool = False
+    ) -> bool:
+        """Atomically schedule an owned delivery for a later retry.
+
+        With ``keep_losses``, the workers that were lost with this job before still
+        count, because this one could not find out what to do with it.
+        """
 
         token = _bounded_text(
             claim_token,
@@ -1260,10 +1268,11 @@ class JsonSQLiteQueue:
             cursor = connection.execute(
                 """
                 UPDATE json_queue_entries
-                SET available_at = ?, deliveries = 0
+                SET available_at = ?,
+                    deliveries = CASE WHEN ? THEN MAX(deliveries - 1, 0) ELSE 0 END
                 WHERE id = ? AND queue_name = ?
                 """,
-                (now + delay, row[0], self.name),
+                (now + delay, keep_losses, row[0], self.name),
             )
             if cursor.rowcount != 1:
                 return False

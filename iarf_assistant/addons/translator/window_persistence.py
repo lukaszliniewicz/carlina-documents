@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import inspect
+from sqlalchemy import and_, inspect
 from sqlalchemy.exc import IntegrityError
 
 from carlina.core.utc import utc_iso, utc_now_db
@@ -66,6 +66,9 @@ from .window_contract import (
 )
 
 _MAX_EVENT_CHAIN = 10_000
+_QUOTED_TRANSLATIONS = frozenset(
+    {"exact_precedent", "sentence_precedent", "linked_notes"}
+)
 _MAX_ATTEMPT_LINEAGE = 128
 _MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024
 _MAX_PROVIDER_RESPONSE_DEPTH = 16
@@ -1191,11 +1194,16 @@ def _rehydrate_window_attempt(
                 raise BlockContractError("compact-source-locator-replay")
             for number, (block_id, row) in enumerate(zip(block_ids, rows, strict=True), 1):
                 validate_located_source_block(blocks[block_id], row, number=number)
-        _verify_continuity_dependencies(
-            record,
-            restored_slots,
-            verified_plan=plan,
-        )
+        # A window is made from translations that are in use, and it is only put in
+        # their place while they are. Afterwards they may be replaced.
+        quoted = [
+            slot
+            for slot in restored_slots
+            if slot.slot_type == "continuity"
+            or (slot.slot_type in _QUOTED_TRANSLATIONS and slot.dependency)
+        ]
+        if quoted and not _window_is_in_use(attempt):
+            _verify_continuity_dependencies(record, quoted, verified_plan=plan)
         _verify_research_and_memory_dependencies(
             record,
             attempt,
@@ -1215,6 +1223,32 @@ def _rehydrate_window_attempt(
         raise
     except Exception as exc:
         raise BlockContractError("window-attempt-corrupt") from exc
+
+
+def _window_is_in_use(attempt: TranslationWindowAttempt) -> bool:
+    """Say whether this window, or the repetition of it, has been put to use."""
+
+    window, link = TranslationWindowAttempt, TranslationWindowAttemptRevision
+    target = TranslationTargetBlockActive
+    return (
+        db.session.query(link.id)
+        .join(window, window.id == link.attempt_id)
+        .join(
+            target,
+            and_(
+                target.source_plan_id == link.source_plan_id,
+                target.block_id == link.block_id,
+                target.revision_id == link.revision_id,
+            ),
+        )
+        .filter(
+            window.operation_id == attempt.operation_id,
+            window.source_plan_id == attempt.source_plan_id,
+            window.window_order == attempt.window_order,
+        )
+        .first()
+        is not None
+    )
 
 
 def _verify_continuity_dependencies(
@@ -1248,8 +1282,6 @@ def _verify_continuity_dependencies(
                 "window-context-alignment",
                 verified_plan=verified_plan,
             )
-            continue
-        if slot.slot_type not in {"exact_precedent", "sentence_precedent", "linked_notes"} or not slot.dependency:
             continue
         dependency = slot.dependency
         if dependency["source_plan_id"] != record.id:

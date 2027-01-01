@@ -20,6 +20,8 @@
   import BlockOperationState from "./BlockOperationState.svelte";
   import BlockWorkspaceSettingsDialog from "./BlockWorkspaceSettingsDialog.svelte";
   import ResearchDossierDialog from "./ResearchDossierDialog.svelte";
+  import AgentHandoffDialog from "./AgentHandoffDialog.svelte";
+  import { agentRequest, requestProblem } from "./agent-handoff.js";
   import RetranslationDialog from "./RetranslationDialog.svelte";
   import RetranslationRequestsDialog from "./RetranslationRequestsDialog.svelte";
   import QADiagnosticsDialog from "./QADiagnosticsDialog.svelte";
@@ -196,6 +198,7 @@
   let retranslationRequestsLoaded = false;
   let retranslationRequestsError = "";
   let retranslationRequestBusyId = "";
+  let handoffRequest = "";
   let researchDossiers = [];
   let dossierOpen = false;
   let dossierBusy = false;
@@ -1043,6 +1046,10 @@
       return;
     }
     if (accessRole !== "owner" || activeOperation() || translationBusy || !localChangesSettled) return;
+    if (!modelChosen) {
+      handoffRequest = agentRequest(workspaceProject);
+      return;
+    }
     translationBusy = true;
     error = "";
     try {
@@ -1061,7 +1068,7 @@
       polling.start();
     } catch (caught) {
       if (isAbortError(caught)) return;
-      error = caught.message || "Unable to start block translation.";
+      error = requestProblem(caught, "Unable to start block translation.");
     } finally {
       translationBusy = false;
     }
@@ -1153,11 +1160,41 @@
       polling.start();
     } catch (caught) {
       if (isAbortError(caught)) return;
-      retranslationRequestsError = caught.message || "Unable to start the retranslation request.";
       if (caught?.status === 409) await loadRetranslationRequests();
+      retranslationRequestsError = requestProblem(caught, "Unable to start the retranslation request.");
     } finally {
       retranslationRequestBusyId = "";
     }
+  }
+
+  async function closeRetranslationRequest(requestRecord) {
+    if (accessRole !== "owner" || !requestRecord?.id || retranslationRequestBusyId) return;
+    retranslationRequestBusyId = String(requestRecord.id);
+    retranslationRequestsError = "";
+    try {
+      const payload = await workspaceClient.closeRetranslationRequest(
+        requestRecord.id,
+        Number(requestRecord.version),
+        { signal: lifecycleController.signal }
+      );
+      upsertRetranslationRequest(payload?.request);
+    } catch (caught) {
+      if (isAbortError(caught)) return;
+      if (caught?.status === 409) await loadRetranslationRequests();
+      retranslationRequestsError = requestProblem(caught, "Unable to close the request.");
+    } finally {
+      retranslationRequestBusyId = "";
+    }
+  }
+
+  function askAgentForRequests() {
+    retranslationRequestsOpen = false;
+    handoffRequest = agentRequest(workspaceProject, { retranslation: true });
+  }
+
+  async function chooseModelInstead() {
+    handoffRequest = "";
+    await openSettings();
   }
 
   async function openResearchDossiers() {
@@ -1237,13 +1274,15 @@
         upsertRetranslationRequest(started?.request);
         if (startedOperation?.id) operation = startedOperation;
         polling.start();
+      } else if (accessRole === "owner" && !modelChosen) {
+        handoffRequest = agentRequest(workspaceProject, { retranslation: true });
       }
       retranslationOpen = false;
       clearBlockSelection();
       await refresh();
       polling.start();
     } catch (caught) {
-      if (!isAbortError(caught)) retranslationError = caught.message || "Unable to record the retranslation request.";
+      if (!isAbortError(caught)) retranslationError = requestProblem(caught, "Unable to record the retranslation request.");
     } finally {
       translationBusy = false;
     }
@@ -2038,6 +2077,7 @@
   $: cancellationRequested = ["cancel_requested", "cancelling"].includes(operationState);
   $: ownerAccess = accessRole === "owner";
   $: exportProblem = workspaceProject.export_problem || null;
+  $: modelChosen = workspaceProject.model_chosen !== false;
   $: textLeftOut = workspaceProject.text_left_out || null;
   $: reviewerAccess = accessRole === "reviewer";
   $: viewerAccess = accessRole === "viewer";
@@ -2110,7 +2150,7 @@
           icon="play"
           showLabel={true}
           label={operationActive ? "Translation in progress" : translationBusy ? "Starting translation…" : "Translate remaining blocks"}
-          title="Translate remaining blocks using the project's saved model and reasoning preference."
+          title={modelChosen ? "Translate remaining blocks using the project's saved model and reasoning preference." : "No model is chosen. Give the remaining blocks to an agent, or choose a model."}
           disabled={loading || selectionActionsDisabled}
           onclick={() => translateAll("pending")}
         />
@@ -2468,6 +2508,7 @@
         {accessRole}
         dossiers={researchDossiers}
         defaultAnnotationProfile={settingsForm.annotation_profile}
+        {modelChosen}
         busy={translationBusy}
         error={retranslationError}
         onClose={() => !translationBusy && (retranslationOpen = false)}
@@ -2484,6 +2525,16 @@
         onClose={() => !retranslationRequestBusyId && (retranslationRequestsOpen = false)}
         onAttach={attachRetranslationDossier}
         onExecute={executeSavedRetranslation}
+        {modelChosen}
+        onAskAgent={askAgentForRequests}
+        onCloseRequest={closeRetranslationRequest}
+      />
+
+      <AgentHandoffDialog
+        open={Boolean(handoffRequest)}
+        request={handoffRequest}
+        onClose={() => (handoffRequest = "")}
+        onChooseModel={workspaceProject.settings?.execution_mode === "passive" ? null : chooseModelInstead}
       />
 
       <ConfirmationDialog

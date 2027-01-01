@@ -84,6 +84,7 @@ def _groups(items: tuple[Inline, ...]) -> dict[tuple[str, Hashable], int]:
     return groups
 
 
+_LONGEST_MARK = 40
 # "12", "12a", "b", "*", "iv" or "note 3", but neither "utf8" nor "sort".
 _NOTE_MARK = re.compile(
     r"[\W_]*(?:[^\W\d_]{2,}\.?\s+(?=\d))?"
@@ -97,7 +98,8 @@ _NOTE_MARK = re.compile(
 def is_note_mark(text: str) -> bool:
     """Tell the number or sign of a note from the name of a function or a place."""
 
-    return bool(text.strip()) and _NOTE_MARK.fullmatch(text) is not None
+    text = text.strip()
+    return 0 < len(text) <= _LONGEST_MARK and _NOTE_MARK.fullmatch(text) is not None
 
 
 def _links_around(

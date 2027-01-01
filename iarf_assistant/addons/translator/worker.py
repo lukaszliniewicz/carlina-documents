@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from collections.abc import Mapping
 from contextlib import nullcontext
 from functools import wraps
@@ -69,6 +70,8 @@ from .source_providers import resolve_capability_provider
 from .text_left_out import text_left_out
 from iarf_assistant.addons.translator.operations import (
     ACTIVE_OPERATION_STATES,
+    EXPORT_KINDS,
+    TERMINAL_OPERATION_STATES,
     TranslationOperationCancellation,
     TranslationOperationConflict,
     TranslationOperationNotRunnable,
@@ -76,7 +79,6 @@ from iarf_assistant.addons.translator.operations import (
     acknowledge_same_delivery_cancellation,
     claim_operation,
     canonical_request_fingerprint,
-    end_agent_run,
     finish_operation,
     get_operation,
     raise_if_cancellation_requested,
@@ -143,6 +145,7 @@ _validate_target_output = _segment_output.validate_target_output
 _parse_target_output = _segment_output.parse_target_output
 DomSegmenter = _segmenter.DomSegmenter
 MAX_PROVIDER_FAILURES_PER_TURN = 2
+_END_ATTEMPTS = 20
 MAX_TRANSLATION_SEGMENTS = 50_000
 MAX_GLOSSARY_TERMS_PER_CALL = 100
 MAX_PROJECT_GLOSSARY_TERMS = 20_000
@@ -267,34 +270,45 @@ def _clear_mcp_execution_binding(project_id: str) -> None:
     flag_modified(project, "settings")
 
 
-def _record_operation_failure(
-    operation, exc: Exception, *, execution_id: str = ""
-) -> None:
-    """End an operation, and the agent run that is given, in one transaction.
-
-    If it has ended already, the project may have a new run by now.
-    """
+def _record_operation_failure(operation, exc: Exception) -> None:
+    """End an operation and its agent run in one transaction."""
 
     message, code = operation_failure(exc)
+    _end_operation(
+        operation,
+        "failed",
+        message=message,
+        error_code=code,
+        error_detail=_safe_error(exc),
+    )
+
+
+def _end_operation(operation, state: str, **outcome) -> None:
+    """Write how an operation ended, also if somebody stops it at this moment."""
+
     operation_model, operation_id = type(operation), operation.id
 
     def persist(session) -> None:
         current = session.get(operation_model, operation_id, populate_existing=True)
-        if current is None or current.state not in ACTIVE_OPERATION_STATES:
+        # If it has ended already, the project may have a new run by now. A late
+        # failure then has nothing to say.
+        if current is None or current.state == state:
             return
-        ended = finish_operation(
-            current,
-            "failed",
-            message=message,
-            error_code=code,
-            error_detail=_safe_error(exc),
-        )
-        _clear_mcp_execution_binding(current.project_id)
-        end_agent_run(current, execution_id, str(ended.state))
+        if state != "failed" or current.state not in TERMINAL_OPERATION_STATES:
+            finish_operation(current, state, **outcome)
+            _clear_mcp_execution_binding(current.project_id)
 
-    run_transaction_with_retry(
-        db.session, persist, operation_name="translator_operation_failure"
-    )
+    for remaining in reversed(range(_END_ATTEMPTS)):
+        try:
+            return run_transaction_with_retry(
+                db.session, persist, operation_name=f"translator_operation_{state}"
+            )
+        except TranslationOperationTransitionConflict:
+            # The request to stop changed the row between the reading and the writing.
+            db.session.rollback()
+            if not remaining:
+                raise
+            time.sleep(0.1)
 
 
 def _publish_operation_failure(operation, task_queue, job_id: str, exc: Exception):
@@ -322,10 +336,7 @@ def give_up_operation(
         and operation.queue_job_id == job_id
         and operation.state in ACTIVE_OPERATION_STATES
     ):
-        project = db.session.get(TranslationProject, operation.project_id)
-        settings = project.settings if project is not None else None
-        execution_id = str((settings or {}).get("mcp_execution_id") or "")
-        _record_operation_failure(operation, error, execution_id=execution_id)
+        _record_operation_failure(operation, error)
 
 
 def _queue_cancelled(task_queue, job_id: str) -> bool:
@@ -504,8 +515,7 @@ def _finish_cancelled_delivery(task_queue, job_id: str, operation) -> None:
     """Commit a same-delivery cancellation ACK without running the handler.
 
     The ledger transition is already staged by
-    :func:`acknowledge_same_delivery_cancellation`; this mirrors a linked
-    started retranslation request to ``cancelled`` and clears the exact
+    :func:`acknowledge_same_delivery_cancellation`; this clears the exact
     project's MCP binding in the same DB transaction, commits, then reports
     the cancelled queue status.  The caller raises ``JobCancelledError`` so
     the queue execution ends cancelled while the operation/project rest
@@ -518,7 +528,6 @@ def _finish_cancelled_delivery(task_queue, job_id: str, operation) -> None:
     which touches the queue only and never the project binding.
     """
 
-    scholarly_review.synchronize_retranslation_request_terminal(operation, "cancelled")
     _clear_mcp_execution_binding(operation.project_id)
     db.session.commit()
     task_queue.set_status(job_id, {"status": "cancelled", "message": "Cancelled."})
@@ -600,6 +609,10 @@ def _wait_when_busy(job):
             raise _busy_retry() from exc
 
     return patient
+
+
+# These ask no model, so they need no agent and no open agent run.
+_WITHOUT_MODEL = EXPORT_KINDS | {"plan_document_blocks"}
 
 
 def _guard_project_job(handler):
@@ -744,7 +757,11 @@ def _guard_project_job(handler):
             )
             execution_id = str(settings.get("mcp_execution_id") or "").strip()
             execution_context = nullcontext()
-            if execution_mode == "passive" and execution_id:
+            if (
+                execution_mode == "passive"
+                and execution_id
+                and operation.kind not in _WITHOUT_MODEL
+            ):
                 execution_context = passive_execution(
                     execution_id=execution_id,
                     owner_user_id=project.user_id,
@@ -757,18 +774,9 @@ def _guard_project_job(handler):
             return result
         except TranslationOperationCancellation:
             db.session.rollback()
-            operation = db.session.get(type(operation), operation.id)
-            if operation is not None:
-                finish_operation(
-                    operation,
-                    "cancelled",
-                    message="Cancelled at a safe worker boundary.",
-                )
-                scholarly_review.synchronize_retranslation_request_terminal(
-                    operation, "cancelled"
-                )
-                _clear_mcp_execution_binding(operation.project_id)
-                db.session.commit()
+            _end_operation(
+                operation, "cancelled", message="Cancelled at a safe worker boundary."
+            )
             task_queue.set_status(
                 job_id, {"status": "cancelled", "message": "Cancelled."}
             )

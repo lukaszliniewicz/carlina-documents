@@ -181,6 +181,7 @@ def test_start_commits_before_factory_and_preserves_calls_and_projection(app: Fl
                 "executor_profile": profile,
                 "research_dossier_revision_id": "dossier-r1",
                 "context_mode": "retained",
+                "retranslation_request_id": None,
             },
         ),
         ("project", ("project-1",), {"execution_id": result["execution"]["id"]}),

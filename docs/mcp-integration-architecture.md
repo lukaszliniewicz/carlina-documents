@@ -433,6 +433,14 @@ configuration to the settings the document has by then. Passive runs leave the
 chosen models in the settings; `carlina.passive.*` values of earlier runs are read
 as "no model chosen".
 
+Stopping a project run ends every entry at once, also the paused ones and those
+that wait for a review, and wins over a pause. Two documents are left alone: one
+that an agent has taken over, and one whose worker is already storing the finished
+text, which ends its entry itself. An ended run stays ended. Deleting a document
+cancels the execution of its agent, which `carlina_job_get` then reports, and gives
+its place in a project run to the next document. Starting or configuring a
+document that changed in the same moment is refused with `document_changed`.
+
 Compact document reads expose checkpoint page and batch counts, without partial
 page text or images. A new passive start rejects an existing partial checkpoint
 unless `restart_from_scratch=true` explicitly permits discarding it, which

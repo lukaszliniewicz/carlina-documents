@@ -1974,6 +1974,7 @@ def start_main(argv: list[str] | None = None) -> int:
         if args.open_browser:
             threading.Timer(1.5, lambda: webbrowser.open(url)).start()
 
+        served_before = False
         while True:
             iteration_started_at = time.perf_counter()
             phase_started_at = time.perf_counter()
@@ -2041,7 +2042,13 @@ def start_main(argv: list[str] | None = None) -> int:
                     + "; ".join(details)
                     + "."
                 )
-            if not skipped_reason and server_runtime_role != RUNTIME_ROLE_WEB:
+            # After a restart in this process, its scheduler can have started a worker
+            # already. What the earlier workers held is free within five minutes.
+            if (
+                not skipped_reason
+                and not served_before
+                and server_runtime_role != RUNTIME_ROLE_WEB
+            ):
                 from iarf_assistant.core.task_queue import free_claimed_jobs
 
                 if freed := free_claimed_jobs(paths.instance_dir):
@@ -2122,6 +2129,7 @@ def start_main(argv: list[str] | None = None) -> int:
                     mcp_gateway.stop()
             if not args.restart:
                 return 0
+            served_before = True
             print("Server exited. Restarting in 2 seconds...")
             _append_log(START_LOG, f"[{_timestamp()}] Server exited; restarting.\n")
             time.sleep(2)

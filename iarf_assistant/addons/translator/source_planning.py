@@ -34,11 +34,23 @@ SEGMENTATION_IRRELEVANT_PLANNER_KEYS = frozenset({"translation_max_block_chars"}
 _narrowed_profile_for_compare = _narrowed_profile
 
 
+# Preparation that ended without a plan can be started again from its snapshot.
+RETRYABLE_PLANNING_STATES = frozenset({"failed", "cancelled", "partial"})
+
+
 class SourcePlanningNotReady(RuntimeError):
     code = "source_planning_not_ready"
-    detail = "The captured source is not ready for translation. Poll the ingestion execution until planning completes; retry source planning on the existing project if it failed."
+    detail = "The captured source is not ready for translation. Poll the ingestion execution until planning completes."
 
-    def __init__(self):
+    def __init__(self, planning_state: str | None = None):
+        if planning_state in RETRYABLE_PLANNING_STATES:
+            self.detail = (
+                f"The preparation of the source ended as {planning_state}. Call "
+                "carlina_translator_create again with the same arguments, and the same "
+                "idempotency_key if you gave one: it prepares the existing project once "
+                "more. Without a key, a document that was changed since makes a new "
+                "project."
+            )
         super().__init__(self.detail)
 
 

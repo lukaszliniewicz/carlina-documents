@@ -61,4 +61,20 @@ describe("RetranslationDialog", () => {
       custom_prompt: null, rationale: null, annotation_profile: "study", research_choice: "await_external", execute_now: false
     });
   });
+
+  it("only records the request while no model is chosen", async () => {
+    const onSubmit = vi.fn();
+    const view = render(RetranslationDialog, {
+      props: {
+        open: true, selectionCount: 1, selectedBlockIds: ["block-1"], accessRole: "owner", modelChosen: false, onSubmit,
+        dossiers: [{ dossier_id: "dossier-1", revision_id: "revision-1", version: 1, scope: { kind: "document" } }]
+      }
+    });
+    const research = view.getByRole("combobox", { name: /research context/i });
+    expect([...research.options].find((option) => option.value === "fresh_document").disabled).toBe(true);
+    expect(view.getByRole("option", { name: "Let the agent do its own research" })).toBeTruthy();
+    await fireEvent.click(view.getByRole("button", { name: "Record request" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ research_choice: "reuse_dossier", execute_now: false });
+  });
 });

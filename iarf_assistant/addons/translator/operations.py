@@ -58,6 +58,8 @@ OPERATION_STATES = frozenset(
 )
 ACTIVE_OPERATION_STATES = frozenset({"queued", "running", "cancel_requested"})
 TERMINAL_OPERATION_STATES = frozenset({"completed", "partial", "failed", "cancelled"})
+# They read the translation and leave it as it is.
+EXPORT_KINDS = frozenset({"export", "document_block_export"})
 
 _ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "queued": frozenset(
@@ -311,10 +313,24 @@ def _status_for(
             "translate_segment": "translating",
             "document_block_translate": "translating",
             "document_block_export": "exporting",
+            "export": "exporting",
         }
         return active_statuses.get(operation.kind.lower(), "translating")
     if state == "cancel_requested":
         return "cancelling"
+    if operation.kind.lower() in EXPORT_KINDS:
+        # A file of the translation says nothing about the translation.
+        before = (
+            TranslationOperation.query.filter(
+                TranslationOperation.project_id == project.id,
+                TranslationOperation.kind.not_in(tuple(EXPORT_KINDS)),
+            )
+            .order_by(
+                TranslationOperation.created_at.desc(), TranslationOperation.id.desc()
+            )
+            .first()
+        )
+        return "ready" if before is None else _status_for(project, before, before.state)
     if state == "completed":
         return "ready"
     if state == "partial":
@@ -628,7 +644,7 @@ def expire_stale_operation(
             expected_queue_job_id=expected_queue_job_id,
             now=current_now,
         )
-    end_agent_run(record, expected_execution_id, target)
+    _end_agent_run(record, target)
     db.session.flush()
     db.session.refresh(record)
     return record
@@ -650,27 +666,54 @@ def _waits_for_agents(record: TranslationOperation) -> bool:
     )
 
 
-def end_agent_run(
-    record: TranslationOperation, execution_id: str, target: str
-) -> None:
+def _agent_run(record: TranslationOperation) -> McpExecution | None:
+    """Return the unfinished agent run that carries out this operation."""
+
+    runs = McpExecution.query.filter(
+        McpExecution.owner_user_id == record.owner_user_id,
+        McpExecution.addon_id == "translator",
+        McpExecution.resource_kind == "project",
+        McpExecution.resource_id == record.project_id,
+        McpExecution.queue_job_id == record.queue_job_id,
+        McpExecution.status.in_(tuple(MCP_ACTIVE_EXECUTION_STATUSES)),
+    )
+    if record.queue_job_id:
+        return runs.first()
+    # Neither has a job yet, so the project has to name the run.
+    project = db.session.get(TranslationProject, record.project_id)
+    settings = (project.settings if project is not None else None) or {}
+    return runs.filter(
+        McpExecution.id == str(settings.get("mcp_execution_id") or "")
+    ).first()
+
+
+def _end_agent_run(record: TranslationOperation, target: str) -> None:
     """Close the agent run of an ended operation: nobody would use its answers."""
 
-    execution = db.session.get(McpExecution, execution_id) if execution_id else None
-    if (
-        execution is None
-        or execution.status not in MCP_ACTIVE_EXECUTION_STATUSES
-        or execution.owner_user_id != record.owner_user_id
-        or execution.addon_id != "translator"
-        or str(execution.resource_id) != str(record.project_id)
-        or not record.queue_job_id
-        or execution.queue_job_id != record.queue_job_id
-    ):
+    execution = _agent_run(record)
+    if execution is None:
         return
+    execution_id = execution.id
     try:
         transition_execution(execution, target)
     except McpWorkError:
         # Its own request changed it in this moment, and that one counts.
         logger.info("The agent run %s ended by itself.", execution_id)
+    if record.state == "cancelled":
+        _release_project(record, execution_id)
+
+
+def _release_project(record: TranslationOperation, execution_id: str) -> None:
+    """Let the project go back to managed work if it still names this run."""
+
+    project = db.session.get(TranslationProject, record.project_id)
+    settings = dict((project.settings if project is not None else None) or {})
+    if project is None or settings.get("mcp_execution_id") != execution_id:
+        return
+    del settings["mcp_execution_id"]
+    settings["execution_mode"] = "managed"
+    project.settings = settings
+    flag_modified(project, "settings")
 
 
 def _clear_reaped_mcp_binding(
@@ -1269,6 +1312,12 @@ def transition_operation(
         project.updated_at = now
     db.session.flush()
     db.session.refresh(record)
+    if target in {"cancel_requested", "cancelled", "failed"}:
+        _end_agent_run(record, "failed" if target == "failed" else "cancelled")
+    if target == "cancelled":
+        from .scholarly_review import synchronize_retranslation_request_terminal
+
+        synchronize_retranslation_request_terminal(record, target)
     return record
 
 

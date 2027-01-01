@@ -23,6 +23,7 @@ class TranslatorExecutionStarter(Protocol):
         executor_profile: ExecutorProfile | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: Literal["self_contained", "retained"] | None = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]: ...
 
 

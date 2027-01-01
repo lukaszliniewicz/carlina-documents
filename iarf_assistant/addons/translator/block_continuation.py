@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 from .block_contract import BlockContractError
 from .block_persistence import rehydrate_source_plan
@@ -221,8 +221,14 @@ def snapshot_protected_targets(source_plan: TranslationSourcePlan) -> dict[str, 
 def verify_protected_targets(
     source_plan: TranslationSourcePlan,
     value: object,
+    *,
+    to_replace: Collection[str] = (),
 ) -> frozenset[str]:
-    """Verify frozen pairs and return block IDs excluded from provider dispatch."""
+    """Verify frozen pairs and return block IDs excluded from provider dispatch.
+
+    The blocks ``to_replace`` are the ones that the operation translates again. A
+    run that goes on after its first window finds its own work there.
+    """
 
     plan = rehydrate_source_plan(source_plan)
     material = normalize_protected_targets(value)
@@ -230,6 +236,7 @@ def verify_protected_targets(
     protected: set[str] = set()
     raw_targets = material["targets"]
     assert isinstance(raw_targets, list)
+    raw_targets = [item for item in raw_targets if item["block_id"] not in to_replace]
     requested_revision_ids = [str(item["revision_id"]) for item in raw_targets]
     pointers = (
         {

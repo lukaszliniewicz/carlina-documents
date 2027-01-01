@@ -146,12 +146,14 @@
   <main class="gate-state" role="status">
     <h1>Preparing the translation source</h1>
     <p>{operation.message || "The captured document is queued for sentence segmentation and block planning."}</p>
-    <p>The source snapshot is saved. This page will open the block workspace when planning finishes.</p>
+    {#if ["failed", "cancelled", "partial"].includes(operation.state)}
+      <p>No translation has started. The copy of the document is saved, so the preparation can begin again.</p>
+    {:else}
+      <p>The source snapshot is saved. This page will open the block workspace when planning finishes.</p>
+    {/if}
     {#if error}<p role="alert">{error}</p>{/if}
-    {#if operation.state === "failed" && !resolvedBootstrap.guestMode}
-      <button type="button" disabled={retrying} on:click={retryPlanning}>Retry source planning</button>
-    {:else if ["cancelled", "partial"].includes(operation.state)}
-      <p>Source planning is stopped. No translation has started.</p>
+    {#if ["failed", "cancelled", "partial"].includes(operation.state) && !resolvedBootstrap.guestMode}
+      <button type="button" disabled={retrying} on:click={retryPlanning}>{operation.state === "failed" ? "Try again" : "Prepare the document"}</button>
     {/if}
   </main>
 {:else if state === "error"}

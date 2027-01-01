@@ -6396,30 +6396,6 @@
           "endColumn": 1,
           "lineCount": 3
         }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 25,
-          "endColumn": 30,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 25,
-          "endColumn": 30,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 25,
-          "endColumn": 30,
-          "lineCount": 1
-        }
       }
     ],
     "./iarf_assistant/addons/translator/scholarly_review.py": [

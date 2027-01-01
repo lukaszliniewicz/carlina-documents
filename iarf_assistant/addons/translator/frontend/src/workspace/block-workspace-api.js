@@ -685,6 +685,17 @@ export function createBlockWorkspaceClient(client, projectId) {
         })
       });
     },
+    async closeRetranslationRequest(requestId, expectedVersion, { signal } = {}) {
+      return client.fetchJson(`/addons/translator/api/projects/${encodedProjectId}/retranslation-requests/${encodeURIComponent(requestId)}/close`, {
+        method: "POST",
+        signal,
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": createIdempotencyKey(`translator.retranslation-request.${requestId}.close`)
+        },
+        body: JSON.stringify({ expected_version: expectedVersion })
+      });
+    },
     async executeRetranslationRequest(requestId, expectedVersion, { signal } = {}) {
       return client.fetchJson(`/addons/translator/api/projects/${encodedProjectId}/retranslation-requests/${encodeURIComponent(requestId)}/execute`, {
         method: "POST",

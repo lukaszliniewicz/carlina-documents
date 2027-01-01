@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from carlina.core.tool_risk import tool_is_read_only
 
+from ...core.model_capabilities import resolve_model_capabilities
 from .block_contract import BlockContractError
 from .block_research import freeze_block_research_tool_declarations
 
@@ -32,6 +33,11 @@ _SELECTION_KEYS = frozenset(
 _MAX_SELECTIONS = 32
 _MAX_SELECTION_BYTES = 16 * 1024
 _MAX_RESEARCH_PRIORITY = 1000
+BLOCK_RESEARCH_BUDGET = {
+    "max_model_calls": 128,
+    "max_tool_calls": 64,
+    "output_tokens": 128_000,
+}
 
 
 def _error(code: str) -> BlockContractError:
@@ -254,6 +260,39 @@ def freeze_research_selections(
     return {
         "research_tool_selections": selections,
         "tool_declarations": declarations,
+    }
+
+
+def freeze_block_research(
+    manager: Any, settings: Mapping[str, Any], *, owner_user_id: int
+) -> dict[str, Any] | None:
+    """Freeze the tools and the budget of a run that does its own research."""
+
+    if not settings.get("enable_research"):
+        return None
+    if manager is None:
+        raise BlockContractError("research-tool-catalog")
+    frozen = freeze_research_selections(
+        manager, owner_user_id, settings.get("research_tool_selections", ())
+    )
+    declarations = [dict(item) for item in frozen["tool_declarations"]]
+    if not declarations:
+        raise BlockContractError("research-tool-selection")
+    capability = resolve_model_capabilities(
+        str(settings.get("researcher_model") or ""), user_id=owner_user_id
+    )
+    return {
+        "budget": {
+            **BLOCK_RESEARCH_BUDGET,
+            "output_tokens": min(
+                BLOCK_RESEARCH_BUDGET["output_tokens"], capability.max_output_tokens
+            ),
+        },
+        "tool_declarations": declarations,
+        "selected_provider_ids": sorted(
+            {str(item["provider_id"]) for item in declarations}
+        ),
+        "selected_addon_ids": sorted({str(item["addon_id"]) for item in declarations}),
     }
 
 
@@ -513,7 +552,9 @@ def exact_research_tool_catalog(
 
 
 __all__ = [
+    "BLOCK_RESEARCH_BUDGET",
     "exact_research_tool_catalog",
+    "freeze_block_research",
     "freeze_research_selections",
     "normalize_research_tool_selections",
 ]

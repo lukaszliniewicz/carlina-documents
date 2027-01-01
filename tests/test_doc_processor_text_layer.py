@@ -382,6 +382,27 @@ def test_short_answers_are_compared_as_they_stand(second, same):
     assert _layer.same_transcription(first, _page(f"<p>{second}</p>")) is same
 
 
+@pytest.mark.parametrize(
+    ("second", "same"),
+    [
+        ((12, 7, 30, 45, 8), True),
+        # One doubtful figure of many may be read in another way.
+        ((12, 7, 30, 45, 9), True),
+        ((13, 9, 31, 54, 6), False),
+    ],
+)
+def test_the_figures_of_a_table_have_to_agree(second, same):
+    def table(*figures: int) -> str:
+        rows = "".join(
+            f"<tr><td>Region number {at}</td><td>{figure}</td></tr>"
+            for at, figure in enumerate(figures)
+        )
+        return _page(f"<table><tr><th>Region</th><th>Cases</th></tr>{rows}</table>")
+
+    first = table(12, 7, 30, 45, 8)
+    assert _layer.same_transcription(first, table(*second)) is same
+
+
 def test_overlapping_pictures_count_once():
     """Two boxes over the same half leave half of the words to transcribe."""
 

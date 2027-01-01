@@ -23,6 +23,7 @@ def start_mcp_execution(
     executor_profile: ExecutorProfile | None = None,
     research_dossier_revision_id: str | None = None,
     context_mode: Literal["self_contained", "retained"] | None = None,
+    retranslation_request_id: str | None = None,
 ) -> dict[str, Any]:
     from ...core.mcp_jobs import (
         bind_execution_queue_job,
@@ -37,6 +38,8 @@ def start_mcp_execution(
         request["research_dossier_revision_id"] = research_dossier_revision_id
     if context_mode is not None:
         request["context_mode"] = context_mode
+    if retranslation_request_id is not None:
+        request["retranslation_request_id"] = retranslation_request_id
     execution = create_execution(
         owner_user_id=owner_user_id,
         addon_id="translator",
@@ -61,6 +64,7 @@ def start_mcp_execution(
             executor_profile=executor_profile,
             research_dossier_revision_id=research_dossier_revision_id,
             context_mode=context_mode,
+            retranslation_request_id=retranslation_request_id,
         )
         queue_job_id = str(started.get("job_id") or "")
         if not queue_job_id:

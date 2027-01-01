@@ -192,6 +192,30 @@ def test_a_page_read_twice_alike_is_kept_and_listed(tmp_path, monkeypatch, polic
         assert all("Compare this page with the source" in text for _, text in listed)
 
 
+def test_an_older_run_keeps_the_answer_that_followed_a_repeated_one(
+    tmp_path, monkeypatch
+):
+    """Earlier versions refused the repeated answer too, and asked once more."""
+
+    _give_text_layer(monkeypatch, {1})
+    alike = pdf_parser.same_transcription
+    with passive_run(tmp_path, pages=2, batches=[(1, 2)]) as run:
+        monkeypatch.setattr(pdf_parser, "same_transcription", lambda *_answers: False)
+        run.answers = {1: page_html(f"<p>{OTHER_TEXTS[0]}</p>")}
+        for _ in range(2):
+            assert run.poll() is None
+            assert run.answer_all() == 1
+        assert run.poll() is None
+        run.answers = {1: page_html(f"<p>{OLD_TEXT}</p>")}
+        assert run.answer_all() == 1
+        monkeypatch.setattr(pdf_parser, "same_transcription", alike)
+        run.extract()
+        document, _ = run.state()
+        assert document.error_message is None
+        assert OLD_TEXT.strip() in document.output_html
+        assert OTHER_TEXTS[0].strip() not in document.output_html
+
+
 def test_what_was_found_about_a_kept_page_outlives_a_failure(tmp_path, monkeypatch):
     _give_text_layer(monkeypatch, {2, 3})
     with passive_run(tmp_path, pages=4, batches=[(1, 2), (3, 4)]) as run:

@@ -151,7 +151,8 @@ def test_a_claim_is_renewed_again_after_one_failure():
     stop.wait.side_effect = [False, False, True]
     queue = MagicMock()
     queue.renew_claim.side_effect = [_locked(), True]
-    _queue.WorkerNode._renew_queue_claim(queue, "claim", stop)
+    node = _queue.WorkerNode("unused", "demo", mirror_runtime=False)
+    node._renew_queue_claim(queue, "claim", stop)
     assert queue.renew_claim.call_count == 2
 
 

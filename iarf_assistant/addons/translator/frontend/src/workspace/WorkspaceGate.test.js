@@ -150,17 +150,21 @@ it("waits for source planning without requesting missing block data", async () =
   expect(fetchMock.mock.calls.some(([url]) => String(url).includes("block-workspace"))).toBe(false);
 });
 
-it("retries failed planning using the existing project", async () => {
+it.each([
+  ["failed", "Try again"],
+  ["cancelled", "Prepare the document"],
+  ["partial", "Prepare the document"]
+])("prepares a project again whose planning is %s", async (state, label) => {
   const fetchMock = vi.fn((url) => Promise.resolve(response(
     String(url).endsWith("/source-planning/retry") ? { project_id: "project-planning" } : {
       id: "project-planning", engine_contract: "document-block-v1",
-      latest_operation: { kind: "plan_document_blocks", state: "failed", message: "Segmenter unavailable." }
+      latest_operation: { kind: "plan_document_blocks", state, message: "Segmenter unavailable." }
     }
   )));
   vi.stubGlobal("fetch", fetchMock);
   const view = render(WorkspaceGate, { props: { bootstrapData: { projectId: "project-planning" } } });
-  await waitFor(() => expect(view.getByRole("button", { name: "Retry source planning" })).toBeTruthy());
-  await fireEvent.click(view.getByRole("button", { name: "Retry source planning" }));
+  await waitFor(() => expect(view.getByRole("button", { name: label })).toBeTruthy());
+  await fireEvent.click(view.getByRole("button", { name: label }));
   await waitFor(() => expect(fetchMock.mock.calls.some(([url, options]) =>
     String(url).endsWith("/project-planning/source-planning/retry") && options.method === "POST"
   )).toBe(true));

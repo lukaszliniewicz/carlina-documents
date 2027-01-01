@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from flask import current_app
 from sqlalchemy import select
 
 from ...extensions import db
@@ -20,6 +21,7 @@ from .block_workflow_config import (
 )
 from .models import (
     TranslationBlockWorkflowConfig,
+    TranslationOperation,
     TranslationProject,
     TranslationSourcePlan,
 )
@@ -29,6 +31,7 @@ from .operations import (
     TranslationOperationIdempotencyConflict,
     create_operation,
 )
+from .research_selection import freeze_block_research
 
 
 def record_block_translation_job(
@@ -42,9 +45,16 @@ def record_block_translation_job(
     context_mode: str,
     translation_reasoning: str | None = None,
     research_dossier: Mapping[str, Any] | None = None,
+    settings: Mapping[str, Any] | None = None,
+    translation_scope: Mapping[str, Any] | None = None,
+    on_created: Callable[[TranslationOperation], None] | None = None,
     publish: OperationPublisher,
 ) -> str:
-    """Create and seal a block operation before publishing its delivery."""
+    """Create and seal a block operation before publishing its delivery.
+
+    Without a scope the run translates what is left, with the project's settings.
+    ``on_created`` adds its writes to the transaction that creates the operation.
+    """
 
     try:
         operation, created = create_operation(
@@ -61,12 +71,21 @@ def record_block_translation_job(
         if owner is None:
             raise LookupError("Translation project owner not found.")
         if created:
+            chosen: Mapping[str, Any] = (
+                (project.settings or {}) if settings is None else settings
+            )
             freeze_kwargs: dict[str, Any] = {
                 "user": owner,
-                "settings": project.settings or {},
+                "settings": chosen,
+                "research": freeze_block_research(
+                    getattr(current_app, "addon_manager", None),
+                    chosen,
+                    owner_user_id=owner_user_id,
+                ),
                 "window_profile": execution_profile["window_profile"],
                 "protected_targets": snapshot_protected_targets(source_plan),
-                "translation_scope": {
+                "translation_scope": translation_scope
+                or {
                     "contract_version": TRANSLATION_SCOPE_CONTRACT_VERSION,
                     "mode": "pending",
                     "block_ids": [],
@@ -81,6 +100,8 @@ def record_block_translation_job(
                 operation, source_plan, **freeze_kwargs
             )
             persist_block_workflow_config(operation, source_plan, config)
+            if on_created is not None:
+                on_created(operation)
         else:
             row = db.session.execute(
                 select(TranslationBlockWorkflowConfig).where(

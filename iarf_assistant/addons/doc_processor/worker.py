@@ -80,6 +80,8 @@ from .document_runs import (
     READ_BY_PROVIDER,
     has_finished_version,
     keep_chosen_models,
+    lock_in_status,
+    lock_unchanged,
     lock_unless_finished,
 )
 from .page_batch_response import PageBatchValidationError
@@ -107,6 +109,11 @@ _ENDED = FINISHED | {"cancelled"}
 _PAST_CROP_REVIEW = frozenset(
     {"processing", "pausing", "paused", "suspended", "finalizing", "reviewing_images"}
 )
+
+_SUPERSEDED = {
+    "superseded": True,
+    "message": "The document no longer waits for this job.",
+}
 
 worker = build_worker_node("doc_processor", idle_timeout=60)
 
@@ -2334,7 +2341,7 @@ def _ended_meanwhile(doc, payload: dict, task_queue) -> dict | None:
     _sync_project_entry(
         payload, "cancelled" if doc.status == "cancelled" else "completed", task_queue
     )
-    return {"superseded": True, "message": "The document no longer waits for this job."}
+    return dict(_SUPERSEDED)
 
 
 @worker.handler("prepare_crop_review")
@@ -2354,10 +2361,7 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
         doc.status in _PAST_CROP_REVIEW
         and (doc.settings or {}).get("active_job_id") != job_id
     ):
-        return {
-            "superseded": True,
-            "message": "The document no longer waits for this job.",
-        }
+        return dict(_SUPERSEDED)
 
     # Queued jobs can outlive the request's source check. Record a terminal
     # preflight failure before publishing processing progress.
@@ -2380,6 +2384,9 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
     )
 
     try:
+        if not lock_unchanged(doc):
+            # Somebody stopped or started the document since it was read.
+            raise store_retry()
         doc.status = "preparing_crop_review"
         doc.settings = doc.settings or {}
         doc.settings["progress"] = 0
@@ -2416,6 +2423,12 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
             raise ValueError(
                 f"Document {document_id} not found after crop review preparation."
             )
+        if (
+            not lock_in_status(doc, {"preparing_crop_review"})
+            or (doc.settings or {}).get("active_job_id") != job_id
+        ):
+            db.session.rollback()
+            return _ended_meanwhile(doc, payload, task_queue) or dict(_SUPERSEDED)
 
         doc.status = "needs_cropping"
         doc.error_message = None
@@ -2428,6 +2441,8 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
 
         _sync_project_entry(payload, "needs_cropping", task_queue)
         return {"message": "Crop review is ready."}
+    except JobRetryLaterError:
+        raise
     except Exception as exc:
         if is_store_conflict(exc):
             db.session.rollback()

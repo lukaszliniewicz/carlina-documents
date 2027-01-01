@@ -266,6 +266,8 @@ def test_delete_project_collects_embedding_identities_before_commit_and_cleans_a
     ), patch.object(
         routes, "reconcile_expired_active_operation", return_value=None
     ), patch.object(
+        routes, "delete_agent_runs", side_effect=lambda _project: events.append("runs")
+    ), patch.object(
         _project_deletion,
         "inspect",
         return_value=SimpleNamespace(has_table=lambda _name: True),
@@ -289,6 +291,7 @@ def test_delete_project_collects_embedding_identities_before_commit_and_cleans_a
     assert response.get_json() == {"success": True}
     assert events == [
         "collect",
+        "runs",
         "delete",
         "commit",
         (

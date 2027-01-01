@@ -114,6 +114,7 @@ def _register(
         executor_profile: ExecutorProfile | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: str | None = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]:
         if start_execution is not None:
             return start_execution(
@@ -124,6 +125,7 @@ def _register(
                 executor_profile=executor_profile,
                 research_dossier_revision_id=research_dossier_revision_id,
                 context_mode=context_mode,
+                retranslation_request_id=retranslation_request_id,
             )
         return {"project_id": project_id, "mode": mode}
 
@@ -369,6 +371,7 @@ def test_start_forwards_normalized_passive_profile_owner_and_policy_pins(
         executor_profile: ExecutorProfile | None = None,
         research_dossier_revision_id: str | None = None,
         context_mode: str | None = None,
+        retranslation_request_id: str | None = None,
     ) -> dict[str, Any]:
         starts.append(
             {
@@ -379,6 +382,7 @@ def test_start_forwards_normalized_passive_profile_owner_and_policy_pins(
                 "executor_profile": executor_profile,
                 "research_dossier_revision_id": research_dossier_revision_id,
                 "context_mode": context_mode,
+                "retranslation_request_id": retranslation_request_id,
             }
         )
         return {"started": True}
@@ -398,6 +402,7 @@ def test_start_forwards_normalized_passive_profile_owner_and_policy_pins(
                 "executor_profile": _EXECUTOR_PROFILE,
                 "research_dossier_revision_id": "dossier-revision-17",
                 "context_mode": "retained",
+                "retranslation_request_id": "request-3",
             },
         )
     )
@@ -412,6 +417,7 @@ def test_start_forwards_normalized_passive_profile_owner_and_policy_pins(
             "executor_profile": profile,
             "research_dossier_revision_id": "dossier-revision-17",
             "context_mode": "retained",
+            "retranslation_request_id": "request-3",
         }
     ]
 

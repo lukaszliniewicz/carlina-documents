@@ -1546,11 +1546,6 @@ def run_document_block_workflow(
             ).count()
         ):
             raise _fail("block-workflow-dossier")
-    verified_active_target_ids = (
-        verify_protected_targets(source_plan, config["protected_targets"])
-        if "protected_targets" in config
-        else frozenset()
-    )
     translation_scope = normalize_translation_scope(
         config.get(
             "translation_scope",
@@ -1560,6 +1555,15 @@ def run_document_block_workflow(
                 "block_ids": [],
             },
         )
+    )
+    verified_active_target_ids = (
+        verify_protected_targets(
+            source_plan,
+            config["protected_targets"],
+            to_replace=cast(list[str], translation_scope["block_ids"]),
+        )
+        if "protected_targets" in config
+        else frozenset()
     )
     excluded_block_ids = _translation_scope_exclusions(
         plan_block_ids=frozenset(block.id for block in plan.blocks),

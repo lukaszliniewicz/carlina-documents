@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import time
 from importlib import import_module
 from typing import Any
 
@@ -18,6 +19,7 @@ _translator = f"{_ROOT}.addons.translator"
 _contract = import_module(f"{_translator}.window_contract")
 _execution = import_module(f"{_translator}.window_execution")
 _markup = import_module(f"{_translator}.compact_markup")
+_places = import_module(f"{_translator}.fixed_places")
 _preflight = import_module(f"{_translator}.passive_preflight")
 _rendering = import_module(f"{_translator}.target_rendering")
 _translation = import_module(f"{_translator}.block_translation")
@@ -75,6 +77,8 @@ NUMBERED = (
     '<p>One<a href="#a" role="doc-noteref">&dagger;</a> two'
     '<a href="#b" role="doc-noteref">&Dagger;</a> end.</p>'
     "<p>Of <code>x<sup>1</sup></code> and <code>y<sup>2</sup></code>.</p>"
+    '<p>Now<span role="doc-noteref">3</span> and'
+    ' then<span role="doc-noteref">4</span>.</p>'
     '<p id="a" role="doc-footnote">A note.</p><p id="b" role="doc-footnote">B.</p>'
     "</body></html>"
 )
@@ -214,6 +218,7 @@ def test_links_and_terms_move_where_grammar_needs_it(app, number, order, code):
         (1, "sup", False),
         (2, "a", False),
         (4, "a", False),
+        (6, "span", False),
         # A digit in a name or a power does not make it a note.
         (3, "a", True),
         (5, "code", True),
@@ -223,6 +228,13 @@ def test_only_notes_have_to_keep_their_order(app, number, element, moves):
     order = rf"(<{element}\b.*?</{element}>)(.*)(<{element}\b.*?</{element}>)"
     code = None if moves else "target-fixed-token-order"
     _check_move(NUMBERED, number, order, code)
+
+
+def test_a_long_number_is_read_quickly_and_is_no_note():
+    before = time.perf_counter()
+    assert not _places.is_note_mark("1" + " -" * 50_000 + "x")
+    assert time.perf_counter() - before < 1
+    assert _places.is_note_mark(" " * 100 + "12 ")
 
 
 def _check_move(source: str, number: int, order: str, code: str | None) -> None:

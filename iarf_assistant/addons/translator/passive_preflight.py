@@ -126,15 +126,17 @@ def _elements(root: Any, links: tuple[str, ...] = ()) -> Iterator[_Element]:
 
 
 def _unlinked_notes(root: Any) -> frozenset[str]:
-    """Find the references of <sup r="3"><lit r="4">1</lit></sup>: notes without a link."""
+    """Find the references of <sup r="3"><lit r="4">1</lit></sup>: notes without a link.
 
-    in_code = {
-        part for node in root.iter() if node.tag in _CODE for part in node.iter("sup")
-    }
+    Some books have a <span> in the place of <sup>.
+    """
+
+    in_code = {part for node in root.iter() if node.tag in _CODE for part in node.iter()}
     return frozenset(
         node.attrib["r"]
-        for node in root.iter("sup")
-        if "r" in node.attrib
+        for node in root.iter()
+        if node.tag in {"sup", "span"}
+        and "r" in node.attrib
         and node not in in_code
         and len(node)
         and not _own_text(node).strip()
@@ -155,7 +157,7 @@ def _inline_items(root: Any, notes: frozenset[str]) -> Iterator[Inline]:
             fixed = child.tag in _FIXED
             yield Inline("break" if fixed else "other", reference or child.tag)
         elif child.tag != "sb":
-            link = child.tag in _FIXED or (child.tag == "sup" and reference in notes)
+            link = child.tag in _FIXED or reference in notes
             yield Inline("open" if link else "other", reference)
             yield from _inline_items(child, notes)
             yield Inline("close" if link else "other", reference)

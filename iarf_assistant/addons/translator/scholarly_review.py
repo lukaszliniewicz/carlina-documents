@@ -4493,7 +4493,7 @@ def recover_retranslation_request(
         _get(request, "state") != "started"
         or _get(request, "version", default=1) != expected_version
         or _get(request, "operation_id") != _get(failed_operation, "id")
-        or _get(failed_operation, "state") != "failed"
+        or _get(failed_operation, "state") not in {"failed", "partial"}
     ):
         raise ScholarlyReviewError(
             "retranslation-version-conflict", latest=_request_projection(request)
@@ -4557,6 +4557,8 @@ def synchronize_retranslation_request_terminal(operation: Any, state: str) -> No
         {"operation_id": _get(operation, "id")},
     ).one_or_none()
     if request is None:
+        return
+    if _get(request, "state") == state:
         return
     if (
         _get(request, "project_id") != _get(operation, "project_id")
