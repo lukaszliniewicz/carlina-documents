@@ -270,12 +270,13 @@ and cancellation fences remain mandatory.
 
 A work submission's `status=accepted` is an acceptance receipt, not a target
 commit. `receipt_state=schema_validated` and `product_commit_confirmed=false`
-mark that boundary. Current v8 passive Translator packets also get a pure,
-packet-local preflight before acceptance. It checks result cardinality, inline
-and protected-literal preservation, marker shape, complete nonempty units, field
-names and monotonic N:M alignment coverage. Failures identify a local block
-number, JSON path and bounded code, and leave the lease available for
-correction. `dry_run=true` performs the same checks without recording a
+mark that boundary. Passive Translator packets also get a pure, packet-local
+preflight before acceptance, in both translation unit modes. It checks result
+cardinality, inline and protected-literal preservation, field names and reader
+notes, and for aligned sentences also marker shape, complete nonempty units and
+monotonic N:M alignment coverage. It refuses only what the worker would refuse
+too. Failures identify a local block number, JSON path and bounded code, name
+every wrong note, and leave the lease available for correction. `dry_run=true` performs the same checks without recording a
 submission. A native add-on hook supplies this validation; core does not import
 product normalisers. Preflight does not reload the whole source plan, call a
 provider or commit targets. The worker still performs full source-bound product
@@ -323,7 +324,8 @@ accepted evidence for recovery instead of asking another model worker to wait on
 a nonexistent lease.
 
 `carlina_translator_configure_batches` changes the input-token budget and block
-cap on the same project, using the returned settings-version fence. It requires
+cap on the same project, using the returned settings-version fence.
+`max_blocks=null` removes the cap, so windows are sized by their text. It requires
 no active operation and no pending or leased passive work. It preserves the
 existing source plan and translations and affects only a subsequently resumed
 operation. Do not create another translation project merely to tune batch size.
@@ -930,13 +932,17 @@ wrapper it originally exposed.
 
 Model capacity is a hard safety ceiling, not the desired translation batch size.
 Each project stores its own translation-batch controls. New projects default to
-a 16,000-token total-input target and at most four semantic blocks per
-translation call. Owners may configure 2,048–1,000,000 tokens and 1–256 blocks
-for that project's next operation. The effective token target is clamped to the
+a 16,000-token total-input target and size each translation call by its text:
+blocks are added up to 32 blocks or 8,000 bytes of source text, and the first
+four always go together however long they are. Short list items, headings and
+table cells therefore share a call, while long paragraphs still come four at a
+time. Owners may configure 2,048–1,000,000 tokens and 1–256 blocks for that
+project's next operation. A configured block limit is taken literally and
+replaces the sizing by text. The effective token target is clamped to the
 selected model's frozen usable input capacity. Planning measures the fully
 rendered prompt, including shared analysis, research, glossary, metadata and
 structure evidence, and chooses the largest adjacent set of complete source
-blocks that satisfies both limits. It never slices a block. The token target
+blocks that satisfies every limit. It never slices a block. The token target
 remains the primary size control. The block ceiling prevents a context-heavy
 operation from suddenly packing dozens of individually small headings, notes or
 labels into one unwieldy response. Selected operation-baseline and per-window
@@ -990,8 +996,9 @@ client claims a versioned completion packet under an owner-scoped lease and
 submits the exact closed result shape. It does not write target rows, durable
 IDs, source attributes or active pointers directly.
 
-Supported packets receive contract preflight before submission acceptance. The
-product worker then performs source-bound normalisation, structure restoration,
+Supported packets receive contract preflight before submission acceptance. An
+accepted answer wakes the waiting job at once, and the five-second retry remains
+as the fallback. The product worker then performs source-bound normalisation, structure restoration,
 validation, staging and activation. An accepted submission remains a receipt,
 not a committed translation. Lease expiry, cancellation and revision fences
 protect activation; exact retries preserve accepted work and human edits. See
@@ -1407,7 +1414,7 @@ Sentence alignment validates exact coverage, nonempty units, complete monotonic
 N:M partitions, markup and protected references. A punctuation heuristic does
 not veto executor-authored linguistic boundaries. The deterministic legacy
 splitter remains available for its original purposes; stored spans are not
-rewritten. v8 passive submissions additionally run packet-local structural
+rewritten. Passive submissions additionally run packet-local structural
 preflight and return per-block errors under the same active lease. This is not
 full source-integrity validation or a target-commit receipt; worker validation
 and activation remain authoritative.

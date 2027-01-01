@@ -25,10 +25,8 @@ from .block_contract import BlockContractError
 from .integrity_receipts import make_receipt, verify_receipt
 
 BLOCK_NOTE_CONTRACT_VERSION = "translation-block-note-v1"
-MAX_BLOCK_NOTES_PER_WINDOW = 3
 MAX_BLOCK_NOTES_PER_BLOCK = 1
 MAX_STUDY_NOTES_PER_BLOCK = 6
-MAX_STUDY_NOTES_PER_WINDOW = 24
 MAX_BLOCK_NOTE_ANCHOR_CHARS = 160
 MAX_BLOCK_NOTE_BODY_CHARS = 800
 MAX_READER_NOTE_ANCHOR_CHARS = 160
@@ -360,6 +358,14 @@ def _has_rendered_text(fragment: str) -> bool:
     return bool(html.unescape(text).strip())
 
 
+def max_notes_per_block(profile: str) -> int:
+    return (
+        MAX_STUDY_NOTES_PER_BLOCK
+        if profile == ANNOTATION_PROFILE_STUDY
+        else MAX_BLOCK_NOTES_PER_BLOCK
+    )
+
+
 def validate_note_candidates(
     notes: Sequence[BlockNoteCandidate],
     rendered_fragments: Mapping[str, str],
@@ -392,19 +398,7 @@ def validate_note_candidates(
     if effective_profile == ANNOTATION_PROFILE_NONE and notes:
         raise BlockContractError("block-note-disabled")
 
-    max_per_block = (
-        MAX_STUDY_NOTES_PER_BLOCK
-        if effective_profile == ANNOTATION_PROFILE_STUDY
-        else MAX_BLOCK_NOTES_PER_BLOCK
-    )
-    max_per_window = (
-        MAX_STUDY_NOTES_PER_WINDOW
-        if effective_profile == ANNOTATION_PROFILE_STUDY
-        else MAX_BLOCK_NOTES_PER_WINDOW
-    )
-
-    if len(notes) > max_per_window:
-        raise BlockContractError("block-note-window-cap")
+    max_per_block = max_notes_per_block(effective_profile)
     result = tuple(notes)
     if any(not isinstance(note, BlockNoteCandidate) for note in result):
         raise BlockContractError("block-note-type")
@@ -510,13 +504,6 @@ def persisted_note_projection(
         effective_profile = normalize_annotation_profile(
             annotation_profile, enable_translator_notes
         )
-    max_per_window = (
-        MAX_STUDY_NOTES_PER_WINDOW
-        if effective_profile == ANNOTATION_PROFILE_STUDY
-        else MAX_BLOCK_NOTES_PER_WINDOW
-    )
-    if len(rows) > max_per_window:
-        raise BlockContractError("block-note-window-cap")
     ordered = sorted(rows, key=lambda row: (row.order_index, str(row.id)))
     if [row.order_index for row in ordered] != list(range(len(ordered))):
         raise BlockContractError("block-note-order")
@@ -658,13 +645,12 @@ __all__ = [
     "ANNOTATION_PROFILE_STUDY",
     "BLOCK_NOTE_CONTRACT_VERSION",
     "MAX_BLOCK_NOTES_PER_BLOCK",
-    "MAX_BLOCK_NOTES_PER_WINDOW",
+    "max_notes_per_block",
     "MAX_BLOCK_NOTE_ANCHOR_CHARS",
     "MAX_BLOCK_NOTE_BODY_CHARS",
     "MAX_READER_NOTE_ANCHOR_CHARS",
     "MAX_READER_NOTE_BODY_CHARS",
     "MAX_STUDY_NOTES_PER_BLOCK",
-    "MAX_STUDY_NOTES_PER_WINDOW",
     "BlockNoteCandidate",
     "ReaderNoteCandidate",
     "inject_note_reference",

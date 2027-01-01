@@ -127,6 +127,7 @@ _WINDOW_V1_KEYS = frozenset(
     }
 )
 _WINDOW_V2_KEYS = _WINDOW_V1_KEYS | {"target_input_tokens"}
+_WINDOW_V6_KEYS = _WINDOW_V2_KEYS | {"target_source_bytes"}
 _CONFIG_REQUIRED_KEYS = frozenset(
     {
         "contract_version",
@@ -316,6 +317,8 @@ def _normalize_window_profile(value: object) -> dict[str, Any]:
         if profile_version == "1"
         else _WINDOW_V2_KEYS
         if profile_version in {"2", "3", "4", "5"}
+        else _WINDOW_V6_KEYS
+        if profile_version == "6"
         else frozenset()
     )
     if set(item) != expected_keys:
@@ -347,7 +350,7 @@ def _normalize_window_profile(value: object) -> dict[str, Any]:
     }
     if result["output_reserve_tokens"] >= result["max_input_tokens"]:
         raise _error("workflow-config-window-output-reserve")
-    if profile_version in {"2", "3", "4", "5"}:
+    if profile_version != "1":
         result["target_input_tokens"] = _integer(
             item["target_input_tokens"],
             "workflow-config-window-input-target",
@@ -356,6 +359,13 @@ def _normalize_window_profile(value: object) -> dict[str, Any]:
         )
         if result["target_input_tokens"] > result["max_input_tokens"]:
             raise _error("workflow-config-window-input-target")
+    if profile_version == "6":
+        result["target_source_bytes"] = _integer(
+            item["target_source_bytes"],
+            "workflow-config-window-source-target",
+            minimum=1,
+            maximum=1_000_000,
+        )
     return result
 
 

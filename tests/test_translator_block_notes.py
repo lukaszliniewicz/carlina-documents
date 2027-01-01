@@ -18,8 +18,6 @@ from iarf_assistant.addons.translator.block_notes import (
     ANNOTATION_PROFILE_STUDY,
     MAX_BLOCK_NOTE_ANCHOR_CHARS,
     MAX_BLOCK_NOTE_BODY_CHARS,
-    MAX_BLOCK_NOTES_PER_WINDOW,
-    MAX_STUDY_NOTES_PER_WINDOW,
     BlockNoteCandidate,
     normalize_annotation_profile,
     note_anchor_span,
@@ -173,16 +171,13 @@ def test_note_bounds_plain_text_and_anchor_topology_are_fail_closed() -> None:
         note_anchor_span("<p>aaa</p>", "aa")
 
 
-def test_note_window_cap_and_unique_block_anchors() -> None:
+def test_every_block_may_have_its_note_and_anchors_are_unique() -> None:
     notes = tuple(
         BlockNoteCandidate(f"block-{index}", f"term-{index}", "Meaning.")
-        for index in range(MAX_BLOCK_NOTES_PER_WINDOW + 1)
+        for index in range(32)
     )
-    with pytest.raises(BlockContractError, match="block-note-window-cap"):
-        validate_note_candidates(
-            notes,
-            {note.block_id: f"<p>{note.anchor_text}</p>" for note in notes},
-        )
+    fragments = {note.block_id: f"<p>{note.anchor_text}</p>" for note in notes}
+    assert validate_note_candidates(notes, fragments) == notes
 
     duplicate = (
         BlockNoteCandidate("block-1", "term", "Meaning."),
@@ -253,14 +248,14 @@ def test_study_profile_allows_multiple_notes_but_enforces_caps_and_duplicates() 
         )
     window_notes = tuple(
         BlockNoteCandidate(f"block-{index}", "term", "Meaning.")
-        for index in range(MAX_STUDY_NOTES_PER_WINDOW + 1)
+        for index in range(32)
     )
-    with pytest.raises(BlockContractError, match="block-note-window-cap"):
-        validate_note_candidates(
-            window_notes,
-            {note.block_id: "<p>term</p>" for note in window_notes},
-            annotation_profile=ANNOTATION_PROFILE_STUDY,
-        )
+    accepted = validate_note_candidates(
+        window_notes,
+        {note.block_id: "<p>term</p>" for note in window_notes},
+        annotation_profile=ANNOTATION_PROFILE_STUDY,
+    )
+    assert accepted == window_notes
 
 
 def test_enabled_normalization_returns_candidate_and_verified_notes() -> None:

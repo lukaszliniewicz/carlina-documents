@@ -11,8 +11,8 @@
   import { normalizeTranslationContextMode, normalizeTranslationUnitMode } from "../lib/translation-units.js";
   import { normaliseBlockResearchTools, selectedResearchToolSelections } from "../lib/research-providers.js";
   import {
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
-    DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS
+    DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
+    translationBatchMaxBlocks
   } from "../lib/translation-batch-limits.js";
   import BlockList from "./BlockList.svelte";
   import BlockGlossaryPanel from "./BlockGlossaryPanel.svelte";
@@ -209,7 +209,7 @@
     translation_context_mode: "self_contained",
     research_tool_selections: [],
     translation_batch_input_tokens: DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-    translation_batch_max_blocks: DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
+    translation_batch_max_blocks: null,
     custom_prompt: "",
     translation_brief: {},
     qa_patterns: []
@@ -1600,7 +1600,7 @@
         translation_context_mode: normalizeTranslationContextMode(settings.translation_context_mode),
         research_tool_selections: selectedResearchToolSelections(settings.research_tool_selections),
         translation_batch_input_tokens: Number(settings.translation_batch_input_tokens || DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS),
-        translation_batch_max_blocks: Number(settings.translation_batch_max_blocks || DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS),
+        translation_batch_max_blocks: translationBatchMaxBlocks(settings.translation_batch_max_blocks),
         custom_prompt: String(settings.custom_prompt || ""),
         translation_brief: { ...(settings.translation_brief || {}) },
         qa_patterns: (Array.isArray(settings.qa_patterns) ? settings.qa_patterns : []).map((item) => ({ ...item }))
@@ -1644,7 +1644,7 @@
           translation_context_mode: normalizeTranslationContextMode(settingsForm.translation_context_mode),
           research_tool_selections: selectedResearchToolSelections(settingsForm.research_tool_selections),
           translation_batch_input_tokens: Number(settingsForm.translation_batch_input_tokens),
-          translation_batch_max_blocks: Number(settingsForm.translation_batch_max_blocks),
+          translation_batch_max_blocks: translationBatchMaxBlocks(settingsForm.translation_batch_max_blocks),
           custom_prompt: settingsForm.custom_prompt || "",
           translation_brief: briefPayload(settingsForm.translation_brief),
           qa_patterns: qaPatternsPayload(settingsForm.qa_patterns)

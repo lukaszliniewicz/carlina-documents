@@ -37,8 +37,6 @@ from .block_notes import (
     ANNOTATION_PROFILE_NONE,
     ANNOTATION_PROFILE_RESTRAINED,
     ANNOTATION_PROFILE_STUDY,
-    MAX_BLOCK_NOTES_PER_WINDOW,
-    MAX_STUDY_NOTES_PER_WINDOW,
     BlockNoteCandidate,
     normalize_annotation_profile,
 )
@@ -380,7 +378,7 @@ def normalize_window_response(
     :func:`retained_response_flags`, never part of a target candidate.
     """
 
-    results = _window_results(value)
+    results = window_results(value)
     if len(results) != len(window.block_ids):
         raise BlockContractError("window-response-cardinality")
     if response_flags:
@@ -515,13 +513,6 @@ def normalize_window_response(
                 if not isinstance(alignment, Mapping):
                     raise BlockContractError("sentence-alignment-shape")
                 manifests_raw.append(alignment)
-        max_notes_per_window = (
-            MAX_STUDY_NOTES_PER_WINDOW
-            if effective_annotation_profile == ANNOTATION_PROFILE_STUDY
-            else MAX_BLOCK_NOTES_PER_WINDOW
-        )
-        if len(notes_list) > max_notes_per_window:
-            raise BlockContractError("block-note-window-cap")
         candidates = tuple(candidates_list)
     else:
         candidates = tuple(normalize_target_candidate(item) for item in results)
@@ -564,7 +555,7 @@ def normalize_window_response(
     return candidates
 
 
-def _window_results(value: Mapping[str, Any] | str) -> list[Any]:
+def window_results(value: Mapping[str, Any] | str) -> list[Any]:
     """Parse a native or strict-text window response down to its results."""
 
     if isinstance(value, str):
@@ -598,7 +589,7 @@ def retained_response_flags(
 ) -> tuple[ResponseFlag, ...]:
     """Collect the reviewer flags of a retained, already-normalized response."""
 
-    return window_response_flags(_window_results(value), window.block_ids)
+    return window_response_flags(window_results(value), window.block_ids)
 
 
 def writable_packet_response_flags(packet: ProviderPacket) -> bool:

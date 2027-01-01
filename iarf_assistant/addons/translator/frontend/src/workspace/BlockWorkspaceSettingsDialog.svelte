@@ -5,7 +5,6 @@
   import { ANNOTATION_PROFILES, normalizeAnnotationProfile } from "../lib/annotation-profile.js";
   import { TRANSLATION_CONTEXT_MODES, TRANSLATION_UNIT_MODES, normalizeTranslationContextMode, normalizeTranslationUnitMode } from "../lib/translation-units.js";
   import {
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
     DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
     MAX_TRANSLATION_BATCH_MAX_BLOCKS,
     MAX_TRANSLATION_BATCH_INPUT_TOKENS,
@@ -13,7 +12,8 @@
     MIN_TRANSLATION_BATCH_INPUT_TOKENS,
     TRANSLATION_BATCH_INPUT_STEP,
     isValidTranslationBatchMaxBlocks,
-    isValidTranslationBatchInputTokens
+    isValidTranslationBatchInputTokens,
+    translationBatchMaxBlocks
   } from "../lib/translation-batch-limits.js";
   import {
     allSelectedResearchToolsExecutable,
@@ -162,8 +162,7 @@
     || (!passiveMode && settingsForm.enable_pre_analysis && allSelectedResearchToolsExecutable(researchTools, selectedTools));
   $: batchBudget = Number(settingsForm.translation_batch_input_tokens ?? DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS);
   $: batchBudgetValid = isValidTranslationBatchInputTokens(batchBudget);
-  $: batchBlockLimit = Number(settingsForm.translation_batch_max_blocks ?? DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS);
-  $: batchBlockLimitValid = isValidTranslationBatchMaxBlocks(batchBlockLimit);
+  $: batchBlockLimitValid = isValidTranslationBatchMaxBlocks(settingsForm.translation_batch_max_blocks);
   $: formValid = modelSelectionValid && researchSelectionValid && batchBudgetValid && batchBlockLimitValid;
   $: reasoningSaving = reasoningBusySlots.size > 0;
   $: interactionDisabled = settingsBusy || operationActive || exportBusy || reasoningSaving;
@@ -280,11 +279,12 @@
                 min={MIN_TRANSLATION_BATCH_MAX_BLOCKS}
                 max={MAX_TRANSLATION_BATCH_MAX_BLOCKS}
                 step="1"
-                value={settingsForm.translation_batch_max_blocks ?? DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS}
+                placeholder="Automatic"
+                value={settingsForm.translation_batch_max_blocks ?? ""}
                 disabled={interactionDisabled}
-                on:input={(event) => setField("translation_batch_max_blocks", Number(event.currentTarget.value))}
+                on:input={(event) => setField("translation_batch_max_blocks", translationBatchMaxBlocks(event.currentTarget.value))}
               />
-              <small>The token budget remains primary. Four blocks is the conservative medium-model default.</small>
+              <small>Leave this empty to size batches by their text: short blocks such as list items go together, up to 32 blocks or about 8 KB. A number sets an exact limit.</small>
             </label>
           </div>
           <small>If one complete block cannot fit, the workflow stops before contacting the model and asks you to raise the budget.</small>
@@ -292,7 +292,7 @@
             <div class="alert error" role="alert">Use a batch budget between 2,048 and 1,000,000 tokens.</div>
           {/if}
           {#if !batchBlockLimitValid}
-            <div class="alert error" role="alert">Use a block limit between 1 and 256.</div>
+            <div class="alert error" role="alert">Use a block limit between 1 and 256, or leave it empty.</div>
           {/if}
 
           <fieldset class="choice-profile annotation-profile">

@@ -1594,7 +1594,9 @@ def test_passive_normalization_retry_fingerprints_are_versioned_compatibly(
                 claim.request,
                 {"content": content},
             )
-            assert preflight is None or not preflight["validation_errors"]
+            assert [error["code"] for error in preflight["validation_errors"]] == [
+                "target-fixed-token-scope"
+            ]
             bad_response_content.append(content)
         else:
             generated = response_fixture.completion(
@@ -1602,12 +1604,21 @@ def test_passive_normalization_retry_fingerprints_are_versioned_compatibly(
                 messages=wire_request["messages"],
             )
             content = generated["choices"][0]["message"]["content"]
-        submitted = submit_work(
-            principal,
-            claim.work_item_id,
-            claim.lease_token,
-            {"content": content, "finish_reason": "stop"},
-        )
+        with monkeypatch.context() as earlier:
+            if accepted_bad_response:
+                # The check names the fault today. An answer accepted without it,
+                # as before an update, still gets its second try from the worker.
+                earlier.setattr(
+                    import_module(f"{_translator}.passive_preflight"),
+                    "preflight_completion",
+                    lambda *_args: None,
+                )
+            submitted = submit_work(
+                principal,
+                claim.work_item_id,
+                claim.lease_token,
+                {"content": content, "finish_reason": "stop"},
+            )
         assert submitted["status"] == "accepted", {
             key: submitted.get(key)
             for key in (

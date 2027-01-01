@@ -167,7 +167,7 @@ def test_translation_scope_replaces_selected_active_blocks_only():
         )
 
 
-def test_translation_provider_projection_omits_profile_v4_and_v5_output_limits():
+def test_translation_provider_projection_omits_output_limits_from_profile_v4_on():
     packet = {
         "contract_version": "test",
         "messages": [{"role": "user", "content": "source"}],
@@ -183,12 +183,11 @@ def test_translation_provider_projection_omits_profile_v4_and_v5_output_limits()
         "response_format": None,
         "max_completion_tokens": None,
     }
-    assert (
-        _runtime._translation_provider_packet(packet, profile_version="5")[
-            "max_completion_tokens"
-        ]
-        is None
-    )
+    for version in ("5", "6"):
+        provider_packet = _runtime._translation_provider_packet(
+            packet, profile_version=version
+        )
+        assert provider_packet["max_completion_tokens"] is None
     assert (
         _runtime._translation_provider_packet(packet, profile_version="3")[
             "max_completion_tokens"
@@ -197,7 +196,7 @@ def test_translation_provider_projection_omits_profile_v4_and_v5_output_limits()
     )
 
     with pytest.raises(_contract.BlockContractError, match="provider-packet"):
-        _runtime._translation_provider_packet(packet, profile_version="6")
+        _runtime._translation_provider_packet(packet, profile_version="7")
 
 
 def test_research_inputs_preserve_whole_unresolved_items_with_omission_count():

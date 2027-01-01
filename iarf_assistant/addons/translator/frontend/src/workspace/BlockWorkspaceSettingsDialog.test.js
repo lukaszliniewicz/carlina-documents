@@ -370,7 +370,8 @@ describe("BlockWorkspaceSettingsDialog", () => {
     expect(budget.step).toBe("1");
     expect(budget.checkValidity()).toBe(true);
     const blockLimit = view.getByRole("spinbutton", { name: /maximum semantic blocks per batch/i });
-    expect(blockLimit.value).toBe("4");
+    expect(blockLimit.value).toBe("");
+    expect(blockLimit.placeholder).toBe("Automatic");
     expect(blockLimit.min).toBe("1");
     expect(blockLimit.max).toBe("256");
     expect(blockLimit.checkValidity()).toBe(true);
@@ -379,6 +380,8 @@ describe("BlockWorkspaceSettingsDialog", () => {
     expect(onFieldChange).toHaveBeenCalledWith("translation_batch_input_tokens", 128000);
     await fireEvent.input(blockLimit, { target: { value: "18" } });
     expect(onFieldChange).toHaveBeenCalledWith("translation_batch_max_blocks", 18);
+    await fireEvent.input(blockLimit, { target: { value: "" } });
+    expect(onFieldChange).toHaveBeenLastCalledWith("translation_batch_max_blocks", null);
 
     await view.rerender({ settingsForm: form({ translation_batch_input_tokens: 2048 }) });
     expect(view.getByRole("button", { name: "Save settings" }).disabled).toBe(false);

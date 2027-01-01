@@ -24,7 +24,8 @@ def register_context_tools(
         name="carlina_translator_configure_batches",
         description=(
             "Adjust future batch input tokens/max blocks and optional context_mode on an idle project without "
-            "duplicating it or replanning sentences. Read batch_settings.version from "
+            "duplicating it or replanning sentences. max_blocks=null sizes windows by their text: "
+            "up to 32 blocks or about 8 KB. Read batch_settings.version from "
             "translator_get, then pass expected_version. Active work must first be paused "
             "and reach a safe terminal boundary. Existing plans, targets and frozen attempts stay unchanged."
         ),
@@ -32,7 +33,7 @@ def register_context_tools(
     async def translator_configure_batches(
         project_id: str,
         input_tokens: int,
-        max_blocks: int,
+        max_blocks: int | None,
         expected_version: str,
         context_mode: Literal["self_contained", "retained"] | None = None,
     ) -> dict[str, Any]:

@@ -17,7 +17,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from carlina.core.semantic_html import SAFE_LANGUAGE_RE
 from iarf_assistant.core.model_capabilities import ModelCapabilityProfile
@@ -72,10 +72,17 @@ from .window_persistence import (
 
 WINDOW_PROFILE_ID = "document-block-window"
 WINDOW_PROFILE_VERSION = "5"
+# Version 6 is version 5 with a limit for the source text of one window.
+TEXT_SIZED_WINDOW_PROFILE_VERSION = "6"
 DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS = 16_000
 MIN_TRANSLATION_BATCH_INPUT_TOKENS = 2_048
 MAX_TRANSLATION_BATCH_INPUT_TOKENS = 1_000_000
-DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS = 4
+# A project without a block limit of its own is packed by text: short blocks,
+# such as list items and table cells, go together until the text is long enough.
+# The first blocks always share a window, however long they are.
+AUTOMATIC_WINDOW_MAX_BLOCKS = 32
+AUTOMATIC_WINDOW_SOURCE_BYTES = 8_000
+_BLOCKS_OF_ANY_LENGTH = 4
 MIN_TRANSLATION_BATCH_MAX_BLOCKS = 1
 MAX_TRANSLATION_BATCH_MAX_BLOCKS = 256
 SETTINGS_EVIDENCE_CONTRACT_VERSION = "translation-block-window-settings-v1"
@@ -91,9 +98,15 @@ _STRUCTURE_CONTEXT_MAX_BYTES = 256 * 1024
 _MAX_WINDOW_BLOCKS = 65_536
 _MAX_EXACT_PRECEDENT_VARIANTS = 4
 _MAX_EXACT_PRECEDENT_OCCURRENCES = 16
-_SUPPORTED_WINDOW_PROFILE_VERSIONS = frozenset(
-    {"1", "2", "3", "4", WINDOW_PROFILE_VERSION}
+_CURRENT_WINDOW_PROFILE_VERSIONS = frozenset(
+    {WINDOW_PROFILE_VERSION, TEXT_SIZED_WINDOW_PROFILE_VERSION}
 )
+_SUPPORTED_WINDOW_PROFILE_VERSIONS = _CURRENT_WINDOW_PROFILE_VERSIONS | {
+    "1",
+    "2",
+    "3",
+    "4",
+}
 _OUTPUT_GROWTH_NUMERATOR = 5
 _OUTPUT_GROWTH_DENOMINATOR = 4
 _OUTPUT_HEADROOM_NUMERATOR = 3
@@ -118,6 +131,7 @@ class WindowProfile:
     max_input_tokens: int
     output_reserve_tokens: int
     target_input_tokens: int | None = None
+    target_source_bytes: int | None = None
 
     def to_dict(self) -> dict[str, object]:
         result: dict[str, object] = {
@@ -132,6 +146,8 @@ class WindowProfile:
             if self.target_input_tokens is None:
                 raise BlockContractError("block-translation-window-input-target")
             result["target_input_tokens"] = self.target_input_tokens
+        if self.profile_version == TEXT_SIZED_WINDOW_PROFILE_VERSION:
+            result["target_source_bytes"] = self.target_source_bytes
         return result
 
 
@@ -229,15 +245,59 @@ def _profile_capability(profile: ModelExecutionProfile) -> tuple[dict[str, Any],
     return normalized, digest
 
 
+class WindowLimits(TypedDict):
+    """How much one window may hold, as :func:`derive_window_profile` takes it."""
+
+    maximum_blocks: int
+    target_input_tokens: int
+    target_source_bytes: int | None
+
+
+def window_limits(settings: Mapping[str, Any]) -> WindowLimits:
+    """Read the window size from the settings of a project.
+
+    A block limit that somebody has chosen is taken literally. Without one the
+    window is sized by its text.
+    """
+
+    chosen = settings.get("translation_batch_max_blocks")
+    return {
+        "maximum_blocks": AUTOMATIC_WINDOW_MAX_BLOCKS if chosen is None else int(chosen),
+        "target_input_tokens": int(
+            settings.get(
+                "translation_batch_input_tokens",
+                DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
+            )
+        ),
+        "target_source_bytes": AUTOMATIC_WINDOW_SOURCE_BYTES if chosen is None else None,
+    }
+
+
+def _text_fits(blocks: Sequence[TranslationBlock], profile: WindowProfile) -> bool:
+    limit = profile.target_source_bytes
+    return (
+        limit is None
+        or len(blocks) <= _BLOCKS_OF_ANY_LENGTH
+        or sum(len(block.projection.encode("utf-8")) for block in blocks) <= limit
+    )
+
+
 def derive_window_profile(
     profile: ModelExecutionProfile,
     *,
     maximum_blocks: int = _MAX_WINDOW_BLOCKS,
-    profile_version: str = WINDOW_PROFILE_VERSION,
+    profile_version: str | None = None,
     target_input_tokens: int | None = None,
+    target_source_bytes: int | None = None,
 ) -> WindowProfile:
     """Derive provider capacity and the independent translation-batch target."""
 
+    if profile_version is None:
+        profile_version = (
+            WINDOW_PROFILE_VERSION
+            if target_source_bytes is None
+            else TEXT_SIZED_WINDOW_PROFILE_VERSION
+        )
     if (
         not isinstance(maximum_blocks, int)
         or isinstance(maximum_blocks, bool)
@@ -254,6 +314,10 @@ def derive_window_profile(
         raise BlockContractError("block-translation-window-input-target")
     if profile_version == "1" and target_input_tokens is not None:
         raise BlockContractError("block-translation-window-input-target")
+    if (profile_version == TEXT_SIZED_WINDOW_PROFILE_VERSION) != (
+        type(target_source_bytes) is int and target_source_bytes > 0
+    ):
+        raise BlockContractError("block-translation-window-source-target")
     _raw, capability_hash = _profile_capability(profile)
     capability = ModelCapabilityProfile(**_raw)
     usable = capability.usable_input_tokens
@@ -275,6 +339,7 @@ def derive_window_profile(
                 usable,
             )
         ),
+        target_source_bytes=target_source_bytes,
     )
 
 
@@ -1227,7 +1292,7 @@ def baseline_slots_for_window_profile(
     baseline = _optional_slots(slots, source="baseline")
     if profile.profile_version == "1":
         return baseline
-    if profile.profile_version not in {"2", "3", "4", WINDOW_PROFILE_VERSION}:
+    if profile.profile_version not in _SUPPORTED_WINDOW_PROFILE_VERSIONS:
         raise BlockContractError("block-translation-window-profile-version")
     return tuple(_pin_selected_context(slot, profile) for slot in baseline)
 
@@ -1237,7 +1302,7 @@ def _pin_selected_context(slot: ContextSlot, profile: WindowProfile) -> ContextS
 
     if profile.profile_version == "1" or slot.required:
         return slot
-    if profile.profile_version not in {"2", "3", "4", WINDOW_PROFILE_VERSION}:
+    if profile.profile_version not in _SUPPORTED_WINDOW_PROFILE_VERSIONS:
         raise BlockContractError("block-translation-window-profile-version")
     return replace(slot, required=True)
 
@@ -1496,6 +1561,7 @@ def build_window_material(
         maximum_blocks=profile.max_blocks,
         profile_version=profile.profile_version,
         target_input_tokens=profile.target_input_tokens,
+        target_source_bytes=profile.target_source_bytes,
     )
     if profile != derived:
         raise BlockContractError("block-translation-window-profile")
@@ -1547,7 +1613,7 @@ def build_window_material(
     # intentionally omitted from provider-free fit planning. Final assembly
     # supplies the source-plan record and pins any resulting slot.
     if (
-        profile.profile_version == WINDOW_PROFILE_VERSION
+        profile.profile_version in _CURRENT_WINDOW_PROFILE_VERSIONS
         and source_plan_record is not None
     ):
         if translation_context_version == "v2":
@@ -1593,7 +1659,7 @@ def build_window_material(
                 source_plan_record,
                 plan=plan,
                 window=window,
-                compact=profile.profile_version == WINDOW_PROFILE_VERSION,
+                compact=profile.profile_version in _CURRENT_WINDOW_PROFILE_VERSIONS,
             )
         if slot is not None:
             optional.append(
@@ -1663,13 +1729,13 @@ def build_window_material(
             **admission,
             "translation_batch_input_target_tokens": profile.target_input_tokens,
         }
-        if profile.profile_version in {"3", "4", WINDOW_PROFILE_VERSION}:
+        if profile.profile_version != "2":
             admission = {
                 **admission,
                 "translation_batch_estimated_output_tokens": estimated_output_tokens,
                 (
                     "translation_batch_output_reserve_tokens"
-                    if profile.profile_version in {"4", WINDOW_PROFILE_VERSION}
+                    if profile.profile_version != "3"
                     else "translation_batch_requested_output_tokens"
                 ): output_reserve_tokens,
             }
@@ -1954,7 +2020,11 @@ def plan_ordered_window_materials(
             for target_id in targets:
                 deferred_targets.remove(target_id)
                 proposed = augmented(singleton)
-                if len(proposed) > profile.max_blocks or not fits(proposed):
+                if (
+                    len(proposed) > profile.max_blocks
+                    or not _text_fits(proposed, profile)
+                    or not fits(proposed)
+                ):
                     deferred_targets.add(target_id)
 
         def prefix_fits(
@@ -1967,7 +2037,11 @@ def plan_ordered_window_materials(
             _fits=fits,
         ) -> bool:
             proposed = _augmented(tuple(_plan.blocks[_index:end]))
-            return len(proposed) <= _profile.max_blocks and _fits(proposed)
+            return (
+                len(proposed) <= _profile.max_blocks
+                and _text_fits(proposed, _profile)
+                and _fits(proposed)
+            )
 
         limit = min(run_end, index + profile.max_blocks)
         if limit == index + 1 or prefix_fits(limit):

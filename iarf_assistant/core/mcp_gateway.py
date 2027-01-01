@@ -1764,20 +1764,20 @@ def _register_job_tools(server, app: Flask) -> None:
         include_response: bool = False,
     ) -> dict[str, Any]:
         principal = _principal_from_request(required_scope="mcp.work")
-        try:
-            result = await _in_app(
-                app,
-                lambda: __import__(
-                    "iarf_assistant.core.mcp_jobs",
-                    fromlist=["submit_work"],
-                ).submit_work(
-                    principal,
-                    work_item_id,
-                    lease_token,
-                    response,
-                    dry_run=dry_run,
-                ),
+
+        def run() -> dict[str, Any]:
+            from .mcp_completion import resume_after_submission
+            from .mcp_jobs import submit_work
+
+            submitted = submit_work(
+                principal, work_item_id, lease_token, response, dry_run=dry_run
             )
+            if submitted.get("status") == "accepted":
+                resume_after_submission(work_item_id)
+            return submitted
+
+        try:
+            result = await _in_app(app, run)
             if not include_response:
                 result.pop("response", None)
             return result

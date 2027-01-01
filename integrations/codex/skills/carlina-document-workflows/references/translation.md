@@ -25,7 +25,7 @@ Respect the requested `translation_unit_mode` and `annotation_profile`. In
 `aligned_sentences` mode, Carlina supplies the source sentence addresses before
 translation; return complete blocks and their natural N:M sentence alignment,
 not one result per source sentence. `study` permits several useful reader notes
-per block. Budget the executor's output for the translation, alignment, and
+per block, and every block of a window may have its own notes. Budget the executor's output for the translation, alignment, and
 notes together; do not advertise a larger capacity than the actual executor.
 
 Passive translation never runs Carlina-managed research. Preliminary analysis
@@ -97,6 +97,9 @@ to the start call. Use the intended project's source scope and let the server
 validate the pin; do not guess an ID or silently drop a rejected pin. The run's
 research baseline is frozen. Later terminology suggestions remain distinct from
 that baseline and do not replace it during active work.
+
+An accepted answer starts the preparation of the next window at once. Claim
+again directly with `wait_seconds` rather than sleeping between windows.
 
 Drain translation work through `carlina_work_claim(execution_id=...)`, renew, release, and submit exactly as for extraction. Respect each immutable block window and its structure, terminology, wrapper, notes, tool, and output-schema requirements. Do not merge windows, translate unrequested blocks, or write target rows directly.
 
@@ -307,16 +310,19 @@ complete N:M alignment. Carlina checks nonempty units, exact coverage, schema,
 markup and protected references, not agreement with a punctuation heuristic.
 URLs, initials, note labels and quoted asides need no artificial extra boundaries.
 
-New v8/v9 submissions receive packet-local preflight. A rejected submission includes
-safe per-block codes and leaves the lease available for correction. `dry_run=true`
-checks without recording acceptance. Schema/preflight acceptance is still not
+Submissions receive packet-local preflight. A rejected submission includes safe
+per-block codes, one for every wrong reader note, and leaves the lease available
+for correction. It lists at most 20 errors, so a corrected answer can show more.
+`dry_run=true` checks without recording acceptance. Schema/preflight acceptance is still not
 proof of target activation: poll the operation and check `translation_progress`
 for persisted active-target counts. The operation's 50% preparation baseline does
 not mean half the book has been translated.
 
 To change token/block budgets, first reach an idle boundary, read
 `batch_settings.version` and call `carlina_translator_configure_batches`, then
-resume the same project. Source anchors and completed targets are preserved;
+resume the same project. `max_blocks=null` sizes windows by their text (up to 32
+blocks or about 8 KB), which suits most books; a number is an exact limit.
+Source anchors and completed targets are preserved;
 do not create another project merely to tune batching.
 
 Glossary notes are editorial guidance. Reader notes explain the text to its

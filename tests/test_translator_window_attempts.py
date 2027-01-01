@@ -1151,10 +1151,10 @@ def test_v6_window_normalization_allows_study_notes_and_enforces_study_caps(app)
     assert len(candidates) == len(accepted_blocks) == 4
     assert len(notes) == 24
 
-    overflow_results = []
+    more_results = []
     for index, _block in enumerate(plan.blocks, 1):
         translated = f"Term {index} alpha beta gamma delta."
-        overflow_results.append(
+        more_results.append(
             {
                 "n": index,
                 "content": translated,
@@ -1166,14 +1166,14 @@ def test_v6_window_normalization_allows_study_notes_and_enforces_study_caps(app)
             }
         )
 
-    with pytest.raises(BlockContractError, match="block-note-window-cap"):
-        normalize_window_response(
-            {"results": overflow_results},
-            plan=plan,
-            plan_id=record.id,
-            window=_window(plan),
-            writable_source_contract_version=STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
-        )
+    _candidates, notes = normalize_window_response(
+        {"results": more_results},
+        plan=plan,
+        plan_id=record.id,
+        window=_window(plan),
+        writable_source_contract_version=STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+    )
+    assert len(notes) == 25
 
 
 def test_v4_window_normalization_restores_host_owned_outer_wrappers(app):
@@ -1204,7 +1204,7 @@ def test_v4_window_normalization_restores_host_owned_outer_wrappers(app):
     assert candidates[0].parts[2].text == "Cały blok."
 
 
-def test_v5_window_normalization_enforces_note_cap_across_blocks(app):
+def test_v5_window_normalization_allows_a_note_in_every_block(app):
     _project, plan, record, _operation = _state(
         "<html><body><p>One.</p><p>Two.</p><p>Three.</p><p>Four.</p></body></html>"
     )
@@ -1225,15 +1225,14 @@ def test_v5_window_normalization_enforces_note_cap_across_blocks(app):
             }
         )
 
-    assert len(results) == 4
-    with pytest.raises(BlockContractError, match="block-note-window-cap"):
-        normalize_window_response(
-            {"results": results},
-            plan=plan,
-            plan_id=record.id,
-            window=_window(plan),
-            writable_source_contract_version=NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
-        )
+    _candidates, notes = normalize_window_response(
+        {"results": results},
+        plan=plan,
+        plan_id=record.id,
+        window=_window(plan),
+        writable_source_contract_version=NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+    )
+    assert len(notes) == len(results) == 4
 
 
 @pytest.mark.parametrize(

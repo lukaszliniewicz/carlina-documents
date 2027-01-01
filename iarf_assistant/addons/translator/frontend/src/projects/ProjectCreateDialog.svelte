@@ -6,13 +6,13 @@
   import { ANNOTATION_PROFILES } from "../lib/annotation-profile.js";
   import { TRANSLATION_CONTEXT_MODES, TRANSLATION_UNIT_MODES, normalizeTranslationContextMode, normalizeTranslationUnitMode } from "../lib/translation-units.js";
   import {
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
     DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
     MAX_TRANSLATION_BATCH_MAX_BLOCKS,
     MAX_TRANSLATION_BATCH_INPUT_TOKENS,
     MIN_TRANSLATION_BATCH_MAX_BLOCKS,
     MIN_TRANSLATION_BATCH_INPUT_TOKENS,
-    TRANSLATION_BATCH_INPUT_STEP
+    TRANSLATION_BATCH_INPUT_STEP,
+    translationBatchMaxBlocks
   } from "../lib/translation-batch-limits.js";
 
   export let open = false;
@@ -330,10 +330,11 @@
               min={MIN_TRANSLATION_BATCH_MAX_BLOCKS}
               max={MAX_TRANSLATION_BATCH_MAX_BLOCKS}
               step="1"
-              value={form.translation_batch_max_blocks ?? DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS}
-              on:input={(event) => setField("translation_batch_max_blocks", event.currentTarget.value === "" ? "" : Number(event.currentTarget.value))}
+              placeholder="Automatic"
+              value={form.translation_batch_max_blocks ?? ""}
+              on:input={(event) => setField("translation_batch_max_blocks", translationBatchMaxBlocks(event.currentTarget.value))}
             />
-            <small>The token budget remains primary. Four blocks is the conservative default established with medium-capability models; raise it for stronger models or mostly short structural blocks.</small>
+            <small>Leave this empty to size batches by their text: short blocks such as list items go together, up to 32 blocks or about 8 KB. A number sets an exact limit.</small>
           </label>
         {:else}
           <label>

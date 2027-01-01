@@ -107,12 +107,13 @@ describe("ProjectCreateDialog", () => {
     expect(batchBudget.step).toBe("1");
     expect(batchBudget.checkValidity()).toBe(true);
     const blockLimit = view.getByRole("spinbutton", { name: /maximum semantic blocks per batch/i });
-    expect(blockLimit.value).toBe("4");
+    expect(blockLimit.value).toBe("");
+    expect(blockLimit.placeholder).toBe("Automatic");
     expect(blockLimit.min).toBe("1");
     expect(blockLimit.max).toBe("256");
     expect(blockLimit.checkValidity()).toBe(true);
     expect(view.getByText(/stops before contacting the model/i)).toBeTruthy();
-    expect(view.getByText(/conservative default/i)).toBeTruthy();
+    expect(view.getByText(/empty to size batches by their text/i)).toBeTruthy();
     expect(view.container.textContent).not.toMatch(/translation chunk size/i);
     await view.rerender({ form: { source_type: "subtitle_studio", engine_contract: "segment-v1", subtitle_project_id: "sub-1", research_plugin_ids: [] } });
     expect(view.getByText(/subtitle projects always use the timed segment engine/i)).toBeTruthy();

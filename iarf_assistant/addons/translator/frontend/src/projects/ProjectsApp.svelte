@@ -20,7 +20,6 @@
   import { defaultSourceLanguage } from "./source-language.js";
   import ConfirmationDialog from "../lib/ConfirmationDialog.svelte";
   import {
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
     DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
     isValidTranslationBatchMaxBlocks,
     isValidTranslationBatchInputTokens
@@ -99,7 +98,7 @@
     research_plugin_ids: [],
     research_tool_selections: [],
     translation_batch_input_tokens: DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-    translation_batch_max_blocks: DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
+    translation_batch_max_blocks: null,
     chunk_size: 2500
   };
 
@@ -176,7 +175,7 @@
       research_plugin_ids: [],
       research_tool_selections: [],
       translation_batch_input_tokens: DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-      translation_batch_max_blocks: DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
+      translation_batch_max_blocks: null,
       chunk_size: 2500
     };
   }

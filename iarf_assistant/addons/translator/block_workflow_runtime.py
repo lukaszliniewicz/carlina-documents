@@ -279,7 +279,7 @@ def _translation_provider_packet(
 
     if set(packet) != _WINDOW_PROVIDER_PACKET_KEYS:
         raise _fail("block-window-provider-packet")
-    if profile_version not in {"1", "2", "3", "4", "5"}:
+    if profile_version not in {"1", "2", "3", "4", "5", "6"}:
         raise _fail("block-window-provider-packet")
     output_tokens = packet.get("requested_output_tokens")
     if (
@@ -292,11 +292,11 @@ def _translation_provider_packet(
         "messages": packet["messages"],
         "tools": None,
         "response_format": packet["response_format"],
-        # Profiles 4 and 5 keep ``requested_output_tokens`` as a conservative
+        # Profiles from 4 on keep ``requested_output_tokens`` as a conservative
         # context-admission reserve, not a generation instruction. Earlier
         # profiles preserve their historical provider projection for replay.
         "max_completion_tokens": (
-            None if profile_version in {"4", "5"} else output_tokens
+            output_tokens if profile_version in {"1", "2", "3"} else None
         ),
     }
 
@@ -1577,6 +1577,7 @@ def run_document_block_workflow(
         maximum_blocks=frozen_window_profile.max_blocks,
         profile_version=frozen_window_profile.profile_version,
         target_input_tokens=frozen_window_profile.target_input_tokens,
+        target_source_bytes=frozen_window_profile.target_source_bytes,
     ):
         raise _fail("block-workflow-window-profile")
     token_counter = getattr(service, "token_counter", None)
@@ -1955,6 +1956,11 @@ def run_document_block_workflow(
                 "output_reserve_tokens": material.packet.requested_output_tokens,
             },
         }
+        if frozen_window_profile.target_source_bytes is not None:
+            # Packets of earlier operations are found again by their exact content.
+            dispatch["translator_window_budget"]["source_target_bytes"] = (
+                frozen_window_profile.target_source_bytes
+            )
         if block_index is not None:
             dispatch["translator_window_index"] = block_index
         # Optional context that did not fit this window's budget. The passive

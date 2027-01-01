@@ -543,8 +543,9 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
         )
         derive_profile.assert_called_once_with(
             execution_profile,
-            maximum_blocks=4,
+            maximum_blocks=32,
             target_input_tokens=16_000,
+            target_source_bytes=8_000,
         )
         freeze.assert_called_once_with(
             operation,
@@ -1469,7 +1470,7 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
             }
             routes._validate_block_model_settings(settings, user_id=7)
             self.assertEqual(settings["translation_batch_input_tokens"], 16_000)
-            self.assertEqual(settings["translation_batch_max_blocks"], 4)
+            self.assertNotIn("translation_batch_max_blocks", settings)
             self.assertIs(settings["enable_translator_notes"], True)
 
             small_settings = {
@@ -1485,6 +1486,13 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
             }
             routes._validate_block_model_settings(bounded_settings, user_id=7)
             self.assertEqual(bounded_settings["translation_batch_max_blocks"], 18)
+
+            automatic = {
+                "enable_research": False,
+                "translation_batch_max_blocks": None,
+            }
+            routes._validate_block_model_settings(automatic, user_id=7)
+            self.assertNotIn("translation_batch_max_blocks", automatic)
 
             with self.assertRaisesRegex(ValueError, "between 2,048 and 1,000,000"):
                 routes._validate_block_model_settings(

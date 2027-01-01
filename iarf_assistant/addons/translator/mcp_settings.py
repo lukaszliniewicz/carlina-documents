@@ -251,7 +251,15 @@ class TranslatorSettings(BaseModel):
     )
     research_plugin_ids: list[str] | None = Field(None, max_length=20)
     translation_batch_input_tokens: int | None = Field(None, ge=2_048, le=1_000_000)
-    translation_batch_max_blocks: int | None = Field(None, ge=1, le=256)
+    translation_batch_max_blocks: int | None = Field(
+        None,
+        ge=1,
+        le=256,
+        description=(
+            "Exact block limit of a window. Omit it to size windows by their text: "
+            "up to 32 blocks or about 8 KB."
+        ),
+    )
     translation_context_mode: Literal["self_contained", "retained"] = "self_contained"
     translation_unit_mode: Literal["block", "aligned_sentences"] | None = Field(
         None,

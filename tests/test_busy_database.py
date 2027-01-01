@@ -562,3 +562,42 @@ def test_a_database_error_is_shown_without_its_statement(tmp_path):
         assert document.status == "error"
         assert "private" not in document.error_message
         assert "database operation failed" in document.error_message
+
+
+def test_an_accepted_answer_wakes_the_waiting_job(queue, tmp_path):
+    """The job goes on at once, and its own timer stays as the way back."""
+
+    runs = []
+
+    def handler(payload, _queue_, _job_id):
+        runs.append(payload["name"])
+        if len(runs) == 1:
+            raise _queue.ExternalWorkPending(
+                "waiting", delay_seconds=3600, work_item_id="answer"
+            )
+        return "done"
+
+    job = queue.enqueue("wait", {"name": "first"})
+    token, entry = queue.queue.claim(lease_seconds=60)
+    with pytest.raises(_queue.ExternalWorkPending):
+        handler(entry["payload"], queue, job)
+    assert queue.queue.expedite(job) is False  # Still running.
+    assert queue.queue.defer(token, 3600)
+    assert queue.queue.next_available_delay() > 3000
+
+    wake = _queue.wake_waiting_job
+    assert wake(str(tmp_path), "busy-test", "another job") is False
+    assert queue.queue.next_available_delay() > 3000
+    assert wake(str(tmp_path), "busy-test", job) is True
+    assert wake(str(tmp_path), "busy-test", job) is False  # It waits no more.
+    _work_off(queue, {"wait": handler})
+    assert runs == ["first", "first"]
+    assert queue.get_status(job)["status"] == "completed"
+
+
+def test_waking_a_job_never_fails_a_submission(queue, tmp_path, monkeypatch):
+    monkeypatch.setattr(_queue, "WAKE_SECONDS", 0.05)
+    assert _queue.wake_waiting_job(str(tmp_path), "never-used", "job") is False
+    assert not (tmp_path / "task_queues" / "never-used").exists()
+    with _held_writer(queue.store_path):
+        assert _queue.wake_waiting_job(str(tmp_path), "busy-test", "job") is False

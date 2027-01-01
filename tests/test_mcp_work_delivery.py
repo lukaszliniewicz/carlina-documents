@@ -6,6 +6,7 @@ import asyncio
 import base64
 import copy
 import logging
+from importlib import import_module
 
 import httpx2
 import pytest
@@ -104,7 +105,9 @@ def test_saved_connection_budget_controls_status_claim_and_get(gateway, protocol
         assert db.session.execute(text("SELECT attempt_count, state FROM mcp_work_item WHERE execution_id=:id"), {"id": execution_id}).one() == (1, "leased")
 
 
-def test_document_packet_preflight_corrects_under_same_lease_and_dry_run_does_not_write(gateway):
+def test_document_packet_preflight_corrects_under_same_lease_and_dry_run_does_not_write(
+    gateway, monkeypatch
+):
     from types import SimpleNamespace
 
     from iarf_assistant.addons.doc_processor import DocProcessorAddon
@@ -118,7 +121,8 @@ def test_document_packet_preflight_corrects_under_same_lease_and_dry_run_does_no
 
     gateway.app.addon_manager = SimpleNamespace(get_loaded_addon=lambda _addon_id: Addon())
     with gateway.app.app_context():
-        execution = create_execution(1, "doc_processor", "document", "preflight-pages", {}, mode="passive")
+        execution = create_execution(1, "doc_processor", "document", "preflight-pages", {}, mode="passive",
+                                     queue_job_id="waiting-job")
         request = packet(0)["request"]
         request["source"] = "doc_processor_pdf_batch"
         request["response_format"] = {"type": "json_schema", "json_schema": {
@@ -159,7 +163,15 @@ def test_document_packet_preflight_corrects_under_same_lease_and_dry_run_does_no
             assert accepted.structured_content["product_commit_confirmed"] is False
             assert accepted.structured_content["preflight"]["validated_blocks"] == 1
 
+    woken = []
+    monkeypatch.setattr(
+        import_module(".mcp_completion", mcp_gateway.__package__),
+        "wake_waiting_job",
+        lambda *job: woken.append(job[1:]),
+    )
     asyncio.run(exercise())
+    # Neither the rejected answer nor the trial run wakes the job.
+    assert woken == [("doc_processor", "waiting-job")]
     with gateway.app.app_context():
         assert db.session.execute(text("SELECT attempt_count, state FROM mcp_work_item WHERE execution_id=:id"), {"id": execution_id}).one() == (1, "completed")
 

@@ -1206,6 +1206,27 @@ class JsonSQLiteQueue:
             )
         return True
 
+    def expedite(self, job_id: str) -> bool:
+        """Make a waiting job available now. A job that is running is left alone."""
+
+        now = time.time()
+        with self.cache._write_transaction() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE json_queue_entries
+                SET available_at = ?
+                WHERE queue_name = ? AND available_at > ?
+                    AND CASE WHEN json_valid(payload_json)
+                        THEN json_extract(payload_json, '$.job_id') END = ?
+                    AND id NOT IN (
+                        SELECT entry_id FROM json_queue_claims
+                        WHERE queue_name = ? AND expires_at > ?
+                    )
+                """,
+                (now, self.name, now, job_id, self.name, now),
+            )
+        return cursor.rowcount > 0
+
     def renew_claim(self, claim_token: str, *, lease_seconds: float) -> bool:
         """Extend a still-owned, unexpired claim."""
 

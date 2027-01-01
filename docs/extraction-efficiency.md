@@ -555,8 +555,9 @@ idle queue poll selects only their indexed identity and state columns, not
 request or response bodies. It avoids reopening the PDF, encoding images or
 replaying HTML until something changes. Any completion in the window wakes normal
 processing. Cancellation or pause, a changed execution or queue binding, missing
-work and invalid checkpoints bypass this fast path. The existing five-second
-retry cadence remains. This optimisation removes work done during those retries,
+work and invalid checkpoints bypass this fast path. An accepted answer makes the
+waiting job available at once. The five-second retry cadence remains for anything
+that wake-up misses. This optimisation removes work done during those retries,
 not the durability checks themselves.
 
 Concurrent batch plans accept an optional `max_in_flight` from 1 to 16. The

@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,7 +19,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from iarf_assistant.core.litellm_runtime import litellm
-from iarf_assistant.core.task_queue import ExternalWorkPending
+from iarf_assistant.core.task_queue import ExternalWorkPending, wake_waiting_job
 
 from .executor_profile import (
     ExecutorProfile,
@@ -26,6 +27,7 @@ from .executor_profile import (
     require_executor_profile,
 )
 
+logger = logging.getLogger(__name__)
 PASSIVE_PACKET_VERSION: Final = "carlina.passive-completion.v2"
 PASSIVE_RETRY_SECONDS: Final = 5.0
 
@@ -465,6 +467,35 @@ def resolve_passive_completion(packet: Mapping[str, Any]):
     )
 
 
+def resume_after_submission(work_item_id: str) -> None:
+    """Let the job that waits for an accepted answer go on at once.
+
+    The answer is stored by now. Without this the job finds it at its next
+    try, within ``PASSIVE_RETRY_SECONDS``.
+    """
+
+    from flask import current_app
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from ..extensions import db
+    from ..models import McpExecution, McpWorkItem
+
+    try:
+        waiting = (
+            db.session.query(McpExecution.addon_id, McpExecution.queue_job_id)
+            .join(McpWorkItem, McpWorkItem.execution_id == McpExecution.id)
+            .filter(McpWorkItem.id == work_item_id)
+            .first()
+        )
+    except SQLAlchemyError:
+        logger.debug("The job of a submitted answer was not found.", exc_info=True)
+        return
+    if waiting is not None and waiting.queue_job_id:
+        wake_waiting_job(
+            current_app.instance_path, waiting.addon_id, waiting.queue_job_id
+        )
+
+
 __all__ = [
     "PASSIVE_PACKET_VERSION",
     "PassiveExecutionContext",
@@ -474,4 +505,5 @@ __all__ = [
     "passive_execution_active",
     "passive_execution_context",
     "resolve_passive_completion",
+    "resume_after_submission",
 ]

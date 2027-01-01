@@ -78,12 +78,12 @@ from .block_planner import (
 )
 from .block_translation import (
     DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
     MAX_TRANSLATION_BATCH_INPUT_TOKENS,
     MAX_TRANSLATION_BATCH_MAX_BLOCKS,
     MIN_TRANSLATION_BATCH_INPUT_TOKENS,
     MIN_TRANSLATION_BATCH_MAX_BLOCKS,
     derive_window_profile,
+    window_limits,
 )
 from .block_workflow_config import (
     freeze_block_workflow_config,
@@ -980,12 +980,12 @@ def _validate_block_model_settings(settings: dict, *, user_id: int) -> None:
             DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
         )
     )
-    settings["translation_batch_max_blocks"] = _coerce_translation_batch_max_blocks(
-        settings.get(
-            "translation_batch_max_blocks",
-            DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
+    if settings.get("translation_batch_max_blocks") is None:
+        settings.pop("translation_batch_max_blocks", None)  # Sized by text.
+    else:
+        settings["translation_batch_max_blocks"] = _coerce_translation_batch_max_blocks(
+            settings["translation_batch_max_blocks"]
         )
-    )
     if settings["translation_unit_mode"] == "aligned_sentences":
         settings[TRANSLATION_MAX_BLOCK_CHARS_SETTING] = (
             _coerce_translation_max_block_chars(
@@ -1073,10 +1073,7 @@ def _block_translation_request_payload(
             "translation_batch_input_tokens",
             DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
         ),
-        "translation_batch_max_blocks": settings.get(
-            "translation_batch_max_blocks",
-            DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
-        ),
+        "translation_batch_max_blocks": settings.get("translation_batch_max_blocks"),
         "translation_unit_mode": settings.get("translation_unit_mode", "block"),
         "translation_scope": dict(translation_scope),
         "translation_reasoning": translation_reasoning,
@@ -1787,10 +1784,7 @@ def manage_project_settings(project_id):
                 "translation_batch_input_tokens",
                 DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
             )
-            settings.setdefault(
-                "translation_batch_max_blocks",
-                DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
-            )
+            settings.setdefault("translation_batch_max_blocks", None)
             settings["annotation_profile"] = normalize_annotation_profile(
                 settings.get("annotation_profile"),
                 settings.get("enable_translator_notes", False),
@@ -2629,10 +2623,7 @@ def _base_project_settings(data) -> dict:
             "translation_batch_input_tokens",
             DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
         ),
-        "translation_batch_max_blocks": data.get(
-            "translation_batch_max_blocks",
-            DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
-        ),
+        "translation_batch_max_blocks": data.get("translation_batch_max_blocks"),
         "translation_context_mode": normalize_translation_context_mode(
             data.get("translation_context_mode", "self_contained")
         ),
@@ -4191,15 +4182,7 @@ def trigger_translation(project_id):
                 model_id=str(settings["translator_model"]),
             )
             window_profile = derive_window_profile(
-                execution_profile,
-                maximum_blocks=settings.get(
-                    "translation_batch_max_blocks",
-                    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
-                ),
-                target_input_tokens=settings.get(
-                    "translation_batch_input_tokens",
-                    DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-                ),
+                execution_profile, **window_limits(settings)
             )
             research = _frozen_block_research(
                 settings,
@@ -5721,13 +5704,7 @@ def execute_retranslation_request(project_id: str, request_id: str):
             g.project, model_id=str(settings["translator_model"])
         )
         window_profile = derive_window_profile(
-            execution_profile,
-            maximum_blocks=settings.get(
-                "translation_batch_max_blocks", DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS
-            ),
-            target_input_tokens=settings.get(
-                "translation_batch_input_tokens", DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS
-            ),
+            execution_profile, **window_limits(settings)
         )
         research = (
             _frozen_block_research(settings, user_id=current_user.id)

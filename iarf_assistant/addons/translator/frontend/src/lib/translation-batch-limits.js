@@ -1,7 +1,6 @@
 export const DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS = 16000;
 export const MIN_TRANSLATION_BATCH_INPUT_TOKENS = 2048;
 export const MAX_TRANSLATION_BATCH_INPUT_TOKENS = 1000000;
-export const DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS = 4;
 export const MIN_TRANSLATION_BATCH_MAX_BLOCKS = 1;
 export const MAX_TRANSLATION_BATCH_MAX_BLOCKS = 256;
 // Match the integer-valued API contract. A coarser HTML step can make an
@@ -16,9 +15,14 @@ export function isValidTranslationBatchInputTokens(value) {
     && tokens <= MAX_TRANSLATION_BATCH_INPUT_TOKENS;
 }
 
+// An empty field means automatic: the host sizes each batch by its text.
+export function translationBatchMaxBlocks(value) {
+  return value === "" || value === null || value === undefined ? null : Number(value);
+}
+
 export function isValidTranslationBatchMaxBlocks(value) {
-  const blocks = Number(value);
-  return Number.isInteger(blocks)
+  const blocks = translationBatchMaxBlocks(value);
+  return blocks === null || Number.isInteger(blocks)
     && blocks >= MIN_TRANSLATION_BATCH_MAX_BLOCKS
     && blocks <= MAX_TRANSLATION_BATCH_MAX_BLOCKS;
 }

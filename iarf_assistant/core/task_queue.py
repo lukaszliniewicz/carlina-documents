@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from flask import has_request_context
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 # How long a job waits when its state could not be stored.
 STATUS_RETRY_SECONDS = 30.0
 STATUS_WRITE_SECONDS = 60.0
+# How long a submission waits for the queue when it wakes a job.
+WAKE_SECONDS = 1.0
 _MAX_RUNTIME_OWNER_ID = 2**63 - 1
 _MAX_RUNTIME_OWNER_DIGITS = len(str(_MAX_RUNTIME_OWNER_ID))
 
@@ -136,6 +139,10 @@ class ExternalWorkPending(BaseException):
         super().__init__(message)
 
 
+def _queue_store_path(instance_path: str, addon_id: str) -> Path:
+    return Path(instance_path) / "task_queues" / addon_id / "queue-v2.sqlite3"
+
+
 class TaskQueue:
     """
     A robust, SQLite-backed task queue for communicating between the
@@ -163,13 +170,13 @@ class TaskQueue:
         self.log_registry = None
 
         # Store queue data in the instance folder so it survives restarts
-        self.queue_dir = Path(instance_path) / "task_queues" / addon_id
+        self.store_path = _queue_store_path(instance_path, addon_id)
+        self.queue_dir = self.store_path.parent
         self.queue_dir.mkdir(parents=True, exist_ok=True)
 
         # Queue v2 never opens legacy DiskCache databases. Those files may
         # contain pickle records; importing them after an update would restore
         # the code-execution primitive this JSON-only store is designed to remove.
-        self.store_path = self.queue_dir / "queue-v2.sqlite3"
         self.cache = JsonSQLiteStore(
             self.store_path, timeout=sqlite_busy_timeout_ms() / 1000
         )
@@ -456,6 +463,24 @@ class TaskQueue:
             logging.warning("Discarded corrupt counter %s: %s", counter_name, exc)
             return 0
         return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def wake_waiting_job(instance_path: str, addon_id: str, job_id: str) -> bool:
+    """Let a job that waits for its next try run now.
+
+    This only saves the rest of the waiting time, so a locked or missing queue
+    is no error: the job's own timer remains.
+    """
+
+    path = _queue_store_path(instance_path, addon_id)
+    if not path.is_file():
+        return False
+    try:
+        with closing(JsonSQLiteStore(path, timeout=WAKE_SECONDS)) as store:
+            return store.queue("pending_jobs").expedite(job_id)
+    except (sqlite3.Error, SafeSQLiteStoreError, OSError):
+        logger.debug("A waiting job of '%s' was not woken.", addon_id, exc_info=True)
+        return False
 
 
 class WorkerNode:

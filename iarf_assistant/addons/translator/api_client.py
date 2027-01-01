@@ -69,8 +69,8 @@ from .block_planner import (
 )
 from .block_translation import (
     DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-    DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
     derive_window_profile,
+    window_limits,
 )
 from .block_workflow_config import (
     normalize_translation_context_mode,
@@ -457,7 +457,7 @@ class TranslatorClient:
         research_plugin_ids: list[str] | None = None,
         execution_mode: str = "managed",
         translation_batch_input_tokens: int = DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-        translation_batch_max_blocks: int = DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS,
+        translation_batch_max_blocks: int | None = None,
         translation_context_mode: object = "self_contained",
         translation_unit_mode: object = None,
         translation_max_block_chars: int = DEFAULT_TRANSLATION_MAX_BLOCK_CHARS,
@@ -516,12 +516,16 @@ class TranslatorClient:
             )
         try:
             batch_input_tokens = int(translation_batch_input_tokens)
-            batch_max_blocks = int(translation_batch_max_blocks)
+            batch_max_blocks = (
+                None
+                if translation_batch_max_blocks is None
+                else int(translation_batch_max_blocks)
+            )
         except (TypeError, ValueError) as exc:
             raise InvalidRequest("Block batch settings must be whole numbers.") from exc
         if not 2_048 <= batch_input_tokens <= 1_000_000:
             raise InvalidRequest("Translation batch input budget is out of range.")
-        if not 1 <= batch_max_blocks <= 256:
+        if batch_max_blocks is not None and not 1 <= batch_max_blocks <= 256:
             raise InvalidRequest("Translation batch block limit is out of range.")
         prompt = str(custom_prompt or "").strip()
         if len(prompt) > MAX_CUSTOM_PROMPT_CHARS:
@@ -602,7 +606,11 @@ class TranslatorClient:
             "custom_prompt": prompt,
             "execution_mode": normalized_execution_mode,
             "translation_batch_input_tokens": batch_input_tokens,
-            "translation_batch_max_blocks": batch_max_blocks,
+            **(
+                {"translation_batch_max_blocks": batch_max_blocks}
+                if batch_max_blocks is not None
+                else {}
+            ),
             "translation_context_mode": effective_translation_context_mode,
             "translation_unit_mode": effective_translation_unit_mode,
             **({"translation_brief": normalized_brief} if normalized_brief else {}),
@@ -1760,7 +1768,7 @@ class TranslatorClient:
         settings = project.settings or {}
         payload = {
             "input_tokens": settings.get("translation_batch_input_tokens", DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS),
-            "max_blocks": settings.get("translation_batch_max_blocks", DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS),
+            "max_blocks": settings.get("translation_batch_max_blocks"),
             "context_mode": normalize_translation_context_mode(
                 settings.get("translation_context_mode", "self_contained")
             ),
@@ -1768,13 +1776,14 @@ class TranslatorClient:
         version = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         return {**payload, "version": version}
 
-    def configure_batches(self, project_id: str, *, input_tokens: int, max_blocks: int,
+    def configure_batches(self, project_id: str, *, input_tokens: int, max_blocks: int | None,
                           expected_version: str,
                           context_mode: object = None) -> dict[str, Any]:
         """Change only future batching at an idle boundary, without replanning."""
         from .block_contract import BlockContractError
         if (type(input_tokens) is not int or not 2048 <= input_tokens <= 1_000_000
-                or type(max_blocks) is not int or not 1 <= max_blocks <= 256):
+                or (max_blocks is not None
+                    and (type(max_blocks) is not int or not 1 <= max_blocks <= 256))):
             raise BlockContractError("translation-batch-settings")
         requested_context_mode = (
             normalize_translation_context_mode(context_mode)
@@ -1808,8 +1817,11 @@ class TranslatorClient:
             if current["version"] != expected_version:
                 raise BlockContractError("translation-batch-version-conflict")
             settings = dict(project.settings or {})
-            settings.update(translation_batch_input_tokens=input_tokens,
-                            translation_batch_max_blocks=max_blocks)
+            settings["translation_batch_input_tokens"] = input_tokens
+            if max_blocks is None:
+                settings.pop("translation_batch_max_blocks", None)
+            else:
+                settings["translation_batch_max_blocks"] = max_blocks
             if requested_context_mode is not None:
                 settings["translation_context_mode"] = requested_context_mode
             project.settings = settings
@@ -3080,20 +3092,7 @@ class TranslatorClient:
                 research_dossier_revision_id,
                 blocks=hydrated_source_plan.blocks,
             )
-        window_profile = derive_window_profile(
-            execution,
-            maximum_blocks=int(
-                settings.get(
-                    "translation_batch_max_blocks", DEFAULT_TRANSLATION_BATCH_MAX_BLOCKS
-                )
-            ),
-            target_input_tokens=int(
-                settings.get(
-                    "translation_batch_input_tokens",
-                    DEFAULT_TRANSLATION_BATCH_INPUT_TOKENS,
-                )
-            ),
-        )
+        window_profile = derive_window_profile(execution, **window_limits(settings))
         request_payload = {
             "engine_contract": DOCUMENT_BLOCK_ENGINE_CONTRACT,
             "source_content_hash": source_plan.source_content_hash,
