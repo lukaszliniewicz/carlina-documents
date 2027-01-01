@@ -256,6 +256,21 @@ def test_a_term_locked_during_a_run_reaches_its_later_windows(run, owner, propos
         later.append(packet)
     assert len(later) >= 2
     assert all("akapit" in packet and "human_locked" in packet for packet in later)
+    systems = [json.loads(packet)[0]["content"] for packet in later]
+    assert all("fixed by the owner" in system for system in systems)
+
+
+def test_a_proposed_term_is_no_order_to_the_model(run):
+    _save(
+        _setup_client(run),
+        run.project,
+        run.record,
+        [{"source_term": "paragraph", "target_term": "akapit", "sense": "text"}],
+    )
+    run.packet()
+    (system, *_rest) = json.loads(run.packet())
+    assert "advisory evidence" in system["content"]
+    assert "fixed by the owner" not in system["content"]
 
 
 def test_a_run_keeps_the_locked_terms_it_started_with(run, owner):
@@ -479,6 +494,51 @@ def test_an_approval_is_refused_when_the_entry_changed_meanwhile(glossary):
     db.session.rollback()
     glossary.approve(**choices, expected_active_version=1)
     assert [entry["target_term"] for entry in glossary.entries().values()] == ["parish"]
+
+
+def test_an_entry_found_by_its_translation_is_checked_too(glossary):
+    (entry,) = glossary.save(_curated())
+    seen = glossary.page()["proposals"][0]
+    glossary.research(("Gemeinde", "congregation", None, 0))
+    glossary.save(
+        _curated(
+            verification="unverified",
+            concept_id=entry["concept_id"],
+            expected_revision=entry["revision"],
+        ),
+        key="two",
+    )
+    with pytest.raises(_scholarly_review.ScholarlyReviewError) as refused:
+        glossary.approve(
+            verification="verified", expected_proposal_id=seen["proposal_id"]
+        )
+    assert refused.value.code == "glossary-proposal-conflict"
+
+
+@pytest.mark.parametrize("route", ["edit", "approval"])
+def test_an_edit_drops_no_spelling_of_a_full_entry(glossary, owner, route):
+    forms = ["Gemeinde", *(f"Gemeinde {n}" for n in range(127))]
+    (entry,) = glossary.save(_curated(source_forms=forms))
+    if route == "edit":
+        with pytest.raises(_workspace_api.BlockWorkspaceIntegrityError) as refused:
+            owner(
+                glossary.project,
+                _workspace_api.persist_human_glossary_entry,
+                project=glossary.project,
+                concept_id=entry["concept_id"],
+                expected_proposal_id=entry["revision_id"],
+                source_term="Kirchengemeinde",
+                target_term="congregation",
+                notes=None,
+                verification="verified",
+                author_user_id=glossary.project.user_id,
+            )
+    else:
+        glossary.research(("Gemeinde", "congregation", None, 0))
+        with pytest.raises(_scholarly_review.ScholarlyReviewError) as refused:
+            glossary.approve(concept_id=entry["concept_id"], source_term="gemeinde")
+    assert refused.value.code == "glossary-source-forms"
+    assert len(glossary.entries()[entry["concept_id"]]["source_forms"]) == 128
 
 
 def test_an_approval_may_state_only_what_it_changes(glossary):

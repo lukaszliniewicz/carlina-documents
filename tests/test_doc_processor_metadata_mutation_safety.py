@@ -210,6 +210,10 @@ def _fake_parser_class(on_extract=None):
             if on_extract:
                 on_extract()
             self.settings["document_metadata"] = {"title": "Provider title"}
+            self.settings["models_used"] = {
+                **self.settings.get("models_used", {}),
+                "metadata": ["model"],
+            }
 
     return FakeParser
 
@@ -231,6 +235,7 @@ def test_metadata_reextract_preserves_worker_and_recovery_settings():
                     "progress_msg": "Worker progress",
                     "pdf_state": retained_state,
                     "document_metadata": {"title": "Original"},
+                    "models_used": {"extraction": ["reader"]},
                 },
             )
 
@@ -266,6 +271,10 @@ def test_metadata_reextract_preserves_worker_and_recovery_settings():
             assert document.settings["progress"] == 41
             assert document.settings["progress_msg"] == "Worker progress"
             assert document.settings["pdf_state"] == retained_state
+            assert document.settings["models_used"] == {
+                "extraction": ["reader"],
+                "metadata": ["model"],
+            }
             _cleanup()
 
 

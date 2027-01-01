@@ -3008,6 +3008,7 @@ def reextract_document_metadata(document_id):
     requested_model = (
         str(data.get("metadata_model") or "").strip() if isinstance(data, dict) else ""
     )
+    metadata_models: list[str] = []
 
     if source_path.suffix.lower() == ".pdf":
         if not fitz:
@@ -3072,6 +3073,9 @@ def reextract_document_metadata(document_id):
                 pdf_doc.close()
 
         extracted_metadata = (parser.settings or {}).get("document_metadata")
+        metadata_models = ((parser.settings or {}).get("models_used") or {}).get(
+            "metadata", []
+        )
         if not extracted_metadata:
             return jsonify(
                 {"error": "No metadata could be extracted from the source PDF."}
@@ -3108,9 +3112,16 @@ def reextract_document_metadata(document_id):
         mark_stale=False,
     )
 
-    if requested_model:
-        document.settings = dict(document.settings or {})
-        document.settings["metadata_model"] = requested_model
+    if requested_model or metadata_models:
+        settings = dict(document.settings or {})
+        if requested_model:
+            settings["metadata_model"] = requested_model
+        if metadata_models:
+            settings["models_used"] = {
+                **(settings.get("models_used") or {}),
+                "metadata": metadata_models,
+            }
+        document.settings = settings
         flag_modified(document, "settings")
 
     if document.metadata_record is not None:

@@ -67,10 +67,10 @@
     }
   }
 
-  // The server compares terms casefolded: ß as ss, and both forms of sigma alike.
+  // The server compares terms casefolded: ß as ss, long s as s, and all forms of
+  // sigma alike. Upper and then lower case does the same, except for the dotless i.
   const plain = (value) => String(value || "").trim().replace(/\s+/g, " ").toLowerCase()
-    .replace(/[^ -~]/g, (letter) => letter.toUpperCase().length > letter.length ? letter.toUpperCase().toLowerCase() : letter)
-    .replace(/ς/g, "σ");
+    .replace(/[^ -~ı]/gu, (letter) => [...letter.toUpperCase()].map((upper) => upper.toLowerCase()).join(""));
 
   // Entries that already use this headword. A suggestion names no meaning, so
   // the owner says which of them it revises, or that it is another one.

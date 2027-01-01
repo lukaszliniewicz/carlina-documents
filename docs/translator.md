@@ -1327,7 +1327,7 @@ research baseline or earlier translations.
 An operation keeps the locked terms of its baseline until it ends. A term the
 owner locks meanwhile, newly or by approving a proposal, reaches later windows
 through the live terminology slot with the authority `human_locked`, and so does a
-later change to it; a change to a term in the baseline waits for the next operation. Neither stops the run.
+later change to it, and their prompt calls it binding, as it does the terms of the baseline; a change to a term in the baseline waits for the next operation. Neither stops the run.
 
 Analysis and dossiers add a plain proposal only for a headword that has no locked
 or described entry, in any sense. Otherwise the entry stays as it is, and the
@@ -1338,7 +1338,9 @@ translation, the resolve route asks for `concept_id` (`glossary-suggestion-meani
 the entry to revise, or null with a `sense` for a meaning of its own. With
 `expected_active_version` or `expected_proposal_id` it refuses an entry that
 changed since the owner saw it (`glossary-active-conflict`,
-`glossary-proposal-conflict`).
+`glossary-proposal-conflict`), also when the translation alone found that entry. An
+entry holds 128 spellings; a new headword that would push one out is refused
+(`glossary-source-forms`).
 
 Duplicates are judged by current entries, so a headword that was corrected is free
 again. A refused batch names the entry and the concept that holds the term.

@@ -34,6 +34,7 @@ from .block_persistence import active_source_plan_pointer, require_active_source
 from .block_workspace_api import load_block_source_plan
 from .analysis_contract import GlossaryPayload, normalized_term
 from .glossary_persistence import (
+    SOURCE_FORMS_FULL,
     CurrentGlossaryEntry,
     create_glossary_concept,
     current_glossary_entries_for_term,
@@ -3876,7 +3877,12 @@ _APPROVAL_FIELDS = frozenset(
     }
 )
 _APPROVAL_MISTAKES = frozenset(
-    {"glossary-do-not-translate", "glossary-target-forms", "glossary-usage"}
+    {
+        "glossary-do-not-translate",
+        "glossary-source-forms",
+        "glossary-target-forms",
+        "glossary-usage",
+    }
 )
 
 
@@ -3901,6 +3907,7 @@ def _approved_entry(
             if normalized_term(entry.payload.target_term) == target
         ]
         if len(same) == 1:
+            _require_entry_as_seen(same[0], payload)
             return same[0]
         if curated:
             raise ScholarlyReviewError("glossary-suggestion-meaning")
@@ -4038,7 +4045,10 @@ def resolve_glossary_suggestion(
             raise
         except BlockContractError as exc:
             if exc.code in _APPROVAL_MISTAKES:
-                raise ScholarlyReviewError(exc.code) from exc
+                raise ScholarlyReviewError(
+                    exc.code,
+                    SOURCE_FORMS_FULL if exc.code == "glossary-source-forms" else None,
+                ) from exc
             raise ScholarlyReviewError("glossary-activation-failed") from exc
         except Exception as exc:
             raise ScholarlyReviewError("glossary-activation-failed") from exc

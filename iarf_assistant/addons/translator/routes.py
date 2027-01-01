@@ -108,6 +108,7 @@ from .block_workspace_api import (
     persist_manual_candidate,
     require_segment_engine,
 )
+from .glossary_persistence import SOURCE_FORMS_FULL
 from .document_review import DocumentReviewError
 from .qa_diagnostics import QaDiagnosticsError, qa_diagnostics
 from .qa_patterns import normalize_qa_patterns
@@ -2308,7 +2309,11 @@ def _block_glossary_write(concept_id: str | None):
         return (
             jsonify(
                 {
-                    "error": "Unable to save the glossary entry.",
+                    "error": (
+                        SOURCE_FORMS_FULL
+                        if exc.code == "glossary-source-forms"
+                        else "Unable to save the glossary entry."
+                    ),
                     "code": exc.code,
                 }
             ),

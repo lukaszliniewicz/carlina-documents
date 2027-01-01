@@ -816,6 +816,11 @@ def owner_target_forms(value: object, target_term: str) -> list[str]:
     return forms
 
 
+SOURCE_FORMS_FULL = (
+    "This entry already lists 128 spellings of the term and cannot take another headword."
+)
+
+
 def owner_glossary_usage(
     prior: Mapping[str, Any] | None,
     *,
@@ -845,7 +850,10 @@ def owner_glossary_usage(
         raise BlockContractError("glossary-do-not-translate")
     source_forms = list(prior.get("source_forms") or [])
     if source_term not in source_forms:
-        source_forms = [source_term, *source_forms][:128]
+        source_forms.insert(0, source_term)
+    if len(source_forms) > 128:
+        # Leaving one out would stop it from being found in the text.
+        raise BlockContractError("glossary-source-forms")
     fingerprint: dict[str, object] = {
         **request,
         "source_term": source_term,

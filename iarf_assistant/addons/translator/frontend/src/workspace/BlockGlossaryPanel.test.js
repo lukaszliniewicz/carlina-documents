@@ -126,7 +126,7 @@ describe("BlockGlossaryPanel", () => {
     });
 
     it("finds the term in the same spellings as the server", async () => {
-      for (const [entry, suggested] of [["Straße", "STRASSE"], ["ΟΔΟΣ", "οδος"], ["ﬁn", "FIN"]]) {
+      for (const [entry, suggested] of [["Straße", "STRASSE"], ["ΟΔΟΣ", "οδος"], ["ﬁn", "FIN"], ["\u017fein", "sein"], ["\u03d0\u03af\u03bf\u03c2", "\u03b2\u03af\u03bf\u03c3"]]) {
         const { view } = await open("road", [{ ...proposal, source_term: entry }], suggested);
         expect(view.getByRole("radio", { name: "Replace congregation (religious)" })).toBeTruthy();
         view.unmount();
