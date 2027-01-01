@@ -655,8 +655,10 @@ replay.
 SQLite has one writer for the whole database, so every other write waits while
 somebody holds it. Work that grows with the book is therefore done first:
 
-- A new source plan, its blocks and anchors, and the semantic census are encoded
-  before the transaction begins and then written as plain rows (`prepare_insert`).
+- The source plan of a new project, its blocks and anchors, and the semantic census
+  are encoded before the transaction begins and then written as plain rows
+  (`prepare_insert`). A correction of the source still encodes its plan under the
+  writer, as described below.
 - A run freezes the translations to keep before it takes the writer
   (`freeze_protected_targets`). Under it only the pointers are compared, and the
   freezing is repeated if somebody edited a block in between.
@@ -1074,6 +1076,25 @@ not a committed translation. Lease expiry, cancellation and revision fences
 protect activation; exact retries preserve accepted work and human edits. See
 [failure and continuation](#failure-retry-and-continuation) and the
 [MCP execution contract](mcp-integration-architecture.md#execution-model).
+
+After every accepted packet the run starts again in a worker and continues where it
+stopped. It does not go through its finished work each time:
+
+- Analysis and research are read from the operation's context baseline as soon as
+  that exists (`frozen_operation_evidence`).
+- The windows that are translated already are compared with two queries, however
+  many there are (`finished_window_receipts`). A window counts as finished if its
+  last attempt is staged and the texts and alignments of all its blocks are still
+  the ones in use. The first window for which this is not plain is read and
+  recovered in full.
+- Once nothing is left to translate, every finished window is read and verified
+  completely one time, and so are the answers that the analysis was made from. The
+  same happens before a run ends with a part of its windows. A damaged row stops
+  the run there, before anything is reported as completed.
+
+A window can quote translations that are in use, for example of the same sentence
+elsewhere. They have to stay in use until the window takes its place. After that
+they may be replaced, also by a later window of the same run.
 
 When a window's packet does not fit its input budget, admission drops whole
 optional context slots in a fixed order and never truncates the source. For

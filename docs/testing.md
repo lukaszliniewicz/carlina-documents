@@ -102,7 +102,9 @@ private location. An incomplete or timed-out run is not a pass.
 `tests/test_translator_work_counts.py` limits what one packet, page or edit of the
 Translator may do: how often the whole book is verified, and that neither the
 number of database statements nor the texts encoded while others cannot write grow
-with its length. These counts are the same on a busy machine. For times on larger
+with its length. `tests/test_translator_finished_work.py` checks that a run does not
+go through its finished windows and analysis again after every packet. These counts
+are the same on a busy machine. For times on larger
 books, run the helper itself:
 
 ```bash

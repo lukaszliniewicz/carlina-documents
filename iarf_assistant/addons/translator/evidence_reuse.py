@@ -318,6 +318,103 @@ def _artifact_rows(
     return artifacts, research
 
 
+@dataclass(frozen=True, slots=True)
+class FrozenEvidence:
+    """The analysis and research that a run has behind it."""
+
+    artifacts: dict[str, TranslationContextArtifactRevision]
+    research_run: TranslationResearchRun | None
+    evidence_reuse_id: str | None
+
+
+def frozen_operation_evidence(
+    operation: TranslationOperation, *, research: bool
+) -> FrozenEvidence | None:
+    """Return what an operation has selected, once its baseline is frozen.
+
+    The baseline is the last step before the translation, and it names the results
+    of the steps before it. A run that starts again reads them from there; freezing
+    the baseline once more verifies them.
+    """
+
+    baseline = TranslationContextBaseline.query.filter_by(
+        operation_id=operation.id
+    ).one_or_none()
+    if baseline is None:
+        return None
+    artifacts, research_run = _artifact_rows(baseline)
+    if research and research_run is None:
+        return None
+    return FrozenEvidence(
+        artifacts,
+        research_run,
+        db.session.query(TranslationOperationEvidenceReuse.id)
+        .filter_by(operation_id=operation.id)
+        .scalar(),
+    )
+
+
+def _attempts_behind(operation: TranslationOperation) -> set[str]:
+    """Return the attempts that the artifacts of a frozen baseline name."""
+
+    baseline = TranslationContextBaseline.query.filter_by(
+        operation_id=operation.id
+    ).one_or_none()
+    if baseline is None:
+        return set()
+    artifacts, _research = _artifact_rows(baseline)
+    named: set[str] = set()
+    for artifact in artifacts.values():
+        evidence = artifact.evidence_json or {}
+        references = [
+            *(evidence.get("scope_attempts") or []),
+            evidence.get("reduce_attempt"),
+        ]
+        named.update(str(item["attempt_id"]) for item in references if item)
+    return named
+
+
+def verify_frozen_evidence(
+    *,
+    operation: TranslationOperation,
+    source_plan: TranslationSourcePlan,
+    workflow: TranslationBlockWorkflowConfig,
+    verified_plan: CanonicalSourcePlan,
+    verification_context: ResearchVerificationContext,
+) -> None:
+    """Verify the answers behind the artifacts that a frozen baseline names."""
+
+    reused = TranslationOperationEvidenceReuse.query.filter_by(
+        operation_id=operation.id
+    ).one_or_none()
+    if reused is not None:
+        rehydrate_operation_evidence_reuse(
+            reused,
+            operation=operation,
+            source_plan=source_plan,
+            workflow=workflow,
+            verified_plan=verified_plan,
+            verification_context=verification_context,
+        )
+        return
+    attempts = TranslationAnalysisAttempt.query.filter(
+        TranslationAnalysisAttempt.operation_id == operation.id,
+        TranslationAnalysisAttempt.analysis_kind.in_(
+            (ANALYSIS_KIND, ANALYSIS_REDUCE_KIND)
+        ),
+    ).all()
+    answered = {row.id for row in attempts if row.dispatch_state == "completed"}
+    if not _attempts_behind(operation) <= answered:
+        raise BlockContractError("evidence-reuse-artifact-lineage")
+    for attempt in attempts:
+        rehydrate_analysis_attempt(
+            attempt,
+            source_plan,
+            verified_plan=verified_plan,
+            verification_context=verification_context.analysis,
+        )
+
+
 def _validated_analysis_evidence(
     *,
     workflow: TranslationBlockWorkflowConfig,

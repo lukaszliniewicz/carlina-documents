@@ -294,6 +294,7 @@ def _state(
     passive: bool = False,
     passive_analysis: bool = False,
     extra_html: str = "",
+    whole_book: bool = False,
 ) -> tuple[Any, Any, Any, Any, Any]:
     user = User(email="block-workflow-e2e@example.test", password_hash="x")
     db.session.add(user)
@@ -425,7 +426,7 @@ def _state(
             "mode": "explicit",
             "block_ids": [plan.blocks[1].id],
         }
-        if passive
+        if passive and not whole_book
         else None
     )
     material = _workflow_config.freeze_block_workflow_config(
@@ -1044,6 +1045,14 @@ def test_new_operation_reuses_exact_analysis_without_provider_calls(app, monkeyp
     db.session.commit()
     with pytest.raises(_contract.BlockContractError, match="evidence-reuse-selection"):
         _evidence_reuse.rehydrate_operation_evidence_reuse(reuse)
+    with pytest.raises(_contract.BlockContractError, match="evidence-reuse-selection"):
+        _workflow_runtime.run_document_block_workflow(
+            project=project,
+            operation=continuation,
+            service=second_provider,
+            addon_manager=object(),
+            safe_boundary=_safe_boundary,
+        )
 
 
 def test_analysis_reuse_rejects_legacy_origin_without_planner_witness(app, monkeypatch):

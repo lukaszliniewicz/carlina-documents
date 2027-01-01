@@ -29,7 +29,9 @@ from iarf_assistant.extensions import db
 
 from .analysis_attempts import (
     ANALYSIS_CONTRACT_VERSION_V1,
+    AnalysisVerificationContext,
     rehydrate_analysis_attempt,
+    rehydrate_completed_analysis_output,
 )
 from .analysis_contract import ContextArtifactPayload
 from .analysis_execution import (
@@ -1539,14 +1541,36 @@ def execute_reduce_analysis_attempt(
     )
 
 
+def _settled_output(
+    attempt: Any,
+    source_plan: Any,
+    *,
+    lineage: bool,
+    verification_context: AnalysisVerificationContext | None,
+) -> Any:
+    if verification_context is not None and attempt.dispatch_state == "completed":
+        return rehydrate_completed_analysis_output(
+            attempt, source_plan, verification_context=verification_context
+        )
+    return resume_analysis_attempt(attempt, lineage=lineage)
+
+
 def resume_reduce_analysis_attempt(
-    attempt: Any, source_plan: Any, *, lineage: bool = False
+    attempt: Any,
+    source_plan: Any,
+    *,
+    lineage: bool = False,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> AnalysisReduceResult:
-    packet = rehydrate_analysis_attempt(attempt, source_plan)
+    packet = rehydrate_analysis_attempt(
+        attempt, source_plan, verification_context=verification_context
+    )
     _phase, _results, source_plan_hash, scope_hashes, mapped_blocks = _reduce_input(
         packet
     )
-    result = resume_analysis_attempt(attempt, lineage=lineage)
+    result = _settled_output(
+        attempt, source_plan, lineage=lineage, verification_context=verification_context
+    )
     if not isinstance(result, Mapping):
         raise BlockContractError("analysis-reduce-result")
     return AnalysisReduceResult.from_dict(
@@ -1562,13 +1586,21 @@ def reconcile_reduce_analysis_attempt(attempt: Any) -> None:
 
 
 def resume_block_analysis_attempt(
-    attempt: Any, source_plan: Any, *, lineage: bool = False
+    attempt: Any,
+    source_plan: Any,
+    *,
+    lineage: bool = False,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> AnalysisMapResult:
-    packet = rehydrate_analysis_attempt(attempt, source_plan)
+    packet = rehydrate_analysis_attempt(
+        attempt, source_plan, verification_context=verification_context
+    )
     scope = AnalysisScope.from_dict(
         _mapping(packet["input"]["scope"], "analysis-scope")
     )
-    result = resume_analysis_attempt(attempt, lineage=lineage)
+    result = _settled_output(
+        attempt, source_plan, lineage=lineage, verification_context=verification_context
+    )
     if not isinstance(result, Mapping):
         raise BlockContractError("analysis-map-result")
     return AnalysisMapResult.from_dict(result, scope)
@@ -1633,6 +1665,7 @@ def _matching_analysis_attempts(
     settings: Mapping[str, object],
     budget: Mapping[str, object],
     session: Any | None = None,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> AnalysisAttemptDiscovery:
     """Select a sealed request whose full immutable material is exact.
 
@@ -1671,7 +1704,10 @@ def _matching_analysis_attempts(
     matching: list[TranslationAnalysisAttempt] = []
     for attempt in candidates:
         sealed = rehydrate_analysis_attempt(
-            attempt, source_plan, session=active_session
+            attempt,
+            source_plan,
+            session=active_session,
+            verification_context=verification_context,
         )
         if (
             attempt.analysis_kind == analysis_kind
@@ -1713,6 +1749,7 @@ def discover_exact_map_attempt(
     budget: Mapping[str, object],
     packet: Mapping[str, object] | None = None,
     session: Any | None = None,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> AnalysisAttemptDiscovery:
     """Discover one exact map attempt for a scope, without replay guessing."""
 
@@ -1740,6 +1777,7 @@ def discover_exact_map_attempt(
         settings=settings,
         budget=budget,
         session=session,
+        verification_context=verification_context,
     )
 
 
@@ -1753,6 +1791,7 @@ def discover_exact_reduce_attempt(
     budget: Mapping[str, object],
     packet: Mapping[str, object] | None = None,
     session: Any | None = None,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> AnalysisAttemptDiscovery:
     """Discover one exact provider-backed reduction request and its state."""
 
@@ -1784,11 +1823,15 @@ def discover_exact_reduce_attempt(
         settings=settings,
         budget=budget,
         session=session,
+        verification_context=verification_context,
     )
 
 
 def discover_analysis_scopes(
-    attempts: Iterable[Any], source_plan: Any
+    attempts: Iterable[Any],
+    source_plan: Any,
+    *,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> tuple[AnalysisScope, ...]:
     """Recover scopes from sealed request packets, never progress counters."""
 
@@ -1797,7 +1840,9 @@ def discover_analysis_scopes(
     for attempt in attempts:
         if getattr(attempt, "analysis_kind", None) != ANALYSIS_KIND:
             continue
-        packet = rehydrate_analysis_attempt(attempt, source_plan)
+        packet = rehydrate_analysis_attempt(
+            attempt, source_plan, verification_context=verification_context
+        )
         input_data = _mapping(packet.get("input"), "analysis-packet-input")
         scope = AnalysisScope.from_dict(
             _mapping(input_data.get("scope"), "analysis-scope")

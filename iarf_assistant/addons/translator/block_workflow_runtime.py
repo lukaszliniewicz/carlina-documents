@@ -21,6 +21,7 @@ from ...core.model_capabilities import ModelCapabilityProfile, admit_provider_pa
 from ...extensions import db
 from ...models import ApiKey, LLMModel, LLMProvider
 from .analysis_attempts import (
+    AnalysisVerificationContext,
     rehydrate_analysis_attempt_events,
     validate_research_attempt_packet,
 )
@@ -84,6 +85,7 @@ from .block_translation import (
 )
 from .block_window_runtime import (
     finalize_staged_window_attempt,
+    finished_window_receipts,
     recover_staged_window_attempt,
 )
 from .block_workflow_config import (
@@ -106,7 +108,11 @@ from .embedding_projection import (
     active_embedding_generation,
     verify_pinned_embedding_reference,
 )
-from .evidence_reuse import discover_or_persist_operation_evidence_reuse
+from .evidence_reuse import (
+    discover_or_persist_operation_evidence_reuse,
+    frozen_operation_evidence,
+    verify_frozen_evidence,
+)
 from .glossary_persistence import verify_glossary_active
 from .models import (
     TranslationAnalysisAttempt,
@@ -151,6 +157,8 @@ _WINDOW_PROVIDER_PACKET_KEYS = frozenset(
     }
 )
 _WINDOW_DISPATCH_BUDGET = 2
+# The final check renews the lease of the operation this often.
+_WINDOWS_PER_HEARTBEAT = 50
 _PARTIAL_RESULT_CONTRACT = "translator-block-partial-v1"
 _PARTIAL_RECOVERY_ACTIONS = {
     ("provider_failed", "provider_failed"): "translate_remaining",
@@ -343,6 +351,7 @@ def _analysis_scopes_for_operation(
     phase: Mapping[str, Any],
     budget: Mapping[str, int],
     token_counter: Callable[..., Any] | None,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> tuple[Any, ...]:
     """Prefer one whole-document map, then exact-token complete-block scopes."""
 
@@ -351,7 +360,9 @@ def _analysis_scopes_for_operation(
         operation_id=operation.id,
         analysis_kind=ANALYSIS_KIND,
     ).all()
-    discovered = discover_analysis_scopes(existing, source_plan)
+    discovered = discover_analysis_scopes(
+        existing, source_plan, verification_context=verification_context
+    )
     if (
         "scope_planner_contract" not in phase
         and discovered
@@ -676,6 +687,7 @@ def _settle_map(
     settings: Mapping[str, Any],
     budget: Mapping[str, Any],
     service: Any,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> tuple[AnalysisMapResult, Any]:
     """Recover or issue at most one of the two permitted exact map calls."""
 
@@ -689,6 +701,7 @@ def _settle_map(
             phase=phase,
             settings=settings,
             budget=budget,
+            verification_context=verification_context,
         )
         attempt = discovered.attempt
         if attempt is None:
@@ -706,7 +719,12 @@ def _settle_map(
             external and attempt.dispatch_state == "response_received"
         ):
             return (
-                resume_block_analysis_attempt(attempt, source_plan, lineage=external),
+                resume_block_analysis_attempt(
+                    attempt,
+                    source_plan,
+                    lineage=external,
+                    verification_context=verification_context,
+                ),
                 attempt,
             )
         elif discovered.reconciliation_required and external:
@@ -768,6 +786,7 @@ def _settle_reduce(
     settings: Mapping[str, Any],
     budget: Mapping[str, Any],
     service: Any,
+    verification_context: AnalysisVerificationContext | None = None,
 ) -> tuple[AnalysisReduceResult, Any]:
     external = _external_analysis(phase)
     last_known_failure: Exception | None = None
@@ -779,6 +798,7 @@ def _settle_reduce(
             phase=phase,
             settings=settings,
             budget=budget,
+            verification_context=verification_context,
         )
         attempt = discovered.attempt
         if attempt is None:
@@ -796,7 +816,12 @@ def _settle_reduce(
             external and attempt.dispatch_state == "response_received"
         ):
             return (
-                resume_reduce_analysis_attempt(attempt, source_plan, lineage=external),
+                resume_reduce_analysis_attempt(
+                    attempt,
+                    source_plan,
+                    lineage=external,
+                    verification_context=verification_context,
+                ),
                 attempt,
             )
         elif discovered.reconciliation_required and external:
@@ -1395,6 +1420,22 @@ def _translation_scope_exclusions(
     return plan_block_ids - requested_block_ids
 
 
+def _issued_scope_rows(
+    operation: TranslationOperation, source_plan: TranslationSourcePlan
+) -> list[Any]:
+    """Read which blocks were issued, without the packets of the whole run."""
+
+    return (
+        db.session.query(
+            TranslationWindowAttempt.window_order,
+            TranslationWindowAttempt.block_ids_json,
+            TranslationWindowAttempt.block_fingerprints_json,
+        )
+        .filter_by(operation_id=operation.id, source_plan_id=source_plan.id)
+        .all()
+    )
+
+
 def _durable_issued_windows(
     *,
     operation: TranslationOperation,
@@ -1409,9 +1450,7 @@ def _durable_issued_windows(
     ids, and the highest recorded order (0 when nothing was issued yet).
     """
 
-    rows = TranslationWindowAttempt.query.filter_by(
-        operation_id=operation.id, source_plan_id=source_plan.id
-    ).all()
+    rows = _issued_scope_rows(operation, source_plan)
     by_scope: dict[tuple[str, ...], TranslationWindow] = {}
     for row in rows:
         block_ids = row.block_ids_json
@@ -1610,13 +1649,23 @@ def run_document_block_workflow(
     )
     artifacts: dict[str, Any] = {}
     reduced: AnalysisReduceResult | None = None
-    evidence_reuse = None
+    research_run: Any | None = None
+    evidence_reuse_id: str | None = None
     map_attempts: tuple[Any, ...] = ()
     reduce_attempt: Any | None = None
     scopes: tuple[Any, ...] = ()
     if not config["enable_pre_analysis"] and config["enable_research"]:
         raise _fail("block-research-requires-analysis")
-    if config["enable_pre_analysis"]:
+    frozen_evidence = (
+        frozen_operation_evidence(operation, research=bool(config["enable_research"]))
+        if config["enable_pre_analysis"]
+        else None
+    )
+    if frozen_evidence is not None:
+        artifacts = frozen_evidence.artifacts
+        research_run = frozen_evidence.research_run
+        evidence_reuse_id = frozen_evidence.evidence_reuse_id
+    elif config["enable_pre_analysis"]:
         phase = cast(Mapping[str, Any], config["pre_analysis"])
         budget = _analysis_budget(phase)
         scopes = _analysis_scopes_for_operation(
@@ -1626,6 +1675,7 @@ def run_document_block_workflow(
             phase=phase,
             budget=budget,
             token_counter=token_counter,
+            verification_context=research_verification.analysis,
         )
         evidence_reuse = discover_or_persist_operation_evidence_reuse(
             operation=operation,
@@ -1639,6 +1689,7 @@ def run_document_block_workflow(
             artifacts = dict(evidence_reuse.artifacts)
             reduced = evidence_reuse.reduced
             research_run = evidence_reuse.research_run
+            evidence_reuse_id = evidence_reuse.row.id
             db.session.commit()
             operation = safe_boundary(
                 operation,
@@ -1662,11 +1713,11 @@ def run_document_block_workflow(
                         "research_run_id": research_run.id,
                     },
                 )
-        else:
-            research_run = None
-    else:
-        research_run = None
-    if config["enable_pre_analysis"] and evidence_reuse is None:
+    if (
+        config["enable_pre_analysis"]
+        and frozen_evidence is None
+        and evidence_reuse_id is None
+    ):
         settings = _frozen_phase_settings(workflow, "pre_analysis")
         results: list[AnalysisMapResult] = []
         attempts: list[Any] = []
@@ -1680,6 +1731,7 @@ def run_document_block_workflow(
                 settings=settings,
                 budget=budget,
                 service=service,
+                verification_context=research_verification.analysis,
             )
             results.append(result)
             attempts.append(attempt)
@@ -1702,6 +1754,7 @@ def run_document_block_workflow(
             settings=settings,
             budget=budget,
             service=service,
+            verification_context=research_verification.analysis,
         )
         artifacts = persist_reduced_analysis_artifacts(
             source_plan,
@@ -2025,6 +2078,43 @@ def run_document_block_workflow(
                 allow_external_reentry=passive_execution_active(),
             )
 
+    def verify_earlier_deliveries() -> None:
+        """Read and verify what this delivery took over, before the run ends."""
+
+        nonlocal operation
+        for index, receipt in enumerate(compared):
+            if index % _WINDOWS_PER_HEARTBEAT == 0:
+                done = _done_blocks_before(len(receipts))
+                operation = safe_boundary(
+                    operation,
+                    _translation_progress_before(len(receipts)),
+                    "Checking the finished translation.",
+                    {
+                        "phase": "translation",
+                        "completed_windows": len(receipts),
+                        "remaining_blocks": total_expected_blocks - done,
+                        "coverage_complete": done == total_expected_blocks,
+                    },
+                )
+            db.session.rollback()
+            if receipt != recover_staged_window_attempt(
+                operation=operation,
+                source_plan=source_plan,
+                window=preliminaries[index],
+                expected_settings=expected_window_settings,
+                verified_evidence=verified_window_evidence,
+            ):
+                raise _fail("window-finalize-active-pair")
+        if frozen_evidence is not None:
+            verify_frozen_evidence(
+                operation=operation,
+                source_plan=source_plan,
+                workflow=workflow,
+                verified_plan=plan,
+                verification_context=research_verification,
+            )
+            db.session.rollback()
+
     def partial_window(
         attempt: Any,
         *,
@@ -2034,6 +2124,7 @@ def run_document_block_workflow(
         progress_index: int,
         remaining_dispatches: int,
     ) -> BlockWorkflowPartialOutcome:
+        verify_earlier_deliveries()
         return _safe_window_failure(
             operation=operation,
             source_plan=source_plan,
@@ -2042,9 +2133,7 @@ def run_document_block_workflow(
             baseline=baseline,
             artifacts=artifacts,
             research_run=research_run,
-            evidence_reuse_id=(
-                evidence_reuse.row.id if evidence_reuse is not None else None
-            ),
+            evidence_reuse_id=evidence_reuse_id,
             receipts=receipts,
             attempt=attempt,
             window=window,
@@ -2054,7 +2143,27 @@ def run_document_block_workflow(
             progress=_translation_progress_before(progress_index - 1),
         )
 
-    pos = 0
+    # What this run has finished before is not gone through again after every packet.
+    # Once nothing is left to translate, it is read and verified one more time.
+    compared = finished_window_receipts(
+        operation=operation, source_plan=source_plan, windows=issued_windows
+    )
+    pos = len(compared)
+    if compared:
+        receipts.extend(compared)
+        _done_blocks = _done_blocks_before(pos)
+        operation = safe_boundary(
+            operation,
+            _translation_progress_before(pos),
+            "Recovered translated semantic blocks.",
+            {
+                "phase": "translation",
+                "completed_windows": pos,
+                "remaining_blocks": total_expected_blocks - _done_blocks,
+                "coverage_complete": _done_blocks == total_expected_blocks,
+                "recovered_attempt_id": compared[-1].attempt_id,
+            },
+        )
     while True:
         if pos >= len(preliminaries):
             planned_ids = frozenset(
@@ -2205,9 +2314,7 @@ def run_document_block_workflow(
             fixed: set[str] = set(excluded_block_ids)
             for done in preliminaries[:pos]:
                 fixed.update(done.block_ids)
-            fresh_rows = TranslationWindowAttempt.query.filter_by(
-                operation_id=operation.id, source_plan_id=source_plan.id
-            ).all()
+            fresh_rows = _issued_scope_rows(operation, source_plan)
             fresh_covered = {
                 block_id
                 for row in fresh_rows
@@ -2560,6 +2667,7 @@ def run_document_block_workflow(
         )
         pos += 1
 
+    verify_earlier_deliveries()
     final_covered = frozenset(
         block_id for window in preliminaries for block_id in window.block_ids
     )
@@ -2581,9 +2689,7 @@ def run_document_block_workflow(
         "census_hash": census.census_hash,
         "analysis_artifact_ids": {key: value.id for key, value in artifacts.items()},
         "research_run_id": research_run.id if research_run is not None else None,
-        "evidence_reuse_id": (
-            evidence_reuse.row.id if evidence_reuse is not None else None
-        ),
+        "evidence_reuse_id": evidence_reuse_id,
         "window_attempt_ids": [receipt.attempt_id for receipt in receipts],
         "active_revision_ids": [
             value for receipt in receipts for value in receipt.revision_ids

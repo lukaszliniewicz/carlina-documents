@@ -382,15 +382,10 @@ def test_oversize_singleton_fails_stable_without_loop(app):
     assert db.session.query(TranslationWindowAttempt).count() == 0
 
 
-class _FakeQuery:
-    def __init__(self, rows: list[Any]):
-        self._rows = rows
-
-    def filter_by(self, **_kwargs: Any) -> "_FakeQuery":
-        return self
-
-    def all(self) -> list[Any]:
-        return list(self._rows)
+def _stored(monkeypatch: Any, rows: list[Any]) -> None:
+    monkeypatch.setattr(
+        _workflow_runtime, "_issued_scope_rows", lambda _operation, _plan: rows
+    )
 
 
 def _issued_row(order: int, bids: list[str], fingerprint: str = "a" * 64) -> Any:
@@ -407,32 +402,32 @@ def _durable(rows: list[Any]) -> Any:
 
 def test_issued_scopes_reject_order_gap(app, monkeypatch):
     rows = [_issued_row(1, ["b1"]), _issued_row(3, ["b2"])]
-    monkeypatch.setattr(TranslationWindowAttempt, "query", _FakeQuery(rows))
+    _stored(monkeypatch, rows)
     with pytest.raises(BlockContractError, match="block-window-issued-scope"):
         _durable(rows)
 
 
 def test_issued_scopes_reject_overlap(app, monkeypatch):
     rows = [_issued_row(1, ["b1", "b2"]), _issued_row(2, ["b2", "b3"])]
-    monkeypatch.setattr(TranslationWindowAttempt, "query", _FakeQuery(rows))
+    _stored(monkeypatch, rows)
     with pytest.raises(BlockContractError, match="block-window-issued-scope"):
         _durable(rows)
 
 
 def test_issued_scope_retries_must_be_identical(app, monkeypatch):
     same = [_issued_row(1, ["b1"]), _issued_row(1, ["b1"]), _issued_row(2, ["b2"])]
-    monkeypatch.setattr(TranslationWindowAttempt, "query", _FakeQuery(same))
+    _stored(monkeypatch, same)
     windows, covered, max_order = _durable(same)
     assert [(item.order, item.block_ids) for item in windows] == [
         (1, ("b1",)), (2, ("b2",))]
     assert covered == frozenset({"b1", "b2"})
     assert max_order == 2
     conflict_order = [_issued_row(1, ["b1"]), _issued_row(2, ["b1"])]
-    monkeypatch.setattr(TranslationWindowAttempt, "query", _FakeQuery(conflict_order))
+    _stored(monkeypatch, conflict_order)
     with pytest.raises(BlockContractError, match="block-window-issued-scope"):
         _durable(conflict_order)
     conflict_fp = [_issued_row(1, ["b1"], "a" * 64), _issued_row(1, ["b1"], "b" * 64)]
-    monkeypatch.setattr(TranslationWindowAttempt, "query", _FakeQuery(conflict_fp))
+    _stored(monkeypatch, conflict_fp)
     with pytest.raises(BlockContractError, match="block-window-issued-scope"):
         _durable(conflict_fp)
 

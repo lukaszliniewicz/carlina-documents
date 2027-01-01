@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, cast
+
+from sqlalchemy import and_
 
 from carlina.core.utc import utc_now_db
 
@@ -138,6 +140,16 @@ def _assert_attempt_scope(
         verified_evidence=verified_evidence,
         verified_plan=verified_plan,
     )
+    _require_staged(attempt, operation, source_plan, window)
+    return packet
+
+
+def _require_staged(
+    attempt: TranslationWindowAttempt,
+    operation: TranslationOperation,
+    source_plan: SourcePlanRecord,
+    window: TranslationWindow,
+) -> None:
     if (
         attempt.operation_id != operation.id
         or attempt.source_plan_id != source_plan.id
@@ -155,7 +167,6 @@ def _assert_attempt_scope(
         raise BlockContractError("window-finalize-window")
     if attempt.dispatch_state != "staged":
         raise BlockContractError("window-finalize-state")
-    return packet
 
 
 def _ordered_links(
@@ -772,6 +783,118 @@ def finalize_staged_window_attempt(
         )
 
 
+_ALIGNMENT_METHODS = frozenset({"provider-manifest-v1", "deterministic-count-v1"})
+
+
+def finished_window_receipts(
+    *,
+    operation: TranslationOperation,
+    source_plan: SourcePlanRecord,
+    windows: Sequence[TranslationWindow],
+) -> tuple[FinalizedWindowReceipt, ...]:
+    """Return the receipts of the windows that a run has behind it, in order.
+
+    A run with an external agent starts again after every packet. Whether what it
+    has translated is still in use takes two queries, however long the book is. It
+    stops at the first window for which that is not plain, and leaves that one to
+    ``recover_staged_window_attempt``, which reads and verifies everything.
+    """
+
+    attempt = TranslationWindowAttempt
+    attempts: dict[int, list[Any]] = {}
+    for row in db.session.query(
+        attempt.id,
+        attempt.window_order,
+        attempt.dispatch_state,
+        attempt.retry_of_attempt_id,
+        attempt.rebase_of_attempt_id,
+    ).filter_by(
+        operation_id=operation.id,
+        source_plan_id=source_plan.id,
+        project_id=operation.project_id,
+        owner_user_id=operation.owner_user_id,
+    ):
+        attempts.setdefault(row.window_order, []).append(row)
+    in_use = _revisions_in_use(operation.id, source_plan.id)
+
+    receipts: list[FinalizedWindowReceipt] = []
+    for window in windows:
+        rows = attempts.get(window.order, [])
+        parents = {row.retry_of_attempt_id or row.rebase_of_attempt_id for row in rows}
+        tips = [row for row in rows if row.id not in parents]
+        if (
+            len(tips) != 1
+            or tips[0].dispatch_state != "staged"
+            or not (parents - {None}).issubset({row.id for row in rows})
+        ):
+            break
+        pairs = in_use.get(tips[0].id, {})
+        if set(pairs) != set(window.block_ids):
+            break
+        receipts.append(
+            _receipt(
+                attempt_id=tips[0].id,
+                source_plan_id=source_plan.id,
+                block_ids=window.block_ids,
+                revision_ids=tuple(pairs[item][0] for item in window.block_ids),
+                alignment_revision_ids=tuple(
+                    pairs[item][1] for item in window.block_ids
+                ),
+            )
+        )
+    return tuple(receipts)
+
+
+def _revisions_in_use(
+    operation_id: str, source_plan_id: str
+) -> dict[str, dict[str, tuple[str, str]]]:
+    """Map attempts to the blocks that still show their text, with its alignment."""
+
+    attempt, link = TranslationWindowAttempt, TranslationWindowAttemptRevision
+    target, pair = TranslationTargetBlockActive, TranslationTargetAlignmentActive
+    alignment = TranslationAlignmentRevision
+    rows = (
+        db.session.query(
+            link.attempt_id, link.block_id, link.revision_id, alignment.id
+        )
+        .join(attempt, attempt.id == link.attempt_id)
+        .join(
+            target,
+            and_(
+                target.source_plan_id == link.source_plan_id,
+                target.block_id == link.block_id,
+                target.revision_id == link.revision_id,
+            ),
+        )
+        .join(
+            pair,
+            and_(
+                pair.source_plan_id == target.source_plan_id,
+                pair.block_id == target.block_id,
+                pair.revision_id == target.revision_id,
+                pair.version == target.version,
+            ),
+        )
+        .join(
+            alignment,
+            and_(
+                alignment.id == pair.alignment_revision_id,
+                alignment.revision_id == link.revision_id,
+            ),
+        )
+        .filter(
+            attempt.operation_id == operation_id,
+            link.source_plan_id == source_plan_id,
+            alignment.method.in_(_ALIGNMENT_METHODS),
+            alignment.review_state == "needs_review",
+        )
+    )
+    result: dict[str, dict[str, tuple[str, str]]] = {}
+    for attempt_id, block_id, revision_id, alignment_id in rows:
+        result.setdefault(attempt_id, {})[block_id] = (revision_id, alignment_id)
+    return result
+
+
 def recover_staged_window_attempt(
     *,
     operation: TranslationOperation,
@@ -804,8 +927,9 @@ def recover_staged_window_attempt(
     expected = dict(expected_settings)
     candidate_ids = {attempt.id for attempt in candidates}
     parent_ids: set[str] = set()
+    packets: dict[str, ProviderPacket] = {}
     for attempt in candidates:
-        rehydrate_window_attempt(
+        packets[attempt.id] = rehydrate_window_attempt(
             attempt, source_plan, verified_evidence=verified_evidence
         )
         if (
@@ -837,9 +961,30 @@ def recover_staged_window_attempt(
     selected = tips[0]
     if selected.dispatch_state != "staged":
         return None
+    _require_staged(selected, operation, source_plan, window)
+    finished = _existing_receipt_or_none(
+        source_plan,
+        selected,
+        _ordered_links(selected, source_plan, window),
+        window,
+        _expected_alignment_method(packets[selected.id]),
+        verified_plan=(
+            rehydrate_source_plan(source_plan)
+            if verified_evidence is None
+            else verified_evidence.plan_for(
+                source_plan,
+                operation_id=operation.id,
+                project_id=operation.project_id,
+                owner_user_id=operation.owner_user_id,
+            )
+        ),
+    )
     # Recovery's queries opened a read-only transaction.  End that owned
     # snapshot before entering the finalizer's independently replayable unit.
     db.session.rollback()
+    if finished is not None:
+        # Nothing is left to write, so nobody has to wait for it.
+        return finished
     return finalize_staged_window_attempt(
         selected,
         operation=operation,
@@ -852,5 +997,6 @@ def recover_staged_window_attempt(
 __all__ = [
     "FinalizedWindowReceipt",
     "finalize_staged_window_attempt",
+    "finished_window_receipts",
     "recover_staged_window_attempt",
 ]
