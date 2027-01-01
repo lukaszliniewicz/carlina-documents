@@ -9,10 +9,7 @@ reused by later document-level validation.
 
 from __future__ import annotations
 
-import html as html_lib
 import re
-import unicodedata
-from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
@@ -24,6 +21,8 @@ from carlina.core.semantic_html import (
     SAFE_INTEGER_RE,
     SEMANTIC_DOCUMENT_TAGS,
 )
+
+from ..image_crops import picture_box
 
 _SEMANTIC_TAGS = frozenset(
     {
@@ -97,13 +96,6 @@ EXTRACTION_NOTE_INPUT_INSTRUCTIONS = (
     'inventing relationships. If preflight rejects a page, call carlina_work_get '
     'under the existing lease to reread the contract before resubmitting it.'
 )
-_GROUNDING_MIN_SOURCE_TOKENS = 40
-_GROUNDING_MIN_BAG_OVERLAP = 0.35
-_GROUNDING_MIN_SEQUENCE_OVERLAP = 0.15
-_GROUNDING_MIN_SOURCE_COVERAGE = 0.72
-_GROUNDING_MIN_OUTPUT_SOURCE_RATIO = 0.80
-_GROUNDING_TAIL_TOKENS = 48
-_GROUNDING_MIN_TAIL_SEQUENCE_OVERLAP = 0.10
 
 
 @dataclass(frozen=True)
@@ -123,12 +115,16 @@ def extraction_note_input_contract() -> dict[str, str]:
 
 MARKUP_VOCABULARY_POLICY_SETTING = "mcp_markup_vocabulary_policy"
 MARKUP_VOCABULARY_POLICY_VERSION = "ruby-vocabulary-v1"
+PICTURE_PLACE_POLICY_SETTING = "mcp_picture_place_policy"
+PICTURE_PLACE_POLICY_VERSION = "picture-places-v1"
 TABLE_CONTINUATION_POLICY_SETTING = "mcp_table_continuation_policy"
 TABLE_CONTINUATION_POLICY_VERSION = "column-aligned-v1"
 PAGE_JOIN_POLICY_SETTING = "mcp_page_join_policy"
 PAGE_JOIN_POLICY_VERSION = "script-aware-v1"
 LITERAL_TEXT_POLICY_SETTING = "mcp_literal_text_policy"
 LITERAL_TEXT_POLICY_VERSION = "literal-text-v1"
+# In thousandths of the page. Anything thinner can end up without a single pixel.
+_MIN_PICTURE_SIDE = 2.0
 _EXTRACTION_ROOT_TAGS = frozenset({"main_content", "footnotes"})
 # Pure presentation: unwrapping these loses no meaning, so they stay tolerated.
 _PRESENTATIONAL_TAGS = frozenset({"big", "center", "font", "nobr"})
@@ -181,6 +177,27 @@ def literal_text_enabled(settings: Mapping[str, object] | None = None) -> bool:
     return _passive_policy_enabled(
         settings, LITERAL_TEXT_POLICY_SETTING, LITERAL_TEXT_POLICY_VERSION
     )
+
+
+def picture_places_required(settings: Mapping[str, object] | None = None) -> bool:
+    """Whether an agent has to correct a picture that names no place on its page.
+
+    A provider cannot be asked about one box, and a retained run has no such rule.
+    There, the whole page stands in for the picture.
+    """
+
+    values = settings or {}
+    return values.get(PICTURE_PLACE_POLICY_SETTING) == PICTURE_PLACE_POLICY_VERSION
+
+
+def validate_picture_places(content: str) -> SemanticValidationResult:
+    """Object to a picture whose coordinates do not enclose a part of the page."""
+
+    for image in BeautifulSoup(content or "", "html.parser").find_all("img"):
+        box = picture_box(str(image.get("src") or ""))
+        if box is None or min(box[2] - box[0], box[3] - box[1]) < _MIN_PICTURE_SIDE:
+            return SemanticValidationResult(False, ("picture without a place",))
+    return SemanticValidationResult(True)
 
 
 def validate_markup_vocabulary(content: str) -> SemanticValidationResult:
@@ -385,7 +402,11 @@ def validate_extraction_note_input(content: str) -> SemanticValidationResult:
 def validate_model_response_content(
     content: str, finish_reason: object = ""
 ) -> SemanticValidationResult:
-    """Reject empty, blocked, and explicitly truncated model responses."""
+    """Reject empty, blocked, and explicitly truncated model responses.
+
+    A page with its roots is an answer, and so is JSON: a book may print "max
+    tokens" or "safety filter".
+    """
     normalized_finish_reason = _normalize_finish_reason(finish_reason)
     if any(
         token in normalized_finish_reason for token in _TERMINAL_FAILURE_REASON_TOKENS
@@ -397,125 +418,12 @@ def validate_model_response_content(
     text = str(content or "").strip()
     if not text:
         return SemanticValidationResult(False, ("empty model response",))
-    if _BLOCKED_CONTENT_PATTERN.search(text):
+    is_answer = text.startswith(("{", "[")) or "<main_content" in text.casefold()
+    if not is_answer and _BLOCKED_CONTENT_PATTERN.search(text):
         return SemanticValidationResult(
             False, ("blocked or MAX_TOKENS-like model response",)
         )
     return SemanticValidationResult(True)
-
-
-def validate_extraction_grounding(
-    source_text: str | None,
-    normalized_html: str,
-    *,
-    allow_expected_source_omissions: bool = False,
-    allow_empty_output: bool = False,
-) -> SemanticValidationResult:
-    """Reject only catastrophic drift from a usable PDF text layer.
-
-    Vision extraction remains authoritative for sparse/image-only pages.  When
-    the PDF also exposes enough text, however, a response whose vocabulary and
-    ordered spans both have negligible overlap is almost certainly content from
-    another page or task.  The deliberately conservative paired thresholds
-    tolerate dehyphenation, whitespace repair, running-matter removal, and
-    ordinary OCR corrections.
-    """
-
-    source_tokens = _grounding_tokens(source_text)
-    if len(source_tokens) < _GROUNDING_MIN_SOURCE_TOKENS:
-        return SemanticValidationResult(True)
-
-    rendered_text = BeautifulSoup(normalized_html or "", "html.parser").get_text(" ")
-    output_tokens = _grounding_tokens(rendered_text)
-    if not output_tokens:
-        if allow_empty_output:
-            return SemanticValidationResult(True)
-        return SemanticValidationResult(
-            False,
-            ("source grounding mismatch (output contains no comparable text)",),
-        )
-
-    denominator = min(len(source_tokens), len(output_tokens))
-    bag_overlap_count = sum((Counter(source_tokens) & Counter(output_tokens)).values())
-    bag_overlap = bag_overlap_count / denominator
-    source_sequences = Counter(zip(source_tokens, source_tokens[1:], source_tokens[2:]))
-    output_sequences = Counter(zip(output_tokens, output_tokens[1:], output_tokens[2:]))
-    sequence_denominator = min(
-        sum(source_sequences.values()), sum(output_sequences.values())
-    )
-    sequence_overlap = (
-        sum((source_sequences & output_sequences).values()) / sequence_denominator
-        if sequence_denominator
-        else 0.0
-    )
-
-    if (
-        bag_overlap < _GROUNDING_MIN_BAG_OVERLAP
-        and sequence_overlap < _GROUNDING_MIN_SEQUENCE_OVERLAP
-    ):
-        return SemanticValidationResult(
-            False,
-            (
-                "source grounding mismatch "
-                f"(bag={bag_overlap:.3f}, sequence={sequence_overlap:.3f})",
-            ),
-        )
-
-    # The overlap checks above deliberately use the shorter side so that OCR
-    # corrections and running-matter removal do not look like drift.  That also
-    # means a perfectly grounded *prefix* can otherwise pass after the model
-    # silently drops the final third of a page.  Detect only that conservative
-    # failure shape: a materially short response, low source-side coverage, and
-    # no meaningful agreement at the source tail.  Intentional footnote
-    # omission can disable this completeness check while retaining drift
-    # detection.
-    if not allow_expected_source_omissions:
-        source_coverage = bag_overlap_count / len(source_tokens)
-        output_source_ratio = len(output_tokens) / len(source_tokens)
-        source_tail = source_tokens[-_GROUNDING_TAIL_TOKENS:]
-        output_tail = output_tokens[-_GROUNDING_TAIL_TOKENS:]
-        source_tail_sequences = Counter(
-            zip(source_tail, source_tail[1:], source_tail[2:])
-        )
-        output_tail_sequences = Counter(
-            zip(output_tail, output_tail[1:], output_tail[2:])
-        )
-        tail_denominator = min(
-            sum(source_tail_sequences.values()),
-            sum(output_tail_sequences.values()),
-        )
-        tail_sequence_overlap = (
-            sum((source_tail_sequences & output_tail_sequences).values())
-            / tail_denominator
-            if tail_denominator
-            else 0.0
-        )
-        if (
-            source_coverage < _GROUNDING_MIN_SOURCE_COVERAGE
-            and output_source_ratio < _GROUNDING_MIN_OUTPUT_SOURCE_RATIO
-            and tail_sequence_overlap < _GROUNDING_MIN_TAIL_SEQUENCE_OVERLAP
-        ):
-            return SemanticValidationResult(
-                False,
-                (
-                    "source extraction appears incomplete "
-                    f"(coverage={source_coverage:.3f}, "
-                    f"length={output_source_ratio:.3f}, "
-                    f"tail={tail_sequence_overlap:.3f})",
-                ),
-            )
-    return SemanticValidationResult(True)
-
-
-def _grounding_tokens(value: object) -> list[str]:
-    text = html_lib.unescape(str(value or ""))
-    text = unicodedata.normalize("NFKC", text).replace("\u00ad", "")
-    text = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", text)
-    return [
-        token
-        for token in re.findall(r"[^\W_]+", text.casefold(), flags=re.UNICODE)
-        if len(token) >= 3
-    ]
 
 
 def _normalize_finish_reason(finish_reason: object) -> str:

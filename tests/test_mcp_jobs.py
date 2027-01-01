@@ -1388,6 +1388,12 @@ def test_submit_validation_duplicate_and_stale_lease(app):
         assert rejected["status"] == "rejected"
         assert rejected["error_code"] == "already_completed"
         assert McpWorkSubmission.query.filter_by(work_item_id=work.work_item_id).count() == 3
+        for nothing in ([], None):
+            repeated = {**accepted, "tool_calls": nothing}
+            again = submit_work(
+                principal, work.work_item_id, claim.lease_token, repeated
+            )
+            assert again["status"] == "duplicate"
         raw_submission = db.session.execute(
             text(
                 "SELECT response_json, error_detail FROM mcp_work_submission "
@@ -1839,6 +1845,13 @@ def test_response_contract_and_json_schema_validation(app):
     assert validate_response(
         {"content": "ok", "tool_calls": None, "finish_reason": "stop"}
     ) == {"content": "ok", "finish_reason": "stop"}
+    call = {"id": "1", "type": "function", "function": {"name": "a", "arguments": "{}"}}
+    for nothing in ("", None, " "):
+        assert validate_response({"content": nothing, "tool_calls": [call]}) == (
+            validate_response({"tool_calls": [call]})
+        )
+        with pytest.raises(McpWorkError):
+            validate_response({"content": nothing, "tool_calls": []})
     with pytest.raises(McpWorkError) as empty_error:
         validate_response({"tool_calls": []})
     assert empty_error.value.code == "invalid_response"

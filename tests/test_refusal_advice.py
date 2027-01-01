@@ -112,12 +112,6 @@ def _checked(body: str, *, notes: str = "") -> tuple[str, dict[str, str]]:
             "diagram-figure-structure",
             "diagram",
         ),
-        (
-            "<p>The safety filter for chlorine.</p>",
-            "page-semantic-contract",
-            None,
-            "phrase",
-        ),
         ("<section><svg></svg></section>", "unsupported-element", None, "vocabulary"),
         ("Loose words", "unstructured-text", None, "such as p"),
     ],

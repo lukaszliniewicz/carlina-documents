@@ -59,16 +59,19 @@ def _valid_identifier(value: object) -> bool:
     )
 
 
-def _normalization_codes(
+def _normalization_failure(
     events: Iterable[tuple[str, Mapping[str, object]]],
-) -> list[str]:
+) -> Mapping[str, object]:
     latest_payload: Mapping[str, object] | None = None
     for event_type, payload in events:
         if event_type == "normalization_failed":
             latest_payload = payload
     if latest_payload is None:
         raise ValueError(_MISSING_FEEDBACK)
+    return latest_payload
 
+
+def _normalization_codes(latest_payload: Mapping[str, object]) -> list[str]:
     candidates: list[object] = [latest_payload.get("code")]
     finding_codes = latest_payload.get("finding_codes")
     if isinstance(finding_codes, list):
@@ -92,19 +95,25 @@ def build_retry_dispatch(
     dispatch_state: str,
     events: Iterable[tuple[str, Mapping[str, object]]],
 ) -> dict[str, object]:
-    """Return bounded retry identity and safe validation codes only."""
+    """Return bounded retry identity, safe validation codes and the block number."""
 
     if not _valid_identifier(attempt_id) or not _valid_identifier(retry_of_attempt_id):
         raise ValueError(_INVALID_IDENTIFIERS)
     if type(dispatch_state) is not str or dispatch_state not in _RETRY_STATES:
         raise ValueError(_INVALID_STATE)
 
+    failure = (
+        _normalization_failure(events)
+        if dispatch_state == "normalization_failed"
+        else None
+    )
+    # Events from before the number was recorded have none.
+    block = failure.get("block") if failure is not None else None
     return {
         "contract_version": 1,
         "attempt_id": attempt_id,
         "retry_of_attempt_id": retry_of_attempt_id,
         "dispatch_state": dispatch_state,
-        "validation_codes": _normalization_codes(events)
-        if dispatch_state == "normalization_failed"
-        else [],
+        "validation_codes": _normalization_codes(failure) if failure else [],
+        **({"validation_block": block} if type(block) is int else {}),
     }

@@ -39,6 +39,7 @@ from .extraction_issues import (
 from .note_marks import is_doc_endnote, is_doc_noteref, name_anchors
 from .parsers.assembly_report import STRUCTURES
 from .parsers.semantic_validation import diagnose_source_toc_blocks
+from .parsers.text_layer import TEXT_LAYER_DIFFERENCES
 from .semantic_document import (
     SemanticDocumentResult,
     canonicalize_document_html,
@@ -76,6 +77,14 @@ _ISSUE_REASONS = {
     "text_lost": (
         "Letters, digits or symbols of the accepted page are missing from the finished "
         "document. Compare this page with the source."
+    ),
+    "picture_place_unknown": (
+        "The place given for this picture was not on the page, so the whole page stands "
+        "in its place. Set the borders of the picture."
+    ),
+    "text_layer_differs": (
+        "The transcription differs much from the text that the PDF holds for this page. "
+        "It was read twice with the same result. Compare this page with the source."
     ),
     "rows_or_notes_lost": (
         "The finished document has fewer table rows or notes than the accepted pages. "
@@ -196,6 +205,18 @@ def losses(report: Mapping[str, Any] | None) -> tuple[ReferenceRepair, ...]:
     if STRUCTURES.intersection(report["lost_elements"]):
         found.append(ReferenceRepair("rows_or_notes_lost"))
     return tuple(found)
+
+
+def page_findings(
+    metrics: Mapping[str, Any] | None, unplaced_pictures: Iterable[int] = ()
+) -> tuple[ReferenceRepair, ...]:
+    """Return what the extraction accepted although a person should look at it."""
+
+    differing: Iterable[int] = (metrics or {}).get(TEXT_LAYER_DIFFERENCES) or ()
+    return (
+        *(ReferenceRepair("text_layer_differs", page) for page in differing),
+        *(ReferenceRepair("picture_place_unknown", page) for page in unplaced_pictures),
+    )
 
 
 def import_issues(repairs: Iterable[ReferenceRepair]) -> list[dict[str, Any]]:

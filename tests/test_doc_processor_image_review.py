@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from bs4 import BeautifulSoup
+from PIL import Image
 from test_doc_processor_projects import (
     FakeQueue,
     ProcessedDocument,
@@ -204,6 +205,18 @@ def test_the_length_limit_applies_to_edited_captions_only(load):
     images[0]["caption"] = "y" * 2_500
     with pytest.raises(ImageReviewError, match="2000"):
         _submit(html, images)
+
+
+def test_the_review_shows_the_whole_page_where_it_would_be_saved(tmp_path):
+    Image.new("RGB", (600, 800)).save(tmp_path / "page.png")
+    html = "<main><img src='[100, 100, 200, 101]'/><img src='[100, 100, 200, 200]'/></main>"
+    (page,) = build_page_image_payload(
+        [html], [tmp_path / "page.png"], uploads_dir=tmp_path
+    )
+    assert [image["bbox"] for image in page["images"]] == [
+        [0, 0, 1000, 1000],
+        [100, 100, 200, 200],
+    ]
 
 
 def test_an_added_box_gets_an_index_that_no_image_on_the_page_has(tmp_path):

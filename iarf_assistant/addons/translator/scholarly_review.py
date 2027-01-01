@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy.exc import OperationalError
 
@@ -853,7 +853,17 @@ def _normalize_dossier_payload(
         if not rid or rid in ref_ids:
             raise ScholarlyReviewError("dossier-reference-id")
         ref_ids.add(rid)
-        url = _reference_url(item["url"])
+        try:
+            url = _reference_url(item["url"])
+        except ScholarlyReviewError as exc:
+            raise ScholarlyReviewError(
+                exc.code,
+                detail=(
+                    f"Reference {rid}: the url must be null or a complete http or "
+                    "https address without spaces, a user name, or a password, key "
+                    "or token in its parameters."
+                ),
+            ) from exc
         references.append(
             {
                 "reference_id": rid,
@@ -1042,6 +1052,27 @@ def _normalize_provenance(provenance: Any) -> dict[str, Any]:
     }
 
 
+# Names of parameters that let whoever has the address in, as in a signed link.
+_SECRET_PARAMETER_RE = re.compile(
+    r"token|secret|passw|pwd|apikey|accesskey|signature|credential|sess(?:ion)?id"
+    r"|^(?:sig|sid)$"
+)
+
+
+# "key" can name a page as well. A long run of letters and digits is an API key.
+_API_KEY_RE = re.compile(r"(?=.*\d)(?=.*[A-Za-z])[\w-]{24,}\Z")
+
+
+def _carries_a_secret(parameters: str) -> bool:
+    for name, value in parse_qsl(parameters):
+        plain = re.sub(r"[^a-z0-9]", "", name.casefold())
+        if _SECRET_PARAMETER_RE.search(plain) or (
+            plain == "key" and _API_KEY_RE.match(value)
+        ):
+            return True
+    return False
+
+
 def _reference_url(value: Any) -> str | None:
     url = _safe_text(value, "dossier-reference-url", 4_096, nullable=True)
     if url is None:
@@ -1061,8 +1092,10 @@ def _reference_url(value: Any) -> str | None:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
+        or _carries_a_secret(parsed.query)
+        # A page that runs in the browser can have its own address after the "#".
+        or _carries_a_secret(parsed.fragment)
+        or _carries_a_secret(parsed.fragment.partition("?")[2])
     ):
         raise ScholarlyReviewError("dossier-reference-url")
     return url

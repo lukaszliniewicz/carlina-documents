@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import sqlite3
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -27,6 +28,7 @@ from test_doc_processor_resume_integration import (
     worker,
 )
 
+pdf_parser = sys.modules[PdfParser.__module__]
 PICTURES = {"extract_images": True, "correct_images": True}
 MAP = (
     '<figure><img src="[100, 100, 500, 500]" alt="Map"/>'
@@ -140,6 +142,107 @@ def test_a_dead_link_is_listed_as_an_issue_of_its_page(tmp_path):
         assert [
             (item["page_number"], item["report"]["excerpt"]) for item in listed
         ] == [(1, "chapter 9")]
+
+
+OLD_TEXT = "Rusty anchors lined the forgotten quay while gulls argued overhead. " * 8
+OTHER_TEXTS = (
+    "Bakers knead their dough before sunrise and let it rest beside warm ovens. " * 6,
+    "Glaciers grind valleys slowly, leaving polished rocks and turquoise lakes. " * 6,
+    "Typesetters once locked metal letters into frames with wooden wedges. " * 6,
+)
+
+
+def _give_text_layer(monkeypatch, pages):
+    """Let pages of the PDF hold a text that their picture does not show."""
+
+    original = pdf_parser._native_page_text
+    monkeypatch.setattr(
+        pdf_parser,
+        "_native_page_text",
+        lambda page: OLD_TEXT if page.number + 1 in pages else original(page),
+    )
+
+
+def _listed(run):
+    return [
+        (item["page_number"], item["report"]["reason"])
+        for item in IssueLedgerService(run.service()).list("synthetic")["items"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "policy", [{}, {"mcp_extraction_issues_policy": ISSUES_POLICY}]
+)
+def test_a_page_read_twice_alike_is_kept_and_listed(tmp_path, monkeypatch, policy):
+    _give_text_layer(monkeypatch, {2, 3})
+    with passive_run(
+        tmp_path, pages=4, batches=[(1, 2), (3, 4)], settings=policy
+    ) as run:
+        run.answers = {
+            number: page_html(f"<p>{OTHER_TEXTS[number - 2]}</p>") for number in (2, 3)
+        }
+        run.extract()
+        document, _ = run.state()
+        assert document.error_message is None
+        assert document.status == "completed"
+        for text in OTHER_TEXTS[:2]:
+            assert text.strip() in document.output_html
+        listed = _listed(run)
+        assert [page for page, _reason in listed] == [2, 3]
+        assert all("Compare this page with the source" in text for _, text in listed)
+
+
+def test_what_was_found_about_a_kept_page_outlives_a_failure(tmp_path, monkeypatch):
+    _give_text_layer(monkeypatch, {2, 3})
+    with passive_run(tmp_path, pages=4, batches=[(1, 2), (3, 4)]) as run:
+        run.answers = {2: page_html(f"<p>{OTHER_TEXTS[0]}</p>")}
+        rounds = iter(OTHER_TEXTS)
+        for _ in range(8):
+            if run.poll() is not None:
+                break
+            document, _ = run.state()
+            if (document.settings.get("pdf_state") or {}).get("html_parts", [None])[0]:
+                run.answers[3] = page_html(f"<p>{next(rounds)}</p>")
+            run.answer_all()
+        document, execution = run.state()
+        assert execution.status == "suspended"
+        assert document.settings["pdf_state"]["html_parts"][1]
+        assert document.settings["metrics"]["text_layer_differences"] == [2]
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_a_picture_without_a_usable_place_is_kept_as_its_page(tmp_path, reviewed):
+    options = {"extract_images": True, "correct_images": reviewed}
+    with passive_run(tmp_path, pages=2, batches=[(1, 2)], pdf_options=options) as run:
+        pixels = MAP.replace("[100, 100, 500, 500]", "[200, 141, 1500, 1200]")
+        slightly_over = MAP.replace("[100, 100, 500, 500]", "[100, 100, 500, 1014]")
+        run.answers = {
+            1: page_html(pixels + "<p>Page one.</p>"),
+            2: page_html(slightly_over + "<p>Page two.</p>"),
+        }
+        run.extract()
+        if reviewed:
+            # The reviewer sees the whole page marked, and can set the borders.
+            places = []
+            payload = run.review_pictures(
+                lambda review: places.extend(
+                    page["images"][0]["bbox"] for page in review
+                )
+            )
+            assert places == [[0, 0, 1000, 1000], [100, 100, 500, 1000]]
+            run.finish_review(payload)
+        document, _ = run.state()
+        assert document.error_message is None
+        soup = BeautifulSoup(document.output_html, "html.parser")
+        sources = [image["src"] for image in soup.find_all("img")]
+        assert len(sources) == 2
+        assert all(source.startswith("/uploads/1/") for source in sources)
+        crops = document.settings["image_crops"]
+        assert [crops[source]["bbox"] for source in sources] == [
+            [0.0, 0.0, 1000.0, 1000.0],
+            [100.0, 100.0, 500.0, 1000.0],
+        ]
+        assert [page for page, _reason in _listed(run)] == [1]
 
 
 def test_a_formula_survives_and_lost_text_is_listed(tmp_path, monkeypatch):

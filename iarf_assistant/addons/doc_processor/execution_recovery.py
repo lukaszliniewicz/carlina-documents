@@ -51,6 +51,7 @@ _CONFIG_KEYS = frozenset(
         "mcp_image_accessibility_policy",
         "mcp_extraction_issues_policy",
         "mcp_markup_vocabulary_policy",
+        "mcp_picture_place_policy",
         "mcp_table_continuation_policy",
         "mcp_page_join_policy",
         "mcp_literal_text_policy",

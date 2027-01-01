@@ -892,12 +892,24 @@ outstanding validation retries take precedence over accepted terminal work.
 Existing executions without the marker keep their original single-page packet
 format and fingerprints.
 
-New source starts additionally freeze `mcp_batch_feedback=validation-v1`.
+New source starts additionally freeze `mcp_batch_feedback=validation-v2`.
 Validation retries identify the batch, physical page, validation stage, fixed
-content-free advice and attempt count. When retries are exhausted, the same
+content-free advice and attempt count, and list every other page of the answer
+that was refused (`other_pages`). The advice is the same as in the packet
+preflight. Runs with `validation-v1` keep their shorter reasons. When retries are
+exhausted, the same
 bounded diagnosis is persisted through the worker rollback, so `job_get` can
 expose it. Older executions keep their exact retry messages for replay.
 Response-contract previews do not claim to run these later product checks.
+
+The text layer of a PDF is evidence about a page, and the page image decides. An
+answer that has little in common with a usable text layer, or stops half-way, is
+asked for once more. If the second answer reads the same, the page is accepted
+and listed as an extraction issue for a person. A text layer in another script
+than the answer, or with too few vowels to be a language, says nothing. Scripts
+without spaces between words are compared by pairs of characters. Labels inside
+a picture, generated descriptions and an omitted table of contents are not
+expected in the text.
 
 New passive starts freeze `mcp_metadata_policy=budgeted-v1`. Errors in required
 primary metadata stop preparation before dependent page work. The configured

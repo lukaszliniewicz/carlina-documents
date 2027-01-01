@@ -17,7 +17,6 @@ from iarf_assistant.addons.doc_processor.parsers.semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
     extraction_note_input_contract,
     validate_evaluator_replacement,
-    validate_extraction_grounding,
     validate_extraction_note_input,
     validate_model_response_content,
     validate_normalized_page_output,
@@ -356,99 +355,6 @@ def test_semantic_validation_rejects_provider_terminal_failure_reasons(finish_re
 
 def test_semantic_validation_accepts_stop_finish_reason():
     assert validate_model_response_content(_page("<p>Complete HTML.</p>"), "STOP").valid
-
-
-def test_extraction_grounding_accepts_faithful_reflow_and_dehyphenation():
-    source = """
-    The science of logic examines the forms through which thought determines
-    itself. This determina-\n tion is not imposed from outside, because the
-    concept develops through its own movement. A printed page may divide words
-    at the margin, vary whitespace, and retain running matter which extraction
-    is expected to remove. The visible philosophical argument nevertheless
-    remains stable through those presentational repairs and ordinary optical
-    character recognition corrections.
-    """
-    extracted = _page(
-        "<p>The science of logic examines the forms through which thought "
-        "determines itself. This determination is not imposed from outside, "
-        "because the concept develops through its own movement.</p>"
-        "<p>A printed page may divide words at the margin, vary whitespace, "
-        "and retain running matter which extraction is expected to remove. "
-        "The visible philosophical argument nevertheless remains stable "
-        "through those presentational repairs and ordinary optical character "
-        "recognition corrections.</p>"
-    )
-
-    assert validate_extraction_grounding(source, extracted).valid
-
-
-def test_extraction_grounding_rejects_unrelated_complete_page():
-    source = " ".join(
-        "absolute spirit develops through concept judgment syllogism logic "
-        "freedom consciousness dialectic substance subject philosophy reason"
-        for _ in range(5)
-    )
-    unrelated = _page(
-        "<p>"
-        + " ".join(
-            "wireless beacon indoor positioning sensor calibration antenna "
-            "network protocol signal measurement localization algorithm survey"
-            for _ in range(4)
-        )
-        + "</p>"
-    )
-
-    result = validate_extraction_grounding(source, unrelated)
-
-    assert not result.valid
-    assert result.diagnostics[0].startswith("source grounding mismatch")
-
-
-def test_extraction_grounding_rejects_a_grounded_but_truncated_prefix():
-    source_tokens = [f"sourceword{index}" for index in range(300)]
-    source = " ".join(source_tokens)
-    truncated = _page("<p>" + " ".join(source_tokens[:190]) + "</p>")
-
-    result = validate_extraction_grounding(source, truncated)
-
-    assert not result.valid
-    assert result.diagnostics[0].startswith("source extraction appears incomplete")
-
-
-def test_extraction_grounding_allows_expected_large_source_omissions():
-    source_tokens = [f"sourceword{index}" for index in range(300)]
-    source = " ".join(source_tokens)
-    partial = _page("<p>" + " ".join(source_tokens[:190]) + "</p>")
-
-    assert validate_extraction_grounding(
-        source,
-        partial,
-        allow_expected_source_omissions=True,
-    ).valid
-
-
-def test_extraction_grounding_requires_explicit_policy_for_empty_output():
-    source = "sourceword " * 60
-    empty = _page("")
-
-    rejected = validate_extraction_grounding(source, empty)
-
-    assert not rejected.valid
-    assert validate_extraction_grounding(
-        source,
-        empty,
-        allow_empty_output=True,
-    ).valid
-
-
-def test_extraction_grounding_defers_to_vision_for_sparse_text_layer():
-    source = "Illustrated plate with no usable embedded text."
-    vision_output = _page(
-        "<p>A complete transcription reconstructed from the supplied page image "
-        "rather than from a sparse or absent PDF text layer.</p>"
-    )
-
-    assert validate_extraction_grounding(source, vision_output).valid
 
 
 def test_evaluator_validation_allows_small_ocr_correction_but_rejects_catastrophic_loss_and_reorder():

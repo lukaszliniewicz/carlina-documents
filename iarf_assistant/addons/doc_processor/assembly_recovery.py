@@ -61,6 +61,7 @@ from .reference_repair import (
     ReferenceRepair,
     canonicalize_complete_document,
     losses,
+    page_findings,
     with_repair_issues,
 )
 from .semantic_document import SemanticDocumentResult, semantic_settings
@@ -75,9 +76,10 @@ _MAX_SNAPSHOT = 20 * 1024 * 1024
 _MAX_LISTED_REPAIRS = 50
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 
-# Takes the pages of the document, cuts out their pictures and returns the
-# pages with file references and the source box of each file.
-CropPictures = Callable[[list[str]], tuple[list[str], dict[str, Any]]]
+# Takes the pages of the document and cuts out their pictures. Returns the pages
+# with file references, the source box of each file, and the numbers of the pages
+# with a picture whose place is not known.
+CropPictures = Callable[[list[str]], tuple[list[str], dict[str, Any], list[int]]]
 
 
 class AssemblyRecoveryError(DocProcessorMcpServiceError):
@@ -279,6 +281,8 @@ class _Candidate:
     reference_repairs: tuple[ReferenceRepair, ...]
     assembly_report: dict[str, Any] | None
     image_crops: dict[str, Any]
+    # What the extraction accepted although a person should look at it.
+    findings: tuple[ReferenceRepair, ...]
 
 
 class AssemblyRecoveryService:
@@ -460,8 +464,9 @@ class AssemblyRecoveryService:
                 changed.append(number)
         parts = [pages.get(number, "") for number in range(1, snap.page_count + 1)]
         image_crops: dict[str, Any] = {}
+        unplaced: list[int] = []
         if crop is not None:
-            parts, image_crops = crop(parts)
+            parts, image_crops, unplaced = crop(parts)
         report = AssemblyReport()
         try:
             merged = concatenate_html_pages(
@@ -495,7 +500,8 @@ class AssemblyRecoveryService:
             [(repair.code, repair.page) for repair in reference_repairs],
         )
         return _Candidate(
-            semantic, changed, (*reference_repairs, *losses(finished)), finished, image_crops
+            semantic, changed, (*reference_repairs, *losses(finished)), finished, image_crops,
+            page_findings(snap.document.settings.get("metrics"), unplaced),
         )
 
     def _queue_pictures(
@@ -746,7 +752,9 @@ class AssemblyRecoveryService:
                 db.session.flush()
                 issues = locked.issues
                 if settings.get("mcp_extraction_issues_policy") == "issues-v1":
-                    issues = with_repair_issues(issues, candidate.reference_repairs)
+                    issues = with_repair_issues(
+                        issues, (*candidate.reference_repairs, *candidate.findings)
+                    )
                 import_extraction_issues(document, issues, source_revision=candidate_revision)
                 sync_processed_document_source(document)
             db.session.commit()
@@ -776,8 +784,9 @@ def recover_with_pictures(payload: Mapping[str, Any], parser: Any) -> dict[str, 
         content_codec_from_context(legacy_strategy="system").decode_text(payload["arguments"])
     )
 
-    def crop(parts: list[str]) -> tuple[list[str], dict[str, Any]]:
-        return parser.crop_recovered_pictures(parts), dict(parser.image_crop_sources)
+    def crop(parts: list[str]) -> tuple[list[str], dict[str, Any], list[int]]:
+        cropped = parser.crop_recovered_pictures(parts)
+        return cropped, dict(parser.image_crop_sources), parser.unplaced_pictures
 
     service = AssemblyRecoveryService(
         DocProcessorMcpService(None, payload["user_id"])

@@ -1764,6 +1764,7 @@ def test_passive_normalization_retry_fingerprints_are_versioned_compatibly(
             "target-validation-failed",
             "target-fixed-token-scope",
         ],
+        "validation_block": 1,
     }
 
     with pytest.raises(ExternalWorkPending) as retry_reentry:

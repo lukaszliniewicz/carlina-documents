@@ -321,7 +321,10 @@ complete N:M alignment. Carlina checks nonempty units, exact coverage, schema,
 markup and protected references, not agreement with a punctuation heuristic.
 URLs, initials, note labels and quoted asides need no artificial extra boundaries.
 
-Submissions receive packet-local preflight. A rejected submission includes safe
+Links, code, foreign terms and fixed texts may move inside their block where the
+target language needs another order. Line breaks and note numbers keep their
+order, fixed texts that touch each other stay together, and a fixed text stays in
+its link. Submissions receive packet-local preflight. A rejected submission includes safe
 per-block codes, one for every wrong reader note, and leaves the lease available
 for correction. It lists at most 20 errors, so a corrected answer can show more.
 `dry_run=true` checks without recording acceptance. Schema/preflight acceptance is still not

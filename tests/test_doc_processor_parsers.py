@@ -666,3 +666,51 @@ def test_epub_parser_follows_spine_excludes_nav_and_preserves_relative_images_an
     extracted_src = soup.find("img")["src"]
     assert extracted_src.startswith("epub_")
     assert (tmp_path / extracted_src).is_file()
+
+
+def test_txt_parser_keeps_the_text_of_harmless_markup(tmp_path):
+    source = tmp_path / "book.txt"
+    source.write_text("One\n\nTwo", encoding="utf-8")
+    llm_service = MagicMock()
+    llm_service.completion.side_effect = [
+        _txt_response(
+            '<h1 style="text-align:center">One</h1><center><big>A</big> b</center>'
+            '<p align="center" lang="Japanese" id="x"><ruby>\u6f22<rt>\u304b\u3093</rt></ruby></p>'
+        ),
+        _txt_response('<table border="1"><tr><td onclick="x()">Two</td></tr></table>'),
+    ]
+    parser = TxtParser(
+        str(source),
+        user_id=1,
+        llm_service=llm_service,
+        settings={"txt_max_chunk_lines": 2},
+    )
+
+    status, html = parser.process()
+
+    assert status == "COMPLETED"
+    assert html == (
+        '<h1>One</h1>A b<p id="x"><ruby>\u6f22<rt>\u304b\u3093</rt></ruby></p>\n'
+        "<table><tr><td>Two</td></tr></table>"
+    )
+
+
+def test_txt_parser_asks_again_after_an_unusable_reply(tmp_path):
+    source = tmp_path / "book.txt"
+    source.write_text("One\n\nTwo", encoding="utf-8")
+    llm_service = MagicMock()
+    llm_service.completion.side_effect = [
+        _txt_response("<p>One</p>"),
+        _txt_response("<script>x</script>"),
+        _txt_response(""),
+        _txt_response("<p>Two: the content_filter setting</p>"),
+    ]
+    parser = TxtParser(
+        str(source),
+        user_id=1,
+        llm_service=llm_service,
+        settings={"txt_max_chunk_lines": 2, "txt_retry_backoff_seconds": 0},
+    )
+
+    assert parser.process()[1].endswith("<p>Two: the content_filter setting</p>")
+    assert parser.metrics["chunk_retries"] == 2

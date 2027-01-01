@@ -1573,6 +1573,7 @@ def test_target_validation_failure_is_a_retryable_normalization_state(app):
     assert rehydrate_attempt_events(stored)[-1].payload_json == {
         "code": "target-validation-failed",
         "finding_codes": ["target-structural-fingerprint"],
+        "block": 1,
     }
 
 

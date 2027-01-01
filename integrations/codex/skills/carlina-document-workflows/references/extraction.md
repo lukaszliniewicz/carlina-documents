@@ -195,7 +195,10 @@ completions; waiting for their validation is not evidence of a stuck page batch.
    tool-call fields can be omitted. Acknowledgements do not repeat your content.
    `accepted` means the response contract and advertised packet-local preflight
    passed; it does not certify source grounding or final publication. Poll for
-   product validation, checkpoint progress and retry feedback.
+   product validation, checkpoint progress and retry feedback. If a retry says
+   that a page differs from the text in the PDF, look at the page again. When your
+   transcription is right, submit it unchanged: the second identical answer is
+   accepted, and the page is listed for a person to compare.
 4. Continue until no work is ready, then call `carlina_job_get` for the same execution.
 5. Repeat while the execution is active. Keep only one claimant per ready
    sequential batch. For concurrent plans, reconcile every batch in the parent

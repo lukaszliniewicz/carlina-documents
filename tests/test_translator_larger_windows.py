@@ -19,6 +19,7 @@ _contract = import_module(f"{_translator}.window_contract")
 _execution = import_module(f"{_translator}.window_execution")
 _markup = import_module(f"{_translator}.compact_markup")
 _preflight = import_module(f"{_translator}.passive_preflight")
+_rendering = import_module(f"{_translator}.target_rendering")
 _translation = import_module(f"{_translator}.block_translation")
 _validation = import_module(f"{_translator}.target_validation")
 _config = import_module(f"{_translator}.block_workflow_config")
@@ -42,6 +43,39 @@ SOURCE = (
     '<p>Read <a href="#n1">the report&nbsp;</a>of <em>1999</em>.</p>'
     "<p>In the 19<sup>th</sup> century, H<sub>2</sub>O."
     '<sup><a href="#n2" epub:type="noteref">2</a></sup></p>'
+    "</body></html>"
+)
+
+
+# What grammar moves, and what keeps its order.
+MOVING = (
+    "<html><body>"
+    "<p>Replace <code>foo</code> with <code>bar</code> in {{name}} by {{day}}.</p>"
+    '<p>From <a href="#a">Berlin</a> to <a href="#b"><code>R</code> town</a>.</p>'
+    '<p>The <i lang="la">mos maiorum</i> and the <i lang="la">res publica</i>.</p>'
+    '<p>One<a href="#a" epub:type="noteref">1</a> two'
+    '<a href="#b" epub:type="noteref">2</a> end.</p>'
+    '<p>Ada<br><a href="#a">Street</a> 5<br>London</p>'
+    "<p>Call <code>a</code><code>b</code> now.</p>"
+    '<p>A <a href="#a"><em>red</em> door</a> and a <a href="#b"><em>blue</em> or '
+    "<em>green</em> one</a>, <em>always</em>.</p>"
+    '<p>Use <a href="#a"><code>open</code></a> before '
+    '<a href="#b"><code>close</code></a>.</p>'
+    '<p id="a" role="doc-footnote">A note.</p><p id="b" role="doc-footnote">B.</p>'
+    "</body></html>"
+)
+
+NUMBERED = (
+    "<html><body>"
+    '<p>Red<sup role="doc-noteref">1</sup> and blue<sup role="doc-noteref">2</sup>.</p>'
+    '<p>See<a href="#a" role="doc-noteref">ii</a> and'
+    '<a href="#b" role="doc-noteref">iii</a> there.</p>'
+    '<p>Use <a href="#a"><code>utf8</code></a> before '
+    '<a href="#b"><code>sha256</code></a>.</p>'
+    '<p>One<a href="#a" role="doc-noteref">&dagger;</a> two'
+    '<a href="#b" role="doc-noteref">&Dagger;</a> end.</p>'
+    "<p>Of <code>x<sup>1</sup></code> and <code>y<sup>2</sup></code>.</p>"
+    '<p id="a" role="doc-footnote">A note.</p><p id="b" role="doc-footnote">B.</p>'
     "</body></html>"
 )
 
@@ -132,8 +166,9 @@ def _distorted(content: str, chance: random.Random) -> str:
     return "".join(pieces)
 
 
-def test_a_submission_is_refused_exactly_when_the_worker_would_refuse_it(app):
-    state = _state(SOURCE)
+@pytest.mark.parametrize("source", [SOURCE, MOVING, NUMBERED])
+def test_a_submission_is_refused_exactly_when_the_worker_would_refuse_it(app, source):
+    state = _state(source)
     blocks = _source_blocks(state[1])
     assert _errors(blocks, _results(blocks)) == []
     chance = random.Random(7)
@@ -148,6 +183,110 @@ def test_a_submission_is_refused_exactly_when_the_worker_would_refuse_it(app):
         refused += not worker
         accepted += worker
     assert refused > 100 and accepted > 50
+
+
+@pytest.mark.parametrize(
+    ("number", "order", "code"),
+    [
+        # Japanese and German put the second name first.
+        (1, r"(<code>.*?</code>)(.*)(<code>.*?</code>)", None),
+        (1, r"(<lit[^>]*>\{\{name.*?</lit>)(.*)(<lit[^>]*>\{\{day.*?</lit>)", None),
+        (2, r"(<a.*?</a>)( to )(<a.*?</a>)", None),
+        (3, r"(<i.*?</i>)(.*)(<i.*?</i>)", None),
+        (5, r"(Ada)(<br[^>]*/>)(<a.*?</a>)", None),
+        (7, r"(<a.*?</a>)( and a )(<a.*?</a>)", None),
+        (8, r"(<a.*?</a>)( before )(<a.*?</a>)", None),
+        # Notes are numbered in the order of their places.
+        (4, r"(<a.*?</a>)(.*)(<a.*?</a>)", "target-fixed-token-order"),
+        # Fixed texts that touch each other are one text.
+        (6, r"(<code>.*?</code>)()(<code>.*?</code>)", "target-fixed-token-order"),
+        # A fixed text stays in its link.
+        (2, r"(<a r=.[0-9]+.>)()(<code>.*?</code>)", "target-fixed-reference-order"),
+    ],
+)
+def test_links_and_terms_move_where_grammar_needs_it(app, number, order, code):
+    _check_move(MOVING, number, order, code)
+
+
+@pytest.mark.parametrize(
+    ("number", "element", "moves"),
+    [
+        (1, "sup", False),
+        (2, "a", False),
+        (4, "a", False),
+        # A digit in a name or a power does not make it a note.
+        (3, "a", True),
+        (5, "code", True),
+    ],
+)
+def test_only_notes_have_to_keep_their_order(app, number, element, moves):
+    order = rf"(<{element}\b.*?</{element}>)(.*)(<{element}\b.*?</{element}>)"
+    code = None if moves else "target-fixed-token-order"
+    _check_move(NUMBERED, number, order, code)
+
+
+def _check_move(source: str, number: int, order: str, code: str | None) -> None:
+    state = _state(source)
+    blocks = _source_blocks(state[1])
+    results = _results(blocks)
+    row = results[number - 1]
+    moved = re.sub(order, r"\3\2\1", row["content"], count=1)
+    assert moved != row["content"], row["content"]
+    row["content"] = moved
+    assert [error["code"] for error in _errors(blocks, results)] == [code] * bool(code)
+    assert _accepted_by_worker(state, results) is (code is None)
+
+
+@pytest.mark.parametrize(
+    ("number", "was", "now"),
+    [(2, "<strong>", "<u>"), (4, "<em>", ""), (9, '<a r="1">', "")],
+)
+def test_a_refusal_says_which_block_it_is_about(app, number, was, now):
+    state = _state(SOURCE)
+    _project, plan, record, _operation = state
+    results = _results(_source_blocks(plan))
+    row = next(row for row in results[number - 1 :] if was in row["content"])
+    row["content"] = row["content"].replace(was, now, 1)
+    with pytest.raises(BlockContractError) as refused:
+        _execution.normalize_window_response(
+            {"results": results},
+            plan=plan,
+            plan_id=record.id,
+            window=_window(plan),
+            writable_source_contract_version=PLAIN,
+        )
+    assert refused.value.block_number == row["n"]
+
+
+def test_moved_links_and_terms_are_in_the_finished_document(app):
+    state = _state(MOVING)
+    _project, plan, record, _operation = state
+    results = _results(_source_blocks(plan))
+    for row in results[:3]:
+        row["content"] = re.sub(
+            r"^(.*?)(<(code|a|i)\b.*?</\3>)(.*)(<\3\b.*</\3>)",
+            r"\1\5\4\2",
+            row["content"],
+        )
+    candidates = _execution.normalize_window_response(
+        {"results": results},
+        plan=plan,
+        plan_id=record.id,
+        window=_window(plan),
+        writable_source_contract_version=PLAIN,
+    )
+    document = _rendering.render_target_document(
+        plan,
+        record.id,
+        {block.id: found for block, found in zip(plan.blocks, candidates, strict=True)},
+        target_language="en",
+    )
+    checked = _rendering.validate_target_semantic_document(document)
+    assert checked.valid, checked
+    words = re.sub(r"<[^>]+>", "", document)
+    assert "Replace bar with foo in" in words
+    assert "From R town to Berlin." in words
+    assert "The res publica and the mos maiorum." in words
 
 
 @pytest.mark.parametrize(

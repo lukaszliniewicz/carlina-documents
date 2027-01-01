@@ -94,10 +94,38 @@ _BY_PREFIX: tuple[tuple[str, str, str, str], ...] = (
         "html",
         "page-semantic-contract",
         (
-            "The page holds a phrase that model services use for blocked or cut off "
-            "answers, such as 'max tokens' or 'content filter'. Leave out remarks about "
-            "the transcription. If the page prints the phrase, put an empty <span></span> "
-            "inside it."
+            "The answer is a remark about a blocked or cut off answer. Return the page "
+            "itself in main_content and footnotes."
+        ),
+    ),
+    (
+        "source grounding mismatch",
+        "html",
+        "text-layer-mismatch",
+        (
+            "The page has little in common with the text that the PDF holds for it. Check "
+            "that this is the right page and that nothing is missing. If your "
+            "transcription is right, submit it again unchanged."
+        ),
+    ),
+    (
+        "source extraction appears incomplete",
+        "html",
+        "text-layer-incomplete",
+        (
+            "The page is much shorter than the text that the PDF holds for it, and its "
+            "end is missing. Add what is missing. If the page is complete, submit it "
+            "again unchanged."
+        ),
+    ),
+    (
+        "picture without a place",
+        "html",
+        "picture-place",
+        (
+            "The src of every img gives the place of the picture on the page as "
+            "[ymin, xmin, ymax, xmax], with four numbers from 0 to 1000 and not in "
+            "pixels. The second pair is larger than the first."
         ),
     ),
     (

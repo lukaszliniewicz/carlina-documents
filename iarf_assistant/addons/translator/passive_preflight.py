@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import html
 import json
-from collections import Counter
-from collections.abc import Iterator, Mapping
-from typing import Any, cast
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator, Mapping
+from itertools import count
+from typing import Any, NamedTuple, cast
 
 from .block_contract import BlockContractError
 from .block_notes import (
@@ -30,6 +31,7 @@ from .compact_markup import (
     _entity_lexemes,
     parse_compact_fragment,
 )
+from .fixed_places import FixedPlaces, Inline, is_note_mark, same_place
 from .response_flags import block_response_flags
 from .sentence_alignment import _manifest_groups
 from .target_validation import must_stay_filled
@@ -56,6 +58,8 @@ _BLOCK_MODE_PROFILES = {
 _MAX_ERRORS = 20
 # Elements that keep their order and their place around other elements.
 _FIXED = {"a", "br", "wbr"}
+# Here a raised number belongs to the code and not to a note.
+_CODE = {"code", "pre", "samp", "kbd", "var"}
 _VOID = {"br", "img", "hr", "wbr", "input", "area", "base", "embed", "link", "meta", "param", "source", "track", "col"}
 
 
@@ -77,62 +81,98 @@ def _inventory(root: Any, *, marked: bool) -> tuple[Counter, dict[str, str]]:
     return elements, literals
 
 
+class _Element(NamedTuple):
+    """An element with the references of the links around it."""
+
+    node: Any
+    links: tuple[str, ...]
+
+
 def _require_filled_elements(source_root: Any, target_root: Any) -> None:
     """Refuse a link or a note number whose text went elsewhere, as the worker does."""
 
-    target = _elements(target_root)
-    for key, node in _elements(source_root).items():
+    for source, target in _paired_elements(source_root, target_root):
+        node = source.node
         fixed = any((item.text or "").strip() for item in node.iter("lit"))
         if must_stay_filled(
             node.tag, "".join(node.itertext()), fixed_text=fixed
-        ) and not "".join(target[key].itertext()).strip():
+        ) and not "".join(target.node.itertext()).strip():
             raise BlockContractError("target-element-empty")
 
 
-def _elements(root: Any) -> dict[tuple[str, str], Any]:
-    """Name each element by its reference, or by its turn among its kind."""
+def _paired_elements(
+    source_root: Any, target_root: Any
+) -> list[tuple[_Element, _Element]]:
+    """Find the source of each element: by its reference, or by the links around it."""
 
-    found: dict[tuple[str, str], Any] = {}
-    seen: Counter = Counter()
-    for node in root.iter():
-        if node is root or node.tag in {"lit", "sb"}:
+    waiting: dict[tuple[str, str | None], list[_Element]] = defaultdict(list)
+    for element in _elements(source_root):
+        waiting[element.node.tag, element.node.attrib.get("r")].append(element)
+    pairs: list[tuple[_Element, _Element]] = []
+    for element in _elements(target_root):
+        sources = waiting[element.node.tag, element.node.attrib.get("r")]
+        turn = same_place((source.links for source in sources), element.links)
+        pairs.append((sources.pop(turn), element))
+    return pairs
+
+
+def _elements(root: Any, links: tuple[str, ...] = ()) -> Iterator[_Element]:
+    for node in root:
+        if node.tag in {"lit", "sb"}:
             continue
-        reference = node.attrib.get("r")
-        if reference is None:
-            reference = f"#{seen[node.tag]}"
-            seen[node.tag] += 1
-        found[node.tag, reference] = node
-    return found
+        yield _Element(node, links)
+        inside = (*links, node.attrib.get("r", "")) if node.tag in _FIXED else links
+        yield from _elements(node, inside)
 
 
-def _fixed_structure(root: Any) -> tuple[list[tuple[str, ...]], dict[Any, Any]]:
-    """Return the order of links, breaks and literals, and what lies inside links."""
+def _unlinked_notes(root: Any) -> frozenset[str]:
+    """Find the references of <sup r="3"><lit r="4">1</lit></sup>: notes without a link."""
 
-    order: list[tuple[str, ...]] = []
-    scopes: dict[Any, Any] = {}
-    seen: Counter = Counter()
+    in_code = {
+        part for node in root.iter() if node.tag in _CODE for part in node.iter("sup")
+    }
+    return frozenset(
+        node.attrib["r"]
+        for node in root.iter("sup")
+        if "r" in node.attrib
+        and node not in in_code
+        and len(node)
+        and not _own_text(node).strip()
+        and is_note_mark("".join(node.itertext()))
+    )
 
-    def walk(node: Any, links: tuple[str, ...]) -> None:
-        for child in node:
-            if child.tag == "sb":
-                continue
-            reference = child.attrib.get("r", "")
-            if child.tag == "lit":
-                order.append(("lit", reference))
-                continue
-            if child.tag not in _FIXED:
-                # Without a reference, the first <em> stands for the first <em>.
-                name = reference or str(seen[child.tag])
-                seen[child.tag] += not reference
-                scopes[child.tag, bool(reference), name] = links
-                walk(child, links)
-                continue
-            order.append(("open", child.tag, reference))
-            walk(child, (*links, reference))
-            order.append(("close", child.tag, reference))
 
-    walk(root, ())
-    return order, scopes
+def _inline_items(root: Any, notes: frozenset[str]) -> Iterator[Inline]:
+    """Walk through the links, breaks and fixed texts, in reading order."""
+
+    if root.text:
+        yield Inline("text", text=root.text)
+    for child in root:
+        reference = child.attrib.get("r")
+        if child.tag == "lit":
+            yield Inline("fixed", reference, child.text or "")
+        elif child.tag in _VOID:
+            fixed = child.tag in _FIXED
+            yield Inline("break" if fixed else "other", reference or child.tag)
+        elif child.tag != "sb":
+            link = child.tag in _FIXED or (child.tag == "sup" and reference in notes)
+            yield Inline("open" if link else "other", reference)
+            yield from _inline_items(child, notes)
+            yield Inline("close" if link else "other", reference)
+        if child.tail:
+            yield Inline("text", text=child.tail)
+
+
+def _numbered(items: Iterable[Inline]) -> list[Inline]:
+    """Let the first <br> without a reference stand for the first <br>."""
+
+    numbers: dict[Any, Iterator[int]] = defaultdict(count)
+    return [
+        item._replace(name=(item.name, next(numbers[item.name])))
+        if item.role == "break"
+        else item
+        for item in items
+    ]
 
 
 def _own_text(root: Any) -> str:
@@ -253,11 +293,18 @@ def _block(source: Mapping[str, Any], target: Mapping[str, Any], *, marked: bool
         raise BlockContractError("compact-markup-cardinality")
     if literals != expected_literals:
         raise BlockContractError("compact-literal-value")
-    expected_order, expected_scopes = _fixed_structure(source_root)
-    order, scopes = _fixed_structure(target_root)
-    if order != expected_order:
+    notes = _unlinked_notes(source_root)
+    places = FixedPlaces(_numbered(_inline_items(source_root, notes)))
+    target_items = _numbered(_inline_items(target_root, notes))
+    if not places.keeps_order(target_items):
+        raise BlockContractError("target-fixed-token-order")
+    if not places.keeps_links(target_items):
         raise BlockContractError("target-fixed-reference-order")
-    if scopes != expected_scopes:
+    if any(
+        source_element.links != element.links
+        for source_element, element in _paired_elements(source_root, target_root)
+        if element.node.tag not in _FIXED
+    ):
         raise BlockContractError("target-fixed-token-scope")
     _decode_entities(source_root, target_root)
     if _own_text(source_root).strip() and not _own_text(target_root).strip():

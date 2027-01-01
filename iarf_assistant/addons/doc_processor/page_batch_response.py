@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from .extraction_issues import issue_reports_schema, validate_issue_reports
+from .page_problems import page_problem
+
+# A retry packet holds its reasons, so a run keeps the ones that it began with.
+BATCH_FEEDBACK_VERSION = "validation-v2"
+BATCH_FEEDBACK_VERSIONS = frozenset({"validation-v1", BATCH_FEEDBACK_VERSION})
 
 
 class PageBatchValidationError(RuntimeError):
@@ -57,9 +62,12 @@ def batch_validation_reason(
     *,
     allow_blank: bool = False,
     allow_issues: bool = False,
+    feedback_version: str | None = None,
 ) -> str:
     """Project validators to fixed advice without echoing document IDs/text."""
 
+    if feedback_version == BATCH_FEEDBACK_VERSION and diagnostics:
+        return page_problem(diagnostics)[1]["hint"]
     reasons = (
         ("duplicate id=", "Duplicate HTML IDs; assign distinct IDs to distinct elements."),
         ("source extraction appears incomplete", "Incomplete transcription; check the end of the page and omitted passages."),

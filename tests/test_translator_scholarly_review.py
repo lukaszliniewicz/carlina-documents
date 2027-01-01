@@ -319,6 +319,50 @@ def _retry_dossier_payload(block_id: str) -> dict[str, object]:
     }
 
 
+def _reference(url: object, name: str = "r1") -> dict[str, object]:
+    text = dict.fromkeys(("title", "authors"), "A")
+    return {"reference_id": name, "url": url, "locator": None, "note": None, **text}
+
+
+def test_a_reference_may_lead_to_a_page_or_a_section(app):
+    _project, _record, blocks, _owner = _project_and_plan()
+    addresses = [
+        "https://books.google.com/books?id=abc&pg=PA5",
+        "https://en.wikipedia.org/wiki/X#Life",
+        "https://docs.example.org/api#token",
+        "https://example.org/catalogue?key=chapter-12",
+        "https://example.org/hansard?session=118&q=secret+token#:~:text=A%20token",
+        None,
+    ]
+    payload = _retry_dossier_payload(blocks[0].id)
+    payload["references"] = [
+        _reference(url, f"r{number}") for number, url in enumerate(addresses)
+    ]
+    checked = review_service._normalize_dossier_payload(
+        payload, blocks, {block.id for block in blocks}
+    )
+    assert [item["url"] for item in checked["references"]] == addresses
+    payload["references"] = [
+        _reference(None), _reference("https://me:secret@example.org/", "map")
+    ]
+    with pytest.raises(ScholarlyReviewError) as refused:
+        review_service._normalize_dossier_payload(
+            payload, blocks, {block.id for block in blocks}
+        )
+    assert refused.value.code == "dossier-reference-url"
+    assert refused.value.detail.startswith("Reference map: ")
+    assert "secret" not in refused.value.detail
+
+
+@pytest.mark.parametrize(
+    "fragment", ["access_token=abc?x=1", "/page?access_token=abc", "access_token=abc"]
+)
+def test_an_address_gives_no_secret_away_after_its_hash(fragment: str) -> None:
+    with pytest.raises(ScholarlyReviewError) as refused:
+        review_service._reference_url(f"https://example.org/#{fragment}")
+    assert refused.value.code == "dossier-reference-url"
+
+
 def test_mcp_dossier_retries_complete_transaction_after_independent_sqlite_lock(
     app, monkeypatch
 ):
@@ -547,7 +591,10 @@ def test_dossier_standing_decisions_are_capped_and_absent_when_empty(app):
     [
         "https://alice:password@example.test/source",
         "https://example.test/source?token=secret",
-        "https://example.test/source#secret",
+        "https://example.test/source?page=2&X-Amz-Signature=secret",
+        "https://example.test/callback#access_token=secret",
+        "https://example.test/app#/open?api_key=secret",
+        "https://example.test/books?key=" + "Ab3" * 13,
         "https://example.test/source\nmore",
     ],
 )

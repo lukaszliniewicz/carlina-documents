@@ -12,7 +12,7 @@ import html
 import html.entities
 import re
 import xml.etree.ElementTree as ET
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -36,6 +36,7 @@ from .block_notes import (
     notes_allowed_for_block,
     validate_note_candidates,
 )
+from .fixed_places import same_place
 from .target_contract import (
     MAX_LEXICAL_VALUE_BYTES,
     MAX_TARGET_TEXT_BYTES,
@@ -65,6 +66,14 @@ class _ElementDescriptor:
     open_token: ProtectedInlineToken
     close_token: ProtectedInlineToken | None
     local_ref: str | None
+    # The elements of the links around it, from the outside inwards.
+    links: tuple[str, ...]
+
+    @property
+    def is_link(self) -> bool:
+        return (
+            self.close_token is not None and self.open_token.movement_policy == "fixed"
+        )
 
     @property
     def token_ids(self) -> tuple[str, ...]:
@@ -207,15 +216,22 @@ def _layout(block: TranslationBlock) -> _MarkupLayout:
         )
     }
 
-    elements = tuple(
-        _ElementDescriptor(
+    raw_elements.sort(key=lambda item: item[0])
+    elements: list[_ElementDescriptor] = []
+    open_links: list[tuple[int, str]] = []
+    for start, opener, closer in raw_elements:
+        while open_links and open_links[-1][0] < start:
+            open_links.pop()
+        element = _ElementDescriptor(
             tag=opener.tag,
             open_token=opener,
             close_token=closer,
             local_ref=local_refs.get(("element", opener.element_id)),
+            links=tuple(link for _end, link in open_links),
         )
-        for _start, opener, closer in sorted(raw_elements, key=lambda item: item[0])
-    )
+        elements.append(element)
+        if closer is not None and element.is_link:
+            open_links.append((closer.raw_start, opener.element_id))
     token_elements = {
         token_id: descriptor
         for descriptor in elements
@@ -228,7 +244,7 @@ def _layout(block: TranslationBlock) -> _MarkupLayout:
     }
     literal_refs = {slot.id: local_refs[("literal", slot.id)] for slot in literals}
     return _MarkupLayout(
-        elements=elements,
+        elements=tuple(elements),
         token_elements=token_elements,
         referenced_elements=referenced,
         literal_refs=literal_refs,
@@ -874,7 +890,12 @@ def _parts_from_markup(
         for descriptor in active_elements
         if descriptor.local_ref is not None
     }
-    unreferenced: dict[str, deque[_ElementDescriptor]] = defaultdict(deque)
+    unreferenced: dict[str, list[_ElementDescriptor]] = defaultdict(list)
+    open_links = [
+        descriptor.open_token.element_id
+        for descriptor in outer_wrappers
+        if descriptor.is_link
+    ]
     for descriptor in active_elements:
         if descriptor.local_ref is None:
             unreferenced[descriptor.tag].append(descriptor)
@@ -923,7 +944,9 @@ def _parts_from_markup(
                 if allow_target_formatting and node.tag in TARGET_LOCAL_FORMAT_TAGS:
                     return None
                 raise BlockContractError("compact-markup-tag")
-            descriptor = queue.popleft()
+            descriptor = queue.pop(
+                same_place((item.links for item in queue), tuple(open_links))
+            )
         if descriptor.open_token.element_id in used_elements:
             raise BlockContractError("compact-markup-cardinality")
         used_elements.add(descriptor.open_token.element_id)
@@ -979,10 +1002,14 @@ def _parts_from_markup(
             if node.text or list(node):
                 raise BlockContractError("compact-void-content")
             return
+        if descriptor.is_link:
+            open_links.append(descriptor.open_token.element_id)
         append_text(node.text)
         for child in node:
             walk(child)
             append_text(child.tail)
+        if descriptor.is_link:
+            open_links.pop()
         parts.append(TargetTextPart(kind="token", token_id=descriptor.close_token.id))
 
     try:

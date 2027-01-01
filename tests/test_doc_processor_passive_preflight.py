@@ -661,3 +661,28 @@ def test_preflight_rejects_inconsistent_v3_issue_schema():
             "code": "page-batch-request-schema",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("content", "finish_reason", "code"),
+    [
+        ('<p style="color:red">Fine.</p>', "stop", None),
+        ("Plain words.", "stop", None),
+        ("<p>x</p><script>x</script>", "stop", "text-reply-active-content"),
+        ("```html\n<p>x</p>", "stop", "text-reply-invalid"),
+        ({"pages": []}, "stop", "text-reply-invalid"),
+        ("<p>Half a pas", "length", "text-reply-cut-off"),
+    ],
+)
+def test_a_reply_for_a_text_file_is_checked_while_its_agent_can_correct_it(
+    content, finish_reason, code
+):
+    checked = preflight_completion(
+        {"source": "doc_processor.txt_parser", "messages": []},
+        {"content": content, "finish_reason": finish_reason},
+    )
+    assert checked["validated_blocks"] == (0 if code else 1)
+    assert [error["code"] for error in checked["validation_errors"]] == (
+        [code] if code else []
+    )
+    assert all(error["hint"] for error in checked["validation_errors"])

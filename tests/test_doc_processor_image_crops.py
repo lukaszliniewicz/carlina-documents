@@ -1089,3 +1089,75 @@ def test_pdf_parser_resume_materializes_crops_and_collects_original_page(tmp_pat
     finally:
         with app.app_context():
             _cleanup_db()
+
+
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        ("[100, 100, 400, 1014]", [100.0, 100.0, 400.0, 1000.0]),
+        ("[100, 100, 1030, 1000]", [100.0, 100.0, 1000.0, 1000.0]),
+        ("[200, 141, 1500, 1200]", None),
+        ("100,100,400", None),
+        ("[100, 100, 100, 400]", None),
+        ("", None),
+    ],
+)
+def test_a_box_may_overshoot_the_page_a_little(src, expected):
+    assert image_crops.picture_box(src) == expected
+
+
+def test_a_missing_picture_does_not_hide_the_others_from_the_review(tmp_path):
+    app, document_id, _uploads_dir, document_dir, _retained_url = _make_document(
+        tmp_path, include_legacy_image=True
+    )
+
+    def review():
+        return _invoke_route(
+            app, routes.get_completed_image_crops, document_id, method="GET"
+        )
+
+    try:
+        with app.app_context():
+            (document_dir / "legacy-image.png").unlink()
+            result = review()
+            assert _status(result) == 200
+            pages = _body(result)["pages"]
+            assert [
+                [image["img_idx"] for image in page["images"]] for page in pages
+            ] == [[0]]
+            for crop in document_dir.glob("extracted_*.png"):
+                crop.unlink()
+            assert _status(review()) == 409
+
+            # The second picture can be corrected although the first is missing.
+            _write_source_page(document_dir / "legacy-image.png")
+            (page,) = _body(review())["pages"]
+            (image,) = page["images"]
+            assert image["img_idx"] == 1
+            document = db.session.get(ProcessedDocument, document_id)
+            request = {
+                "expected_updated_at": routes._document_revision(document),
+                "pages": [
+                    {
+                        "page_index": page["page_index"],
+                        "images": [{"img_idx": 1, "bbox": [0, 0, 500, 500]}],
+                    }
+                ],
+            }
+            package = routes.__name__.rpartition(".")[0]
+            with patch(f"{package}.knowledge_adapter.sync_processed_document_source"):
+                result = _invoke_route(
+                    app,
+                    routes.update_completed_image_crops,
+                    document_id,
+                    method="PUT",
+                    json=request,
+                )
+            assert _status(result) == 200, _body(result)
+            db.session.refresh(document)
+            first, second = BeautifulSoup(document.output_html, "html.parser")("img")
+            assert "extracted_" in first["src"]
+            assert "legacy-image" not in second["src"]
+    finally:
+        with app.app_context():
+            _cleanup_db()

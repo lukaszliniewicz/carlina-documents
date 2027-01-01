@@ -401,29 +401,27 @@ def test_v8_cannot_put_sentence_markers_inside_void_elements(app):
 
 def test_v8_rejects_the_old_duplicate_alignment_field(app):
     _, plan, record, _ = _state("<html><body><p>One.</p></body></html>")
-    with pytest.raises(BlockContractError, match="sentence-alignment-shape"):
-        normalize_window_response(
-            {
-                "results": [
-                    {
-                        "n": 1,
-                        "content": "One.<sb/>",
-                        "fields": [],
-                        "notes": [],
-                        "alignment": {
-                            "target_sentences": ["One."],
-                            "groups": [{"source": [1], "target": [1]}],
-                        },
-                    }
-                ]
-            },
-            plan=plan,
-            plan_id=record.id,
-            window=_window(plan),
-            writable_source_contract_version=V8,
-            annotation_profile="none",
-            target_language="en",
-        )
+    alignment = {
+        "target_sentences": ["One."],
+        "groups": [{"source": [1], "target": [1]}],
+    }
+    for shape in (alignment, []):
+        answer = {"n": 1, "content": "One.<sb/>", "fields": [], "notes": []}
+        with pytest.raises(BlockContractError, match="sentence-alignment-shape") as refused:
+            _normalize_v8(plan, record, {"results": [{**answer, "alignment": shape}]})
+        assert refused.value.block_number == 1
+
+
+def _normalize_v8(plan, record, value):
+    return normalize_window_response(
+        value,
+        plan=plan,
+        plan_id=record.id,
+        window=_window(plan),
+        writable_source_contract_version=V8,
+        annotation_profile="none",
+        target_language="en",
+    )
 
 
 @pytest.mark.parametrize("text", [

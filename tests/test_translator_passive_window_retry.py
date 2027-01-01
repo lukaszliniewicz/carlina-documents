@@ -125,6 +125,21 @@ def _pending_work_id(execution_id: str, packet: Mapping[str, object]) -> str:
     return pending.value.work_item_id
 
 
+def test_a_retry_names_the_block_if_the_failure_recorded_it():
+    def retry(**recorded: object) -> dict[str, object]:
+        return build_retry_dispatch(
+            attempt_id="second",
+            retry_of_attempt_id="first",
+            dispatch_state="normalization_failed",
+            events=[
+                ("normalization_failed", {"code": "target-element-empty", **recorded})
+            ],
+        )
+
+    assert retry(block=3) == {**retry(), "validation_block": 3}
+    assert "validation_block" not in retry()
+
+
 def test_retry_dispatch_uses_latest_bounded_codes_without_echoing_payloads():
     findings = [f"finding-{index:02}" for index in range(20)]
     findings.extend(["bad code", "finding-after-limit"])

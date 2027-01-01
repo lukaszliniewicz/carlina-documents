@@ -1188,21 +1188,29 @@ def test_page_extraction_gives_up_after_three_invalid_outputs_without_leaking_so
     parser.metrics_lock = threading.Lock()
     parser.metrics = {"semantic_validation_rejections": []}
     source = "private-source-sentinel " * 60
-    unrelated = (
-        "<main_content><p>"
-        + "wireless localization calibration survey protocol network " * 20
-        + "</p></main_content><footnotes></footnotes>"
+    subjects = (
+        "wireless localization calibration survey protocol network ",
+        "orchard harvest cider barrel autumn pruning grafting ",
+        "granite quarry blasting conveyor crusher gravel aggregate ",
     )
-    invalid_response = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content=unrelated),
-                finish_reason="stop",
-            )
-        ]
-    )
+    invalid_responses = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=(
+                            f"<main_content><p>{subject * 20}</p></main_content>"
+                            "<footnotes></footnotes>"
+                        )
+                    ),
+                    finish_reason="stop",
+                )
+            ]
+        )
+        for subject in subjects
+    ]
     parser._completion_with_provider_fallback = MagicMock(
-        side_effect=[invalid_response, invalid_response, invalid_response]
+        side_effect=invalid_responses
     )
     image = MagicMock()
     image.mode = "RGB"

@@ -1029,6 +1029,7 @@ def _ensure_crop_review_metadata_suggestions(
     doc,
     total_pages: int,
     progress_callback=None,
+    should_stop=None,
 ) -> set[int]:
     settings = dict(document.settings or {})
     pdf_options = dict(settings.get("pdf_options", {}) or {})
@@ -1048,6 +1049,7 @@ def _ensure_crop_review_metadata_suggestions(
 
     if not settings.get("document_metadata"):
         from ...core.mcp_completion import passive_execution_context
+        from .parsers.pdf_render_pool import RenderCancelled
         from .pdf_recovery import is_store_conflict
 
         try:
@@ -1061,6 +1063,8 @@ def _ensure_crop_review_metadata_suggestions(
                 LLMService(user_id=document.user_id),
                 settings=settings,
             )
+            # Other books can occupy the renderers for a long time.
+            parser._render_control_callback = should_stop
             pdf_options = parser._normalize_pdf_options()
             first_page_side = (
                 settings.get("crop_boxes", {}).get("first_page_side")
@@ -1116,6 +1120,9 @@ def _ensure_crop_review_metadata_suggestions(
                 mark_stale=False,
             )
             db.session.commit()
+        except RenderCancelled:
+            db.session.rollback()
+            return set()
         except Exception as exc:
             db.session.rollback()
             if passive_execution_context() is not None and is_store_conflict(exc):
@@ -4073,6 +4080,17 @@ def update_completed_image_crops(document_id):
         if not changed_image_indexes:
             return jsonify({"success": True})
 
+        # A picture whose file is missing was not offered, and stays as it is.
+        offered = {image["img_idx"] for group in groups for image in group["images"]}
+        missing = {
+            str(tag.get("src") or "")
+            for index, tag in enumerate(img_tags)
+            if index not in offered
+        }
+        updated_image_crops.update(
+            (src, old_image_crops[src]) for src in missing & set(old_image_crops)
+        )
+
         updated_html = str(soup)
         semantic = canonicalize_document_html(
             updated_html,
@@ -4087,7 +4105,7 @@ def update_completed_image_crops(document_id):
             str(tag.get("src") or "")
             for tag in BeautifulSoup(semantic.html, "html.parser").find_all("img")
         }
-        if canonical_sources != set(updated_image_crops):
+        if canonical_sources != set(updated_image_crops) | missing:
             db.session.rollback()
             return jsonify({"error": "Updated image crops failed semantic validation."}), 409
         markdown = html_to_markdown_on_the_fly(semantic.html)

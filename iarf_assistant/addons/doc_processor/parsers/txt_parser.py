@@ -3,11 +3,14 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
 from bs4 import BeautifulSoup
+
+from carlina.core.semantic_html import SEMANTIC_DROP_CONTENT_TAGS
 
 from ..reasoning_snapshot import (
     REASONING_SNAPSHOT_KEY,
@@ -84,6 +87,9 @@ _ALLOWED_TAGS = frozenset(
         "p",
         "pre",
         "q",
+        "rp",
+        "rt",
+        "ruby",
         "s",
         "samp",
         "section",
@@ -110,6 +116,15 @@ _ALLOWED_TAGS = frozenset(
         "head",
     }
 )
+# What runs, loads or asks for something. Any other unknown element only loses its
+# tags, because its text belongs to the document.
+_ACTIVE_TAGS = SEMANTIC_DROP_CONTENT_TAGS | {
+    "applet",
+    "frame",
+    "frameset",
+    "img",
+    "meta",
+}
 _GLOBAL_ATTRIBUTES = frozenset(
     {
         "aria-describedby",
@@ -167,16 +182,33 @@ class TxtParserError(RuntimeError):
     """Raised when a TXT/CSV model conversion cannot produce a complete book."""
 
 
-class _UnsafeChunkError(TxtParserError):
-    """A model response contains unsafe HTML and must not be retried blindly."""
+class _ReplyError(TxtParserError):
+    """A reply that cannot become part of the document."""
+
+    code = "text-reply-invalid"
+    hint = "Return the whole passage as HTML, without a code fence around it."
 
 
-class _InvalidChunkError(TxtParserError):
+class _UnsafeChunkError(_ReplyError):
+    """A model response contains unsafe HTML."""
+
+    code = "text-reply-active-content"
+    hint = (
+        "Use only elements for text, such as headings, paragraphs, lists and tables. "
+        "Leave out pictures, scripts, forms and links that run a script. If the text "
+        "prints a tag, write &lt; and &gt;."
+    )
+
+
+class _InvalidChunkError(_ReplyError):
     """A model response is empty or otherwise not an HTML fragment."""
 
 
-class _TerminalModelError(TxtParserError):
+class _TerminalModelError(_ReplyError):
     """The provider stopped for a terminal safety, truncation, or policy reason."""
+
+    code = "text-reply-cut-off"
+    hint = "The answer was cut off or blocked. Submit the complete passage."
 
     def __init__(self, finish_reason: str):
         self.finish_reason = finish_reason
@@ -210,6 +242,19 @@ class _TxtChunk:
     @property
     def line_count(self) -> int:
         return len(self.lines)
+
+
+def reply_problem(response: Mapping[str, object]) -> dict[str, str] | None:
+    """Return the code and advice for a reply that the document could not use."""
+
+    content = response.get("content")
+    try:
+        TxtParser.checked_reply(
+            content if isinstance(content, str) else "", response.get("finish_reason")
+        )
+    except _ReplyError as exc:
+        return {"code": exc.code, "hint": exc.hint}
+    return None
 
 
 class TxtParser:
@@ -643,19 +688,19 @@ class TxtParser:
         soup = BeautifulSoup(cleaned, "html.parser")
         for tag in soup.find_all(True):
             tag_name = str(tag.name or "").casefold()
+            if tag_name in _ACTIVE_TAGS:
+                raise _UnsafeChunkError(f"Model returned active HTML tag <{tag_name}>.")
             if tag_name not in _ALLOWED_TAGS:
-                raise _UnsafeChunkError(
-                    f"Model returned unsupported or active HTML tag <{tag_name}>."
-                )
+                tag.unwrap()
+                continue
             allowed_attributes = _GLOBAL_ATTRIBUTES | _TAG_ATTRIBUTES.get(
                 tag_name, frozenset()
             )
-            for attr_name, attr_value in tag.attrs.items():
+            for attr_name, attr_value in list(tag.attrs.items()):
                 lowered = str(attr_name).casefold()
                 if lowered not in allowed_attributes:
-                    raise _UnsafeChunkError(
-                        f"Model returned unsupported HTML attribute on <{tag_name}>."
-                    )
+                    del tag.attrs[attr_name]
+                    continue
                 value = (
                     " ".join(str(item) for item in attr_value)
                     if isinstance(attr_value, list)
@@ -675,9 +720,8 @@ class TxtParser:
                 if lowered in {"lang", "xml:lang"} and not _SAFE_LANG_RE.fullmatch(
                     value.strip()
                 ):
-                    raise _UnsafeChunkError(
-                        "Model returned an invalid language attribute."
-                    )
+                    del tag.attrs[attr_name]
+                    continue
                 if lowered not in {"href", "src", "cite"}:
                     continue
                 value_lowered = value.strip().casefold()
@@ -701,6 +745,18 @@ class TxtParser:
         if not normalized:
             raise _InvalidChunkError("Model returned an empty TXT/CSV HTML fragment.")
         return normalized
+
+    @classmethod
+    def checked_reply(cls, content: str, finish_reason: object) -> str:
+        """Return a reply as a part of the document, or raise what is wrong with it."""
+
+        terminal_reason = cls._terminal_finish_reason(finish_reason)
+        if terminal_reason:
+            raise _TerminalModelError(terminal_reason)
+        # A book may print this word, but not without a single element around it.
+        if "content_filter" in content.casefold() and "<" not in content:
+            raise _UnsafeChunkError("Model blocked a TXT/CSV chunk with a safety filter.")
+        return cls._normalize_chunk_html(content)
 
     def _call_chunk(self, prompt: str, model: str | None, chunk_index: int) -> str:
         max_retries = self._setting_int(
@@ -740,18 +796,24 @@ class TxtParser:
                     ),
                 )
                 self._record_response_metrics(response)
-                finish_reason = self._response_finish_reason(response)
-                terminal_reason = self._terminal_finish_reason(finish_reason)
-                if terminal_reason:
-                    raise _TerminalModelError(terminal_reason)
-                content = self._extract_content(response)
-                if "content_filter" in content.casefold():
-                    raise _UnsafeChunkError(
-                        f"Model blocked TXT/CSV chunk {chunk_index} with a safety filter."
-                    )
-                return self._normalize_chunk_html(content)
-            except _UnsafeChunkError, _InvalidChunkError, _TerminalModelError:
+                return self.checked_reply(
+                    self._extract_content(response),
+                    self._response_finish_reason(response),
+                )
+            except _TerminalModelError:
                 raise
+            except _ReplyError as exc:
+                # One bad reply is no reason to lose the chunks before it.
+                if attempt >= max_retries - 1:
+                    raise
+                self.metrics["chunk_retries"] += 1
+                logger.warning(
+                    "Unusable TXT/CSV reply on chunk %s attempt %s/%s; reason_category=%s",
+                    chunk_index,
+                    attempt + 1,
+                    max_retries,
+                    self._reason_category(exc),
+                )
             except Exception as exc:
                 if not self._retryable(exc):
                     raise TxtParserError(

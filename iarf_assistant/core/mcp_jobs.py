@@ -3001,11 +3001,29 @@ def _encode_native_json_content(value: dict[str, Any] | list[Any]) -> str:
     return encoded.decode("utf-8")
 
 
+def _without_absent_fields(response: dict[str, Any]) -> dict[str, Any]:
+    """Leave out the fields that a client writes although they hold nothing.
+
+    Without tool calls, an empty answer stays, because it is a mistake.
+    """
+
+    present = dict(response)
+    if "tool_calls" in present and present["tool_calls"] in (None, []):
+        del present["tool_calls"]
+    content = present.get("content")
+    if "tool_calls" in present and (
+        content is None or (isinstance(content, str) and not content.strip())
+    ):
+        present.pop("content", None)
+    return present
+
+
 def _normalize_structured_content_for_duplicate(value: Any) -> Any:
-    """Normalize only native structured content for idempotency comparison."""
+    """Normalize a repeated answer as the accepted one was, to compare them."""
 
     if not isinstance(value, dict):
         return value
+    value = _without_absent_fields(value)
     content = value.get("content")
     if not isinstance(content, (dict, list)):
         return value
@@ -3242,6 +3260,9 @@ def validate_response(response: Any, request_json: Mapping[str, Any] | None = No
         )
 
     normalized: dict[str, Any] = {}
+    # OpenAI-compatible clients commonly serialize an absent optional field as
+    # null or an empty list. What remains is validated strictly.
+    response = _without_absent_fields(response)
     content = response.get("content")
     has_content = "content" in response
     content_instance: Any = None
@@ -3268,13 +3289,8 @@ def validate_response(response: Any, request_json: Mapping[str, Any] | None = No
                 raise _response_wrapper_error() from exc
         else:
             raise _content_type_error(response_format_type)
-    tool_calls = response.get("tool_calls")
-    # OpenAI-compatible clients commonly serialize an absent optional field as
-    # null or an empty list. Those wire shapes are semantically equivalent to
-    # omission, so accept and canonicalize them away. Non-empty values remain
-    # strictly validated below.
-    if "tool_calls" in response and tool_calls not in (None, []):
-        normalized["tool_calls"] = _validate_tool_calls(tool_calls)
+    if "tool_calls" in response:
+        normalized["tool_calls"] = _validate_tool_calls(response["tool_calls"])
     if not normalized.get("content") and not normalized.get("tool_calls"):
         if structured_response and not has_content:
             raise _missing_content_error(

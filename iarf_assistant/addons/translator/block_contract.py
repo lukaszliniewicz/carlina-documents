@@ -112,6 +112,8 @@ _COVERAGE_KINDS = frozenset({"text", "entity", "attribute", "break"})
 class BlockContractError(ValueError):
     """A bounded, non-content-bearing block-contract failure."""
 
+    block_number: int | None = None
+
     def __init__(self, code: str):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,95}", code):
             code = "block-contract-invalid"

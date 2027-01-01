@@ -9,6 +9,7 @@ import statistics
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
@@ -75,6 +76,8 @@ from ..page_selection import (
     parse_page_range,
 )
 from ..page_batch_response import (
+    BATCH_FEEDBACK_VERSION,
+    BATCH_FEEDBACK_VERSIONS,
     PageBatchValidationError,
     batch_validation_reason,
     page_batch_response_schema,
@@ -139,16 +142,22 @@ from .semantic_validation import (
     LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_SETTING,
     MARKUP_VOCABULARY_POLICY_VERSION,
+    PICTURE_PLACE_POLICY_VERSION,
     extraction_note_input_contract,
     extraction_note_input_enabled,
     literal_text_enabled,
     markup_vocabulary_enabled,
     page_join_policy_enabled,
+    picture_places_required,
     validate_evaluator_replacement,
-    validate_extraction_grounding,
     validate_extraction_note_input,
     validate_model_response_content,
     validate_normalized_page_output,
+)
+from .text_layer import (
+    TEXT_LAYER_DIFFERENCES,
+    same_transcription,
+    validate_extraction_grounding,
 )
 
 logger = logging.getLogger(__name__)
@@ -292,6 +301,8 @@ class _RetryablePageModelOutputError(ValueError):
         self.stage = stage
         self.diagnostics = diagnostics
         self.page_number = page_number
+        # What is wrong with further pages of the same answer.
+        self.others: tuple[_RetryablePageModelOutputError, ...] = ()
         super().__init__(f"{stage} validation failed")
 
 
@@ -487,6 +498,7 @@ class PdfParser(PdfImageRenderer):
         self.state = state or {}
         self.extraction_issues_by_page: dict[int, list[dict]] = {}
         self.image_crop_sources: dict[str, dict] = {}
+        self.unplaced_pictures: list[int] = []
         self.assembly_inputs: dict[str, object] | None = None
 
         self.base_uploads_dir = uploads_root()
@@ -593,6 +605,9 @@ class PdfParser(PdfImageRenderer):
                 saved_metrics.get("boundary_forced_separates", 0) or 0
             ),
             "failed_pages": list(saved_metrics.get("failed_pages", []) or []),
+            TEXT_LAYER_DIFFERENCES: list(
+                saved_metrics.get(TEXT_LAYER_DIFFERENCES, []) or []
+            ),
             "semantic_validation_rejections": list(
                 saved_metrics.get("semantic_validation_rejections", []) or []
             )[-MAX_SEMANTIC_VALIDATION_REJECTIONS:],
@@ -3849,6 +3864,7 @@ class PdfParser(PdfImageRenderer):
         self._copy_debug_image(png_path, f"extraction_page_{page_number}.png")
         max_retries = 3
         harden_output_retry = False
+        doubted: dict[int, str] = {}
         for attempt in range(max_retries):
             messages = messages_for_attempt(harden_output_retry)
             try:
@@ -3885,7 +3901,7 @@ class PdfParser(PdfImageRenderer):
                     else ""
                 )
                 return self._validate_page_model_content(
-                    content, finish_reason, page_number, source_text
+                    content, finish_reason, page_number, source_text, doubted=doubted
                 )
             except Exception as exc:
                 err_str = str(exc).lower()
@@ -3985,7 +4001,14 @@ class PdfParser(PdfImageRenderer):
         *,
         allow_blank: bool = False,
         declared_blank: bool = False,
+        doubted: dict[int, str] | None = None,
     ) -> str:
+        """Return the page in its stored form, or raise what is wrong with it.
+
+        ``doubted`` holds the answers that differ from the text layer. The same
+        answer given twice is accepted and listed for a person to compare.
+        """
+
         strict_note_input = extraction_note_input_enabled(self.settings)
         strict_vocabulary = markup_vocabulary_enabled(self.settings)
         literal_text = literal_text_enabled(self.settings)
@@ -3997,6 +4020,7 @@ class PdfParser(PdfImageRenderer):
                 strict_note_input=strict_note_input,
                 strict_vocabulary=strict_vocabulary,
                 literal_text=literal_text,
+                strict_pictures=picture_places_required(self.settings),
             )
             if not declaration.valid:
                 model_response_failure = bool(
@@ -4054,23 +4078,42 @@ class PdfParser(PdfImageRenderer):
                     "semantic_contract", normalized_validation.diagnostics, page_number
                 )
 
+        differs = False
         if not (allow_blank and declared_blank):
             grounding_validation = validate_extraction_grounding(
                 source_text,
                 normalized,
-                allow_expected_source_omissions=bool(
+                allow_expected_source_omissions=source_toc_omitted
+                or bool(
                     self.settings.get("pdf_options", {}).get("ignore_footnotes", False)
                 ),
                 allow_empty_output=source_toc_omitted,
             )
-            if not grounding_validation.valid:
-                self._record_semantic_validation_rejection(
-                    page_number, "page_source_grounding", grounding_validation.diagnostics
-                )
-                raise _RetryablePageModelOutputError(
-                    "source_grounding", grounding_validation.diagnostics, page_number
-                )
+            differs = not grounding_validation.valid
+            if differs:
+                earlier = (doubted or {}).get(page_number)
+                if earlier is None or not same_transcription(earlier, normalized):
+                    if doubted is not None:
+                        doubted[page_number] = normalized
+                    self._record_semantic_validation_rejection(
+                        page_number,
+                        "page_source_grounding",
+                        grounding_validation.diagnostics,
+                    )
+                    raise _RetryablePageModelOutputError(
+                        "source_grounding", grounding_validation.diagnostics, page_number
+                    )
+        self._note_text_layer_difference(page_number, differs)
         return normalized
+
+    def _note_text_layer_difference(self, page_number: int, differs: bool) -> None:
+        """Keep the pages that a person should compare with the source."""
+
+        with self.metrics_lock:
+            pages = set(self.metrics.get(TEXT_LAYER_DIFFERENCES, ()))
+            (pages.add if differs else pages.discard)(page_number)
+            if pages or TEXT_LAYER_DIFFERENCES in self.metrics:
+                self.metrics[TEXT_LAYER_DIFFERENCES] = sorted(pages)
 
     def _record_batch_phase_time(self, stage: str, started: float) -> None:
         elapsed = max(0.0, time.perf_counter() - started)
@@ -4175,7 +4218,36 @@ class PdfParser(PdfImageRenderer):
         # Retry a rejected *whole* response, retaining its page identity and
         # atomic publication. Passive replay consumes already accepted calls.
         feedback = None
-        detailed_feedback = self.settings.get("mcp_batch_feedback") == "validation-v1"
+        feedback_version = self.settings.get("mcp_batch_feedback")
+        detailed_feedback = feedback_version in BATCH_FEEDBACK_VERSIONS
+        doubted: dict[int, str] = {}
+
+        def check(pages, finish_reason, doubted):
+            validated, refusals = {}, []
+            for number, page in pages.items():
+                try:
+                    validated[number - 1] = self._validate_page_model_content(
+                        page.html,
+                        finish_reason,
+                        number,
+                        rendered_pages[number - 1][1],
+                        allow_blank=allow_blank,
+                        declared_blank=page.blank,
+                        doubted=doubted,
+                    )
+                except _RetryablePageModelOutputError as refusal:
+                    refusals.append(refusal)
+            return validated, refusals
+
+        def reason_for(stage: str, diagnostics: Sequence[str]) -> str:
+            return batch_validation_reason(
+                stage,
+                diagnostics,
+                allow_blank=allow_blank,
+                allow_issues=allow_issues,
+                feedback_version=feedback_version,
+            )
+
         attempt = -1
         while True:
             attempt += 1
@@ -4231,17 +4303,15 @@ class PdfParser(PdfImageRenderer):
                     allow_blank=allow_blank,
                     allow_issues=allow_issues,
                 )
-                validated = {
-                    number - 1: self._validate_page_model_content(
-                        page.html,
-                        getattr(choice, "finish_reason", ""),
-                        number,
-                        rendered_pages[number - 1][1],
-                        allow_blank=allow_blank,
-                        declared_blank=page.blank,
-                    )
-                    for number, page in pages.items()
-                }
+                finish_reason = getattr(choice, "finish_reason", "")
+                validated, refusals = check(pages, finish_reason, doubted)
+                if refusals and feedback_version != BATCH_FEEDBACK_VERSION:
+                    # The next packet of an older run may exist already. It names
+                    # the first page in doubt, whether or not that is settled now.
+                    refusals = check(pages, finish_reason, None)[1]
+                if refusals:
+                    refusals[0].others = tuple(refusals[1:])
+                    raise refusals[0]
                 # Page-local validity cannot establish continuity. Exercise the
                 # same join as final publication before accepting this batch.
                 join_numbers = list(page_numbers)
@@ -4285,16 +4355,22 @@ class PdfParser(PdfImageRenderer):
                     "end_page": page_numbers[-1],
                     "page": page_number,
                     "stage": stage,
-                    "reason": batch_validation_reason(
-                        stage,
-                        getattr(exc, "diagnostics", ()),
-                        allow_blank=allow_blank,
-                        allow_issues=allow_issues,
-                    ),
+                    "reason": reason_for(stage, getattr(exc, "diagnostics", ())),
                     "attempt": attempt + 1,
                     # Part of the next packet, so it may not depend on a resume.
                     "max_attempts": BATCH_ATTEMPTS * (attempt // BATCH_ATTEMPTS + 1),
                 }
+                if feedback_version == BATCH_FEEDBACK_VERSION and (
+                    others := getattr(exc, "others", ())
+                ):
+                    feedback["other_pages"] = [
+                        {
+                            "page": other.page_number,
+                            "stage": other.stage,
+                            "reason": reason_for(other.stage, other.diagnostics),
+                        }
+                        for other in others
+                    ]
                 if isinstance(exc, ListContinuationError):
                     feedback.update(
                         reason=exc.reason_code,
@@ -4372,6 +4448,8 @@ class PdfParser(PdfImageRenderer):
                     MARKUP_VOCABULARY_POLICY_VERSION
                 ):
                     dispatch["markup_vocabulary"] = MARKUP_VOCABULARY_POLICY_VERSION
+                if picture_places_required(self.settings):
+                    dispatch["picture_places"] = PICTURE_PLACE_POLICY_VERSION
                 if self.settings.get(LITERAL_TEXT_POLICY_SETTING) == (
                     LITERAL_TEXT_POLICY_VERSION
                 ):
@@ -4576,6 +4654,8 @@ class PdfParser(PdfImageRenderer):
                     MARKUP_VOCABULARY_POLICY_VERSION
                 ):
                     dispatch["markup_vocabulary"] = MARKUP_VOCABULARY_POLICY_VERSION
+                if picture_places_required(self.settings):
+                    dispatch["picture_places"] = PICTURE_PLACE_POLICY_VERSION
                 if self.settings.get(LITERAL_TEXT_POLICY_SETTING) == (
                     LITERAL_TEXT_POLICY_VERSION
                 ):
@@ -5634,6 +5714,7 @@ class PdfParser(PdfImageRenderer):
                         self.web_path_prefix,
                         page_index=index,
                         crop_sources=self.image_crop_sources,
+                        unplaced=self.unplaced_pictures,
                     )
 
             assembly_report = AssemblyReport()
@@ -5735,6 +5816,7 @@ class PdfParser(PdfImageRenderer):
                     self.web_path_prefix,
                     page_index=idx,
                     crop_sources=self.image_crop_sources,
+                    unplaced=self.unplaced_pictures,
                     **({"required": True} if recovered else {}),
                 )
         finally:

@@ -60,6 +60,7 @@ from .knowledge_adapter import ensure_processed_document_source
 from .mcp_settings import DocumentSettings, document_settings_to_dict
 from .metadata_service import initialize_document_metadata
 from .models import ProcessedDocument
+from .page_batch_response import BATCH_FEEDBACK_VERSION
 from .page_selection import (
     PageSelectionError,
     checked_page_range,
@@ -74,6 +75,8 @@ from .parsers.semantic_validation import (
     LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_SETTING,
     MARKUP_VOCABULARY_POLICY_VERSION,
+    PICTURE_PLACE_POLICY_SETTING,
+    PICTURE_PLACE_POLICY_VERSION,
     PAGE_JOIN_POLICY_SETTING,
     PAGE_JOIN_POLICY_VERSION,
     TABLE_CONTINUATION_POLICY_SETTING,
@@ -1362,7 +1365,7 @@ class DocProcessorMcpService:
                 settings["mcp_page_batch_protocol"] = "carlina.pdf-page-batch.v1"
                 settings["mcp_page_blank_policy"] = "agent-declared-v1"
                 settings["mcp_image_transport"] = "png-2000-v1"
-                settings["mcp_batch_feedback"] = "validation-v1"
+                settings["mcp_batch_feedback"] = BATCH_FEEDBACK_VERSION
                 settings["mcp_metadata_policy"] = "budgeted-v1"
                 settings["mcp_semantic_structure_policy"] = "lists-diagrams-v1"
                 settings["mcp_image_accessibility_policy"] = "image-descriptions-v1"
@@ -1371,6 +1374,7 @@ class DocProcessorMcpService:
                 settings["mcp_cover_candidate_policy"] = "pdf-page-v1"
                 settings["mcp_extraction_issues_policy"] = "issues-v1"
                 settings[MARKUP_VOCABULARY_POLICY_SETTING] = MARKUP_VOCABULARY_POLICY_VERSION
+                settings[PICTURE_PLACE_POLICY_SETTING] = PICTURE_PLACE_POLICY_VERSION
                 settings[TABLE_CONTINUATION_POLICY_SETTING] = TABLE_CONTINUATION_POLICY_VERSION
                 settings[PAGE_JOIN_POLICY_SETTING] = PAGE_JOIN_POLICY_VERSION
                 settings[LITERAL_TEXT_POLICY_SETTING] = LITERAL_TEXT_POLICY_VERSION
@@ -1400,6 +1404,7 @@ class DocProcessorMcpService:
             settings.pop("mcp_cover_candidate_policy", None)
             settings.pop("mcp_extraction_issues_policy", None)
             settings.pop(MARKUP_VOCABULARY_POLICY_SETTING, None)
+            settings.pop(PICTURE_PLACE_POLICY_SETTING, None)
             settings.pop(TABLE_CONTINUATION_POLICY_SETTING, None)
             settings.pop(PAGE_JOIN_POLICY_SETTING, None)
             settings.pop(LITERAL_TEXT_POLICY_SETTING, None)

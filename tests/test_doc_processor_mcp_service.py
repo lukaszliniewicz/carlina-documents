@@ -351,7 +351,7 @@ def test_real_pdf_import_configure_and_passive_start_skips_initial_crop(app, tmp
         assert stored.settings["mcp_extraction_issues_policy"] == "issues-v1"
         assert stored.settings["mcp_extraction_input_policy"] == "footnotes-v1"
         assert "mcp_metadata_complete" not in stored.settings
-        assert stored.settings["mcp_batch_feedback"] == "validation-v1"
+        assert stored.settings["mcp_batch_feedback"] == "validation-v2"
 
 
 def test_partial_pdf_restart_requires_explicit_discard_and_reports_checkpoint(app, tmp_path):

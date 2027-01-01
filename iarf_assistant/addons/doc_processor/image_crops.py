@@ -27,6 +27,8 @@ _BBOX_RE = re.compile(
 )
 _SOURCE_IMAGE_NAME_RE = re.compile(r"image_source_[0-9a-f]{64}\.png\Z")
 _COPY_CHUNK_SIZE = 1024 * 1024
+_WHOLE_PAGE = (0.0, 0.0, 1000.0, 1000.0)
+_MAX_OVERSHOOT = 1030
 _MAX_REVIEW_IMAGES_PER_GROUP = 500
 _MAX_REVIEW_CAPTION_LENGTH = 2_000
 # A figure may not stand inside these, so a caption added to an image in one of
@@ -101,7 +103,9 @@ def normalize_bbox(
     return coordinates
 
 
-def _bbox_from_src(src: str) -> list[float] | None:
+def picture_box(src: str) -> list[float] | None:
+    """Read the place of a picture on its page, or None if it names no area."""
+
     match = _BBOX_RE.search(src)
     if not match:
         return None
@@ -111,6 +115,11 @@ def _bbox_from_src(src: str) -> list[float] | None:
         return None
     if all(item <= 1.0 for item in coordinates):
         coordinates = [item * 1000 for item in coordinates]
+    # Models overshoot the edge of the page a little. Much larger numbers count
+    # something else, such as pixels.
+    coordinates = [
+        1000.0 if 1000 < item <= _MAX_OVERSHOOT else item for item in coordinates
+    ]
     # Historical extraction sorted reversed values before cropping. Preserve that
     # behavior while rejecting non-finite and out-of-contract model coordinates.
     ymin, ymax = sorted((coordinates[0], coordinates[2]))
@@ -127,6 +136,24 @@ def _pixel_box(bbox: list[float], width: int, height: int) -> tuple[int, int, in
     if right <= left or bottom <= top:
         raise ImageCropError("Image crop has no area.")
     return left, top, right, bottom
+
+
+def _has_area(bbox: list[float], page_size: tuple[int, int]) -> bool:
+    try:
+        _pixel_box(bbox, *page_size)
+    except ImageCropError:
+        return False
+    return True
+
+
+def _page_size(png_path: Path) -> tuple[int, int]:
+    """Return the pixels of a page, or the units of a box if it is unreadable."""
+
+    try:
+        with Image.open(png_path) as page:
+            return page.size
+    except OSError, ValueError:
+        return 1000, 1000
 
 
 def _regular_file(path: Path) -> bool:
@@ -241,17 +268,20 @@ def process_extracted_images(
     page_index: int | None = None,
     crop_sources: MutableMapping[str, ImageRecord] | None = None,
     required: bool = False,
+    unplaced: list[int] | None = None,
 ) -> str:
     """Crop model boxes from a rendered page and optionally retain provenance.
 
     A picture that could not be stored keeps its box, unless it is `required`:
-    then the error is raised, so that the caller can try again. A box without
-    an area never becomes a picture and is no reason to fail.
+    then the error is raised, so that the caller can try again. Without a usable
+    box the whole page stands in for the picture, and `unplaced` gets the number
+    of the page, because somebody has to set the borders.
     """
 
     soup = BeautifulSoup(html_content, "html.parser")
     try:
         with Image.open(png_path) as source_image:
+            page_size = source_image.size
             source_image.verify()
     except (OSError, ValueError, SyntaxError) as exc:
         logger.warning(
@@ -265,13 +295,15 @@ def process_extracted_images(
     source_attempted = False
     for img in soup.find_all("img"):
         src = str(img.get("src") or "")
-        if not src:
+        bbox = picture_box(src)
+        if bbox is None and "/" in src:
+            # An address, such as that of a picture that was cut out before.
             continue
         if crop_sources is not None and source_attempted and source_url is None:
             continue
-        bbox = _bbox_from_src(src)
-        if bbox is None:
-            continue
+        placed = bbox is not None and _has_area(bbox, page_size)
+        if bbox is None or not placed:
+            bbox = list(_WHOLE_PAGE)
         try:
             crop_url = crop_image_file(png_path, bbox, output_folder, web_path_prefix)
         except ImageCropError as exc:
@@ -303,6 +335,8 @@ def process_extracted_images(
                 )
             continue
         img["src"] = crop_url
+        if unplaced is not None and page_index is not None and not placed:
+            unplaced.append(page_index + 1)
         if crop_sources is not None and source_url is not None:
             crop_sources[crop_url] = {
                 "source_url": source_url,
@@ -312,16 +346,16 @@ def process_extracted_images(
     return str(soup)
 
 
-def _review_coordinates(img: Tag) -> list[float] | None:
+def _review_coordinates(
+    img: Tag, page_size: tuple[int, int] = (1000, 1000)
+) -> list[float] | None:
     """Read the page box of an image that has not been cropped yet."""
 
-    bbox_match = _BBOX_RE.findall(str(img.get("src") or ""))
-    if not bbox_match:
+    src = str(img.get("src") or "")
+    bbox = picture_box(src)
+    if bbox is None and "/" in src:
         return None
-    coordinates = list(map(float, bbox_match[0]))
-    if all(value <= 1.0 for value in coordinates):
-        coordinates = [value * 1000 for value in coordinates]
-    return coordinates
+    return bbox if bbox and _has_area(bbox, page_size) else list(_WHOLE_PAGE)
 
 
 def _figure_caption(figure: Tag | None) -> Tag | None:
@@ -346,14 +380,23 @@ def build_page_image_payload(
     pages_data: list[ImageRecord] = []
     uploads_root = Path(uploads_dir)
     for index, html_content in enumerate(html_parts):
-        if html_content is None:
+        png_path = png_paths[index] if index < len(png_paths) else None
+        if html_content is None or not png_path:
             continue
+        local_png = Path(png_path)
+        if not local_png.exists():
+            continue
+        try:
+            relative_png = local_png.relative_to(uploads_root)
+        except ValueError:
+            continue
+        page_size = _page_size(local_png)
         soup = BeautifulSoup(html_content, "html.parser")
         page_images: list[ImageRecord] = []
         images = soup.find_all("img")
         figures = soup.find_all("figure")
         for img_idx, img in enumerate(images):
-            coordinates = _review_coordinates(img)
+            coordinates = _review_coordinates(img, page_size)
             if coordinates is None:
                 continue
             figure = img.find_parent("figure")
@@ -370,17 +413,7 @@ def build_page_image_payload(
                 }
             )
 
-        if not page_images or index >= len(png_paths):
-            continue
-        png_path = png_paths[index]
-        if not png_path:
-            continue
-        local_png = Path(png_path)
-        if not local_png.exists():
-            continue
-        try:
-            relative_png = local_png.relative_to(uploads_root)
-        except ValueError:
+        if not page_images:
             continue
         pages_data.append(
             {
@@ -765,7 +798,11 @@ def build_completed_image_groups(
     owner_id: int | str,
     document_dir: str | Path,
 ) -> list[ImageRecord]:
-    """Build server-owned source groups for completed-document crop review."""
+    """Build server-owned source groups for completed-document crop review.
+
+    A picture whose file is missing is left out, so that the others can be
+    corrected. Each keeps its position in the document as `img_idx`.
+    """
 
     uploads_root = Path(uploads_dir).resolve()
     source_dir = Path(document_dir).resolve(strict=True)
@@ -774,6 +811,7 @@ def build_completed_image_groups(
     )
     soup = BeautifulSoup(html_content, "html.parser")
     groups: list[ImageRecord] = []
+    missing = False
     by_source: dict[tuple[str, int | None], ImageRecord] = {}
 
     for img_idx, img in enumerate(soup.find_all("img")):
@@ -784,7 +822,8 @@ def build_completed_image_groups(
             document_dir=source_dir,
         )
         if current is None or not _is_readable_image(current[0]):
-            raise ImageCropError("A document image is unavailable.")
+            missing = True
+            continue
 
         _current_path, current_url = current
         entry: Any = metadata.get(str(img.get("src") or ""))
@@ -867,6 +906,8 @@ def build_completed_image_groups(
                 "keep": True,
             }
         )
+    if missing and not groups:
+        raise ImageCropError("A document image is unavailable.")
     return groups
 
 

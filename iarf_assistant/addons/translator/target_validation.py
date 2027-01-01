@@ -16,6 +16,7 @@ from .block_contract import (
     canonical_json,
     sha256_text,
 )
+from .fixed_places import FixedPlaces, Inline
 from .source_indexes import plan_block
 from .target_contract import (
     TARGET_BLOCK_VALIDATOR_VERSION,
@@ -104,19 +105,6 @@ def _validate_token_nesting(
     ):
         _finding(codes, "target-token-cardinality")
         return
-    fixed_expected = [
-        token_id
-        for token_id in _source_token_order(block)
-        if tokens[token_id].movement_policy == "fixed"
-    ]
-    fixed_observed = [
-        token_id
-        for token_id in observed
-        if token_id is not None and tokens[token_id].movement_policy == "fixed"
-    ]
-    if fixed_observed != fixed_expected:
-        _finding(codes, "target-fixed-token-order")
-
     source_scopes = _fixed_token_scopes(tokens, _source_token_order(block))
     stack: list[str] = []
     for token_id in observed:
@@ -221,62 +209,46 @@ def _validate_literal_policy(
 ) -> None:
     """Require an exact, non-model-writable literal-slot reference once."""
 
-    expected = [
-        slot.id
-        for slot in sorted(
-            literal_reference_slots(block),
-            key=lambda item: (item.raw_start, item.raw_end, item.id),
-        )
-    ]
-    observed = [
-        part.literal_slot_id for part in candidate.parts if part.kind == "literal"
-    ]
+    expected = sorted(slot.id for slot in literal_reference_slots(block))
+    observed = sorted(
+        part.literal_slot_id or "" for part in candidate.parts if part.kind == "literal"
+    )
     if observed != expected:
         _finding(codes, "target-literal-preservation")
 
 
-def _validate_fixed_reference_order(
-    block: TranslationBlock,
-    candidate: TargetBlockCandidate,
-    codes: set[str],
+def _validate_fixed_places(
+    block: TranslationBlock, candidate: TargetBlockCandidate, codes: set[str]
 ) -> None:
-    """Preserve literal refs relative to fixed inline references.
+    """Let links and fixed texts move with the grammar, but not out of a link."""
 
-    Checking fixed tokens and literal slots in separate streams lets a literal
-    escape a fixed link/noteref while both individual checks still pass.  The
-    source wire is the canonical raw-order witness for the combined stream.
-    """
-
-    slots = {slot.id: slot for slot in block.slots}
     tokens = token_map(block)
-    literal_reference_ids = {slot.id for slot in literal_reference_slots(block)}
-    expected: list[tuple[str, str]] = []
-    for wire_part in block.wire:
-        if wire_part.kind == "token":
-            token = tokens.get(wire_part.ref_id)
-            if token is None:
-                continue
-            if token.movement_policy == "fixed":
-                expected.append(("token", token.id))
-        else:
-            slot = slots[wire_part.ref_id]
-            if slot.id in literal_reference_ids:
-                expected.append(("literal", slot.id))
-    observed = [
-        ("token", part.token_id or "")
-        if part.kind == "token"
-        and tokens.get(part.token_id or "")
-        and tokens[part.token_id or ""].movement_policy == "fixed"
-        else ("literal", part.literal_slot_id or "")
-        for part in candidate.parts
-        if part.kind == "literal"
-        or (
-            part.kind == "token"
-            and tokens.get(part.token_id or "")
-            and tokens[part.token_id or ""].movement_policy == "fixed"
-        )
+    slots = {slot.id: slot for slot in block.slots}
+    fixed = {slot.id for slot in literal_reference_slots(block)}
+
+    def inline(kind: str, name: str, text: str) -> Inline:
+        if kind != "token":
+            return Inline("fixed" if name in fixed else "text", name, text)
+        token = tokens.get(name)
+        if token is None or token.movement_policy != "fixed":
+            return Inline("other")
+        return Inline("break" if token.kind == "void" else token.kind, token.element_id)
+
+    source = [
+        inline(part.kind, part.ref_id, html.unescape(slots[part.ref_id].source_value))
+        if part.kind != "token"
+        else inline(part.kind, part.ref_id, "")
+        for part in block.wire
+        if part.kind == "token" or slots[part.ref_id].kind != "attribute"
     ]
-    if observed != expected:
+    places = FixedPlaces(source)
+    target = [
+        inline(part.kind, part.token_id or part.literal_slot_id or "", part.text or "")
+        for part in candidate.parts
+    ]
+    if not places.keeps_order(target):
+        _finding(codes, "target-fixed-token-order")
+    if not places.keeps_links(target):
         _finding(codes, "target-fixed-reference-order")
 
 
@@ -330,7 +302,7 @@ def validate_target_candidate(
     _validate_token_nesting(block, candidate, codes)
     _validate_combined_nesting(block, candidate, codes)
     _validate_literal_policy(block, candidate, codes)
-    _validate_fixed_reference_order(block, candidate, codes)
+    _validate_fixed_places(block, candidate, codes)
     return TargetValidationResult(
         candidate=candidate,
         findings=tuple(TargetValidationFinding(code) for code in sorted(codes)),

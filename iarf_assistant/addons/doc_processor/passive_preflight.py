@@ -27,16 +27,21 @@ from .parsers.semantic_validation import (
     EXTRACTION_NOTE_INPUT_POLICY_VERSION,
     LITERAL_TEXT_POLICY_VERSION,
     MARKUP_VOCABULARY_POLICY_VERSION,
+    PICTURE_PLACE_POLICY_VERSION,
     validate_extraction_note_input,
     validate_markup_vocabulary,
     validate_model_response_content,
     validate_normalized_page_output,
+    validate_picture_places,
 )
+from .parsers.txt_parser import reply_problem
 
 PASSIVE_PAGE_BATCH_V2_SCHEMA = "document_page_batch_v2"
 PASSIVE_PAGE_BATCH_V3_SCHEMA = "document_page_batch_v3"
 PASSIVE_PAGE_BATCH_SOURCE = "doc_processor_pdf_batch"
 PASSIVE_PAGE_PREFLIGHT_CONTRACT = "document-page-preflight-v1"
+PASSIVE_TEXT_SOURCE = "doc_processor.txt_parser"
+PASSIVE_TEXT_PREFLIGHT_CONTRACT = "document-text-preflight-v1"
 _MAX_PACKET_PAGES = 256
 _MAX_DIAGNOSTICS = 20
 
@@ -93,6 +98,7 @@ def validate_page_declaration(
     finish_reason: object = "",
     strict_note_input: bool = False,
     strict_vocabulary: bool = False,
+    strict_pictures: bool = False,
     literal_text: bool = False,
 ) -> PageDeclarationValidation:
     """Validate a page's HTML and explicit visual blank declaration.
@@ -123,6 +129,11 @@ def validate_page_declaration(
         vocabulary = validate_markup_vocabulary(clean_markdown_artifacts(content))
         if not vocabulary.valid:
             return PageDeclarationValidation(False, diagnostics=vocabulary.diagnostics)
+
+    if strict_pictures:
+        places = validate_picture_places(content)
+        if not places.valid:
+            return PageDeclarationValidation(False, diagnostics=places.diagnostics)
 
     source_toc_omitted = has_source_toc_omission_marker(content)
     normalized = normalize_extracted_page_html(
@@ -246,15 +257,28 @@ def _response_error(path: str, code: str) -> dict[str, Any]:
     }
 
 
+def _preflight_text(response: Mapping[str, Any]) -> dict[str, Any]:
+    """Refuse a reply for a plain-text file while its agent can still correct it."""
+
+    problem = reply_problem(response)
+    return {
+        "contract": PASSIVE_TEXT_PREFLIGHT_CONTRACT,
+        "scope": "leased_packet_only",
+        "validated_blocks": 0 if problem else 1,
+        "validation_errors": [{"path": "/content", **problem}] if problem else [],
+    }
+
+
 def preflight_completion(
     request: Mapping[str, Any], response: Mapping[str, Any]
 ) -> dict[str, Any] | None:
     """Validate one exact v2/v3 leased packet without loading source or state."""
 
-    if (
-        not isinstance(request, Mapping)
-        or request.get("source") != PASSIVE_PAGE_BATCH_SOURCE
-    ):
+    if not isinstance(request, Mapping):
+        return None
+    if request.get("source") == PASSIVE_TEXT_SOURCE and isinstance(response, Mapping):
+        return _preflight_text(response)
+    if request.get("source") != PASSIVE_PAGE_BATCH_SOURCE:
         return None
     try:
         expected_numbers = _schema_page_numbers(request)
@@ -281,6 +305,10 @@ def preflight_completion(
     strict_vocabulary = (
         isinstance(dispatch, Mapping)
         and dispatch.get("markup_vocabulary") == MARKUP_VOCABULARY_POLICY_VERSION
+    )
+    strict_pictures = (
+        isinstance(dispatch, Mapping)
+        and dispatch.get("picture_places") == PICTURE_PLACE_POLICY_VERSION
     )
     literal_text = (
         isinstance(dispatch, Mapping)
@@ -323,6 +351,7 @@ def preflight_completion(
             strict_note_input=strict_note_input,
             strict_vocabulary=strict_vocabulary,
             literal_text=literal_text,
+            strict_pictures=strict_pictures,
         )
         if not validation.valid:
             field, problem = page_problem(validation.diagnostics)

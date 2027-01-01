@@ -85,12 +85,14 @@ from .document_runs import (
 from .page_batch_response import PageBatchValidationError
 from .page_selection import keep_page_sides
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
+from .parsers.text_layer import TEXT_LAYER_DIFFERENCES
 from .performance_metrics import safe_preparation_timings
 from .reference_repair import (
     ReferenceRepair,
     canonicalize_complete_document,
     import_issues,
     losses,
+    page_findings,
     with_repair_issues,
 )
 
@@ -1119,6 +1121,12 @@ def _process_with_native_parser(
                 settings = dict(doc.settings or {})
                 recovery_state["execution_id"] = invocation_execution_id
                 settings["pdf_state"] = recovery_state
+                if TEXT_LAYER_DIFFERENCES in parser.metrics:
+                    # The pages are kept, so what was found about them is too.
+                    settings["metrics"] = {
+                        **(settings.get("metrics") or {}),
+                        TEXT_LAYER_DIFFERENCES: parser.metrics[TEXT_LAYER_DIFFERENCES],
+                    }
                 # These derived values are part of deterministic packet replay.
                 for key in ("mcp_document_context", "mcp_metadata_complete", "document_metadata"):
                     if key in getattr(parser, "settings", {}):
@@ -1265,6 +1273,9 @@ def _process_with_native_parser(
         "image_crop_sources": getattr(parser, "image_crop_sources", {}),
         "assembly_inputs": getattr(parser, "assembly_inputs", None),
         "import_repairs": getattr(parser, "import_repairs", ()),
+        "page_findings": page_findings(
+            metrics, getattr(parser, "unplaced_pictures", ())
+        ),
     }
     if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
         result["extraction_issues"] = extraction_issue_pages
@@ -2384,6 +2395,7 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
         )
 
         pdf_doc = None
+        control = _make_document_control_callback(task_queue, job_id)
         try:
             pdf_doc = fitz.open(pdf_path)
             _ensure_crop_review_metadata_suggestions(
@@ -2393,6 +2405,7 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
                 progress_callback=_make_document_progress_callback(
                     doc, task_queue, job_id
                 ),
+                should_stop=lambda: control() == "stop",
             )
         finally:
             if pdf_doc is not None:
@@ -2598,10 +2611,19 @@ def process_document(payload: dict, task_queue, job_id: str):
         )
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
             _import_extraction_issues(
-                doc, with_repair_issues(result.get("extraction_issues", []), repairs)
+                doc,
+                with_repair_issues(
+                    result.get("extraction_issues", []),
+                    (*repairs, *result.get("page_findings", ())),
+                ),
             )
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
-        elif not str(doc.file_path).lower().endswith(".pdf"):
+        elif str(doc.file_path).lower().endswith(".pdf"):
+            _list_extraction_issues(
+                doc,
+                with_repair_issues([], (*repairs, *result.get("page_findings", ()))),
+            )
+        else:
             _report_import_repairs(doc, [*result.get("import_repairs", ()), *repairs])
         doc.status = "completed"
         doc.error_message = None
@@ -2743,11 +2765,14 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
             image_crop_sources=getattr(parser, "image_crop_sources", {}),
             assembly_inputs=getattr(parser, "assembly_inputs", None),
         )
+        findings = page_findings(metrics, getattr(parser, "unplaced_pictures", ()))
         if (doc.settings or {}).get("mcp_extraction_issues_policy") == _EXTRACTION_ISSUES_POLICY:
             _import_extraction_issues(
-                doc, with_repair_issues(extraction_issue_pages, repairs)
+                doc, with_repair_issues(extraction_issue_pages, (*repairs, *findings))
             )
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
+        else:
+            _list_extraction_issues(doc, with_repair_issues([], (*repairs, *findings)))
         doc.status = "completed"
         doc.error_message = None
 

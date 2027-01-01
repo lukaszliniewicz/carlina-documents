@@ -6,7 +6,8 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, cast
@@ -352,6 +353,17 @@ def prepare_and_commit_window_attempt(
     return attempt
 
 
+@contextmanager
+def _in_block(number: int) -> Iterator[None]:
+    """Let a refusal say which block of the window it is about, counted from 1."""
+
+    try:
+        yield
+    except BlockContractError as exc:
+        exc.block_number = number
+        raise
+
+
 def normalize_window_response(
     value: Mapping[str, Any] | str,
     *,
@@ -472,34 +484,35 @@ def normalize_window_response(
             }
             sentence_ends: list[int] = []
             marker_ends.append(sentence_ends)
-            normalized = normalize_compact_result(
-                plan=plan,
-                plan_id=plan_id,
-                block=block,
-                expected_number=index,
-                value=compact_value,
-                implicit_outer_wrappers=(
-                    writable_source_contract_version
-                    in {
-                        WRITABLE_SOURCE_CONTRACT_VERSION,
-                        NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
-                        STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
-                        SENTENCE_ALIGNED_WRITABLE_SOURCE_CONTRACT_VERSION,
-                        SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
-                        LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
-                    }
-                ),
-                annotation_profile=effective_annotation_profile,
-                require_notes_array=sentence_aligned,
-                sentence_ends=(
-                    sentence_ends
-                    if writable_source_contract_version in {
-                        SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
-                        LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
-                    }
-                    else None
-                ),
-            )
+            with _in_block(index):
+                normalized = normalize_compact_result(
+                    plan=plan,
+                    plan_id=plan_id,
+                    block=block,
+                    expected_number=index,
+                    value=compact_value,
+                    implicit_outer_wrappers=(
+                        writable_source_contract_version
+                        in {
+                            WRITABLE_SOURCE_CONTRACT_VERSION,
+                            NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+                            STUDY_NOTES_WRITABLE_SOURCE_CONTRACT_VERSION,
+                            SENTENCE_ALIGNED_WRITABLE_SOURCE_CONTRACT_VERSION,
+                            SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
+                            LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
+                        }
+                    ),
+                    annotation_profile=effective_annotation_profile,
+                    require_notes_array=sentence_aligned,
+                    sentence_ends=(
+                        sentence_ends
+                        if writable_source_contract_version in {
+                            SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
+                            LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
+                        }
+                        else None
+                    ),
+                )
             if notes_enabled or sentence_aligned:
                 candidate, item_notes = cast(
                     tuple[TargetBlockCandidate, tuple[BlockNoteCandidate, ...]],
@@ -512,44 +525,48 @@ def normalize_window_response(
             if sentence_aligned:
                 alignment = item.get("alignment")
                 if not isinstance(alignment, Mapping):
-                    raise BlockContractError("sentence-alignment-shape")
+                    with _in_block(index):
+                        raise BlockContractError("sentence-alignment-shape")
                 manifests_raw.append(alignment)
         candidates = tuple(candidates_list)
     else:
         candidates = tuple(normalize_target_candidate(item) for item in results)
         if tuple(candidate.block_id for candidate in candidates) != window.block_ids:
             raise BlockContractError("window-response-cardinality")
-    for candidate in candidates:
-        require_valid_target_candidate(
-            plan, plan_id, blocks[candidate.block_id], candidate
-        )
+    for number, candidate in enumerate(candidates, 1):
+        with _in_block(number):
+            require_valid_target_candidate(
+                plan, plan_id, blocks[candidate.block_id], candidate
+            )
     if sentence_aligned:
         if not isinstance(target_language, str) or not target_language.strip():
             raise BlockContractError("sentence-alignment-target-language")
-        manifests = tuple(
-            (
-                normalize_marked_sentence_alignment(
-                    block=blocks[candidate.block_id],
-                    candidate=candidate,
-                    value=manifest,
-                    sentence_ends=ends,
-                    target_language=target_language,
+        marked = writable_source_contract_version in {
+            SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
+            LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
+        }
+        aligned: list[SentenceAlignmentManifest] = []
+        for number, (candidate, manifest, ends) in enumerate(
+            zip(candidates, manifests_raw, marker_ends, strict=True), 1
+        ):
+            with _in_block(number):
+                aligned.append(
+                    normalize_marked_sentence_alignment(
+                        block=blocks[candidate.block_id],
+                        candidate=candidate,
+                        value=manifest,
+                        sentence_ends=ends,
+                        target_language=target_language,
+                    )
+                    if marked
+                    else normalize_sentence_alignment(
+                        block=blocks[candidate.block_id],
+                        candidate=candidate,
+                        value=manifest,
+                        target_language=target_language,
+                    )
                 )
-                if writable_source_contract_version in {
-                    SINGLE_COPY_WRITABLE_SOURCE_CONTRACT_VERSION,
-                    LOCATED_SOURCE_WRITABLE_CONTRACT_VERSION,
-                }
-                else normalize_sentence_alignment(
-                    block=blocks[candidate.block_id],
-                    candidate=candidate,
-                    value=manifest,
-                    target_language=target_language,
-                )
-            )
-            for candidate, manifest, ends in zip(
-                candidates, manifests_raw, marker_ends, strict=True
-            )
-        )
+        manifests = tuple(aligned)
         return candidates, tuple(notes_list), manifests
     if notes_enabled:
         return candidates, tuple(notes_list)
@@ -1250,12 +1267,17 @@ def _stage_window_response(
             candidates = cast(tuple[TargetBlockCandidate, ...], normalized_response)
             validated_notes = ()
         source_blocks = {block.id: block for block in plan.blocks}
-        for candidate in cast(tuple[TargetBlockCandidate, ...], candidates):
-            require_filled_elements(source_blocks[candidate.block_id], candidate)
+        for number, candidate in enumerate(
+            cast(tuple[TargetBlockCandidate, ...], candidates), 1
+        ):
+            with _in_block(number):
+                require_filled_elements(source_blocks[candidate.block_id], candidate)
     except BlockContractError as exc:
         payload: dict[str, object] = {"code": exc.code}
         if isinstance(exc, TargetCandidateValidationError):
             payload["finding_codes"] = list(exc.finding_codes)
+        if exc.block_number is not None:
+            payload["block"] = exc.block_number
         _transition_dispatch(
             attempt.id,
             expected_state=expected_dispatch_state,

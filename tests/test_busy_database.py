@@ -517,6 +517,35 @@ def test_a_crop_review_waits_for_the_database(tmp_path, monkeypatch):
         assert _models.McpWorkItem.query.count() == 1
 
 
+def test_stopping_ends_a_crop_review_that_waits_for_a_renderer(tmp_path, monkeypatch):
+    with passive_run(
+        tmp_path,
+        pages=2,
+        batches=[(1, 2)],
+        pdf_options={"metadata_prepass": True, "metadata_delete_flagged_pages": True},
+    ) as run:
+        waited = []
+
+        @contextmanager
+        def occupied(parser, *_arguments, **_options):
+            _render._check_cancel(parser._render_control_callback)
+            run.queue.set_status(run.job_id, {"cancel_requested": True})
+            waited.append(True)
+            _render._check_cancel(parser._render_control_callback)
+            yield pytest.fail("The crop review went on waiting.")
+
+        monkeypatch.setattr(_parser.PdfParser, "_prepared_page_images", occupied)
+        payload = {
+            "document_id": "synthetic",
+            "user_id": 1,
+            "mcp_execution_id": run.execution_id,
+            "mcp_execution_mode": "passive",
+        }
+        _documents.prepare_crop_review(payload, run.queue, run.job_id)
+        assert waited == [True]
+        assert run.state()[0].status == "needs_cropping"
+
+
 def test_a_prepared_crop_review_is_not_prepared_again(tmp_path, monkeypatch):
     told = []
 

@@ -322,6 +322,12 @@ deleting them as unprinted prose. It still verifies the transcription against th
 page, and it never marks generated descriptions as human reviewed. See the
 [description contract](epub-export.md#structure-and-accessibility).
 
+New passive runs freeze `mcp_picture_place_policy=picture-places-v1`: the packet
+preflight refuses a picture whose `src` names no place on the page
+(`picture-place`), for example one in pixels. A box may overshoot the page by up
+to 3 per cent. In other runs, the whole page stands in for such a picture, and an
+extraction issue asks for its borders.
+
 PDF image extraction and completed-document crop edits materialise the requested
 bounding box with 0 px of added padding. Printed captions remain separate semantic
 text, and the supplied box excludes neighbouring caption or frame pixels.
@@ -628,7 +634,10 @@ explicit list continuity. A failure returns bounded field diagnostics, and the
 same lease remains available for correction. A dry run performs the same checks
 without recording acceptance. This pure preflight neither loads source files nor
 validates source grounding. The worker remains responsible for full validation
-and atomic publication.
+and atomic publication. Replies for plain-text files are checked in the same way:
+active content, an open code fence and a cut-off answer are refused, attributes
+outside the document vocabulary are dropped, and harmless unknown elements lose
+only their tags.
 
 Review diagnostics use the document's shallowest body heading as the root level.
 Note reference locations and common heading context come from incoming

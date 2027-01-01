@@ -227,3 +227,13 @@ def test_malformed_response_string_rejected_before_preflight_same_lease(app):
     assert McpWorkSubmission.query.count() == 0
     valid = submit_work(principal, work_id, lease_token, _response(), dry_run=True)
     assert valid["status"] == "valid"
+
+
+@pytest.mark.parametrize(
+    ("content", "accepted"),
+    [("Ein<br/>zwei<wbr/>drei", True), ("Ein<wbr/>zwei<br/>drei", False)],
+)
+def test_two_kinds_of_breaks_keep_their_order(content, accepted):
+    packet = _packet("One<br/>two<wbr/>three")
+    result = preflight_completion(packet, _response(f"{content}<sb/>"))
+    assert (result["validation_errors"] == []) is accepted
