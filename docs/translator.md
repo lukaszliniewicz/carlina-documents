@@ -1029,6 +1029,12 @@ rejection fails the operation. The dispatch is derived from durable attempt
 evidence only, so re-entering a pending attempt rebuilds the same request
 fingerprint and resolves the same work item.
 
+A locked database leaves an attempt where it is: `dispatched` or
+`external_pending` while the answer is awaited, and `response_received` when its
+blocks could not be stored. The operation stays `running`, and the same queue
+delivery goes on from there after a few seconds. Only an attempt of the same queue
+job is continued like this.
+
 A dispatched analysis attempt belongs to the whole queue delivery, not to the
 generation that issued it. When the suspended delivery resumes under a renewed
 operation claim, the runtime polls the leased item again under a lineage fence

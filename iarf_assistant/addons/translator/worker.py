@@ -93,12 +93,16 @@ from iarf_assistant.core.addons.capability_runtime import CapabilityUseError
 from iarf_assistant.core import model_readiness, task_queue
 from iarf_assistant.core.worker_runtime import build_worker_node, run_worker_node
 from iarf_assistant.models import Setting
+
+from ...core.mcp_jobs import is_store_conflict
+from ...database_utils import run_transaction_with_retry
 # isort: on
 
 require_model_ready = model_readiness.require_model_ready
 require_model_profile_ready = model_readiness.require_model_profile_ready
 JobCancelledError = task_queue.JobCancelledError
 JobRetryLaterError = task_queue.JobRetryLaterError
+BUSY_RETRY_SECONDS = 5.0
 db = extensions.db
 LLMService = llm_service.LLMService
 
@@ -277,16 +281,23 @@ def _clear_mcp_execution_binding(project_id: str) -> None:
 def _publish_operation_failure(operation, task_queue, job_id: str, exc: Exception):
     public_message, public_code = _operation_failure(exc)
     if operation is not None:
-        try:
+        operation_model, operation_id = type(operation), operation.id
+
+        def persist(session) -> None:
+            current = session.get(operation_model, operation_id)
             finish_operation(
-                operation,
+                current,
                 "failed",
                 message=public_message,
                 error_code=public_code,
                 error_detail=_safe_error(exc),
             )
-            _clear_mcp_execution_binding(operation.project_id)
-            db.session.commit()
+            _clear_mcp_execution_binding(current.project_id)
+
+        try:
+            run_transaction_with_retry(
+                db.session, persist, operation_name="translator_operation_failure"
+            )
         except Exception:
             db.session.rollback()
             logger.exception("Unable to persist translator operation failure")
@@ -519,10 +530,59 @@ def _converge_cancelled_delivery_queue(task_queue, job_id: str, project, operati
     return True
 
 
+def _busy_retry() -> JobRetryLaterError:
+    """Ask for the same delivery again. Saved windows and answers are found then."""
+
+    return JobRetryLaterError(
+        "The database was busy. The job goes on in a moment.",
+        delay_seconds=BUSY_RETRY_SECONDS,
+    )
+
+
+def _may_ask_again(error: Exception, failures: int) -> bool:
+    """Say whether to ask the model once more in the same conversation.
+
+    Only a database that stays locked ends the delivery, because the next one
+    begins the conversation again.
+    """
+
+    busy = is_store_conflict(error)
+    if busy:
+        db.session.rollback()
+    if failures < MAX_PROVIDER_FAILURES_PER_TURN:
+        return True
+    if busy:
+        raise error
+    return False
+
+
+def _wait_when_busy(job):
+    """Return the delivery to the queue when the database stays locked.
+
+    Nothing is recorded as failed then, whether the lock met the claim, the
+    handler or the end of the job.
+    """
+
+    @wraps(job)
+    def patient(payload: dict, task_queue, job_id: str):
+        try:
+            return job(payload, task_queue, job_id)
+        except JobRetryLaterError:
+            raise
+        except Exception as exc:
+            if not is_store_conflict(exc):
+                raise
+            db.session.rollback()
+            raise _busy_retry() from exc
+
+    return patient
+
+
 def _guard_project_job(handler):
     """Claim the durable operation before the handler can observe/mutate data."""
 
     @wraps(handler)
+    @_wait_when_busy
     def guarded(payload: dict, task_queue, job_id: str):
         project_id = str(payload.get("project_id") or "")
         operation_id = str(payload.get("operation_id") or "")
@@ -642,6 +702,11 @@ def _guard_project_job(handler):
                 "message": "Duplicate translator delivery ignored.",
                 "duplicate": True,
             }
+        except TranslationOperationTransitionConflict as exc:
+            # The route was still storing this job's id, or a request changed the
+            # operation in the same moment.
+            db.session.rollback()
+            raise _busy_retry() from exc
         except Exception:
             db.session.rollback()
             raise
@@ -686,6 +751,8 @@ def _guard_project_job(handler):
             raise JobCancelledError("Translator operation cancelled.")
         except Exception as exc:
             db.session.rollback()
+            if isinstance(exc, JobRetryLaterError) or is_store_conflict(exc):
+                raise
             operation = db.session.get(type(operation), operation.id)
             _publish_operation_failure(operation, task_queue, job_id, exc)
             raise
@@ -1988,10 +2055,10 @@ def _run_analysis(
                 )
             except TranslationOperationConflict:
                 raise
-            except Exception:
+            except Exception as exc:
                 logger.warning("Terminology model request failed", exc_info=True)
                 provider_failures += 1
-                if provider_failures >= MAX_PROVIDER_FAILURES_PER_TURN:
+                if not _may_ask_again(exc, provider_failures):
                     break
                 continue
             provider_failures = 0
@@ -2212,10 +2279,10 @@ def _translate_batch(
             )
         except TranslationOperationConflict:
             raise
-        except Exception:
+        except Exception as exc:
             logger.warning("Translation model request failed", exc_info=True)
             provider_failures += 1
-            if provider_failures >= MAX_PROVIDER_FAILURES_PER_TURN:
+            if not _may_ask_again(exc, provider_failures):
                 break
             continue
         provider_failures = 0

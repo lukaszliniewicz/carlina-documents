@@ -425,9 +425,20 @@ contract with the original source digest and prompt settings. Known transport
 failures of the renderer or process suspend the same execution, and completed
 responses and page checkpoints remain available. The same holds for the job that
 finishes a book after its picture review, and resuming it needs no second review.
-`suspended` is nonterminal but
-cannot claim or submit work. Suspension invalidates outstanding leases without
-redacting their requests.
+A page batch whose answers fail the checks three times suspends the execution
+too, once the other batches have been read (`batch_validation_failed`, with the
+batch and page). Each resume offers up to three new packets for it.
+`suspended` is nonterminal but cannot claim or submit work. Suspension
+invalidates outstanding leases without redacting their requests.
+
+A locked database is never a failure of the work. A write that reads first is
+repeated as a whole (`run_transaction_with_retry`), and a packet is encoded before
+the write lock is taken. If the lock lasts longer, the job returns to its queue
+for a few seconds, and the next delivery finds the same work item, answer or
+checkpoint. Handlers decide this with `is_store_conflict`. The worker loop keeps
+its process and its claim when a status cannot be written, and repeats the record
+of a finished job for up to a minute. A tool call answers `database_busy` and can
+be repeated unchanged.
 
 `carlina_job_get` exposes recovery eligibility, the reason, the counts of
 preserved work and pages, and the next call. Use

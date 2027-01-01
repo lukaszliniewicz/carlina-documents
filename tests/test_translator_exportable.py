@@ -145,6 +145,10 @@ def test_a_fault_of_the_source_does_not_stop_the_export(body):
         '<p><a href="#gone">A</a></p>',
         '<p><a href="#gone" aria-describedby="gone">A</a></p>',
         '<p>A<a href="#n" role="doc-noteref">1</a></p><p id="n">Not a note.</p>',
+        '<p>A<a href="#n" role="doc-noteref">1</a></p><p id="n" role="doc-endnote">N</p>',
+        '<p>A<a href="#n" role="doc-noteref"></a></p><p id="n" role="doc-endnote">N</p>',
+        '<p>A<a href="#n" role="doc-noteref">1</a></p><p id="n" role="doc-endnote"></p>',
+        '<p>A<a href="#n" class="footnote-ref">1</a></p><p id="n" class="footnote"></p>',
         '<p><img src="a.png" alt="" class="image-description-v1"/></p>',
     ],
 )
@@ -227,6 +231,8 @@ def _noted(text, anchor, *, kind="target", occurrence=0, body="Note."):
         ("Plain text here.", "text", "Plain text* here."),
         ("Plain text here.", "gone", "Plain text here.*"),
         ("a\uff9e\u0301 here.", "\u00e1", "a\uff9e\u0301* here."),
+        # The editor shows a space for the character, and the export drops it.
+        ("<code>A\x7fB</code> tail", "A B", "<code>AB</code>* tail"),
     ],
 )
 def test_a_note_is_placed_where_its_text_is_or_at_the_end(text, anchor, expected):
@@ -376,6 +382,18 @@ def test_the_address_of_an_image_still_names_its_file(tmp_path):
     image = BeautifulSoup(result.html, "html.parser").find("img")
     assert image["src"] == "/uploads/1/book/a\x85b.png"
     assert image["alt"] == "A map"
+
+
+def test_the_checks_see_an_attribute_without_its_control_characters():
+    result = canonicalize_document_html(
+        '<p>A<a href="https://example.test/n" role="doc-\x92noteref">1</a></p>',
+        user_id=1,
+    )
+    assert 'role="doc-noteref"' in result.html
+    assert [item["code"] for item in result.diagnostics] == [
+        "noteref_missing_local_target",
+        "control_character_removed",
+    ]
 
 
 def test_a_note_that_holds_only_a_control_character_is_empty():

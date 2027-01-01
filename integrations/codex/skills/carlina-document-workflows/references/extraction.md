@@ -350,6 +350,10 @@ and its accepted responses remain immutable. Missing accepted pages, a changed
 source or later executions require a separate recovery decision; never bypass
 those fences with database edits.
 
+The reason `batch_validation_failed` means that three answers for one batch failed
+the checks. Look at the named page and at the feedback in the last packets before
+resuming; each resume offers up to three new packets for that batch.
+
 When suspended and `resumable` is true, call
 `carlina_job_resume(execution_id=..., idempotency_key=...)`. Keep one stable key
 for that resume attempt and repeat the same arguments/key after an uncertain

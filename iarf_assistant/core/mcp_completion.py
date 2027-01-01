@@ -345,8 +345,46 @@ def _translation_window_index_stripped_variant(
     return counterpart
 
 
+def _require_current_attempt(execution: PassiveExecutionContext, record: Any) -> None:
+    """Refuse a worker whose delivery was replaced by a suspension or a resume."""
+
+    if (
+        record is None
+        or record.owner_user_id != execution.owner_user_id
+        or record.queue_job_id != execution.queue_job_id
+        or record.status not in ("queued", "running", "waiting_external")
+    ):
+        raise PassiveAttemptSuperseded("The extraction attempt is no longer current.")
+
+
+def _refuse_unnoticed_replay_miss(record: Any, packet: Mapping[str, Any]) -> None:
+    """Stop a recovered run whose new packet replaces one that was answered."""
+
+    from ..models import McpWorkItem
+
+    dispatch = packet.get("dispatch") or {}
+    previous = McpWorkItem.query.filter_by(
+        execution_id=record.id,
+        state="completed",
+        batch_id=dispatch.get("batch_id"),
+        dispatch_phase=dispatch.get("phase"),
+        unit_index=dispatch.get("unit_index"),
+    ).with_entities(McpWorkItem.id).all()
+    seen = _REPLAYED_WORK.get() or set()
+    if any(work_id not in seen for (work_id,) in previous):
+        raise PassiveReplayConflict(dispatch)
+
+
+def _recovery(record: Any) -> dict[str, Any]:
+    return dict((record.request_json or {}).get("recovery", {})) if record else {}
+
+
 def resolve_passive_completion(packet: Mapping[str, Any]):
-    """Return a submitted response or suspend the queue delivery durably."""
+    """Return a submitted response or suspend the queue delivery durably.
+
+    When the database stays locked, ``DatabaseBusyError`` leaves everything as
+    it was. The same delivery can then ask again with the same packet.
+    """
 
     execution = _PASSIVE_EXECUTION.get()
     if execution is None:
@@ -360,48 +398,43 @@ def resolve_passive_completion(packet: Mapping[str, Any]):
     )
     from iarf_assistant.extensions import db
 
+    from ..models import McpExecution
+
     current = dict(packet)
+    recovery: dict[str, Any] = {}
     if execution.addon_id == "doc_processor":
-        from ..models import McpExecution, McpWorkItem
-
-        record = db.session.get(McpExecution, execution.execution_id)
-        recovery = (record.request_json or {}).get("recovery", {}) if record else {}
+        with db.session.no_autoflush:
+            record = db.session.get(
+                McpExecution, execution.execution_id, populate_existing=True
+            )
         if execution.queue_job_id is not None:
-            from sqlalchemy import update
+            _require_current_attempt(execution, record)
+        recovery = _recovery(record)
 
-            # Serialize with suspension/resume before work creation or reuse.
-            # The existing completion transaction releases this short lock.
-            with db.session.no_autoflush:
-                current_attempt = db.session.execute(
-                    update(McpExecution).where(
-                        McpExecution.id == execution.execution_id,
-                        McpExecution.owner_user_id == execution.owner_user_id,
-                        McpExecution.queue_job_id == execution.queue_job_id,
-                        McpExecution.status.in_(("queued", "running", "waiting_external")),
-                    ).values(updated_at=McpExecution.updated_at)
-                    .execution_options(synchronize_session=False)
-                ).rowcount
-            if current_attempt != 1:
-                db.session.rollback()
-                raise PassiveAttemptSuperseded("The extraction attempt is no longer current.")
-            db.session.refresh(record)
-            recovery = (record.request_json or {}).get("recovery", {})
-        if recovery.get("generation", 0) and not has_work_for_request(record.id, current):
-            dispatch = current.get("dispatch") or {}
-            previous = McpWorkItem.query.filter_by(
-                execution_id=record.id,
-                state="completed",
-                batch_id=dispatch.get("batch_id"),
-                dispatch_phase=dispatch.get("phase"),
-                unit_index=dispatch.get("unit_index"),
-            ).with_entities(McpWorkItem.id).all()
-            seen = _REPLAYED_WORK.get() or set()
-            if any(work_id not in seen for (work_id,) in previous):
-                raise PassiveReplayConflict(dispatch)
+    def settle(resolution: Any) -> None:
+        # The write lock is held, so suspensions, resumptions and answers wait.
+        if execution.addon_id == "doc_processor":
+            record = db.session.get(
+                McpExecution, execution.execution_id, populate_existing=True
+            )
+            if execution.queue_job_id is not None:
+                _require_current_attempt(execution, record)
+                if _recovery(record) != recovery:
+                    raise McpWorkError(
+                        "execution_conflict",
+                        "The MCP execution changed concurrently.",
+                        status_code=409,
+                        retryable=True,
+                    )
+            if resolution.created and recovery.get("generation", 0):
+                _refuse_unnoticed_replay_miss(record, current)
+        transition_execution(
+            execution.execution_id,
+            "waiting_external" if resolution.response is None else "running",
+        )
+
     variant = _translation_window_index_stripped_variant(current)
-    if variant is None:
-        resolution = get_or_create_work(execution.execution_id, current)
-    else:
+    if variant is not None:
         with db.session.no_autoflush:
             current_exists = has_work_for_request(execution.execution_id, current)
             variant_exists = has_work_for_request(execution.execution_id, variant)
@@ -412,30 +445,22 @@ def resolve_passive_completion(packet: Mapping[str, Any]):
                 status_code=409,
             )
         if variant_exists:
-            resolution = get_or_create_work(execution.execution_id, variant)
-        else:
-            resolution = get_or_create_work(execution.execution_id, current)
-    if resolution.response is not None:
-        seen = _REPLAYED_WORK.get()
-        if seen is not None:
-            seen.add(resolution.work_item_id)
-        transition_execution(execution.execution_id, "running")
-        from iarf_assistant.extensions import db
-
-        db.session.commit()
-        return _completion_response(
-            resolution.response,
-            model=str(packet.get("workload_role") or "completion"),
+            current = variant
+    resolution = get_or_create_work(
+        execution.execution_id, current, before_commit=settle
+    )
+    if resolution.response is None:
+        raise ExternalWorkPending(
+            "Waiting for an MCP worker to return model output.",
+            delay_seconds=PASSIVE_RETRY_SECONDS,
             work_item_id=resolution.work_item_id,
         )
-
-    transition_execution(execution.execution_id, "waiting_external")
-    from iarf_assistant.extensions import db
-
-    db.session.commit()
-    raise ExternalWorkPending(
-        "Waiting for an MCP worker to return model output.",
-        delay_seconds=PASSIVE_RETRY_SECONDS,
+    seen = _REPLAYED_WORK.get()
+    if seen is not None:
+        seen.add(resolution.work_item_id)
+    return _completion_response(
+        resolution.response,
+        model=str(packet.get("workload_role") or "completion"),
         work_item_id=resolution.work_item_id,
     )
 

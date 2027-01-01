@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import secrets
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -242,6 +243,22 @@ class McpWorkError(McpError):
             retryable=retryable,
         )
         self.validation_errors = _bound_validation_errors(validation_errors)
+
+
+def is_store_conflict(error: BaseException) -> bool:
+    """Say whether a step failed on a shared database and not on its work.
+
+    Another process held the write lock, of the program's database or of the
+    job queue's own file, or another worker thread changed the same run first.
+    The step can be repeated as it is.
+    """
+
+    if isinstance(error, McpWorkError):
+        return error.retryable
+    return isinstance(error, DatabaseBusyError) or (
+        isinstance(error, (OperationalError, sqlite3.OperationalError))
+        and is_database_locked(error)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1917,15 +1934,61 @@ def has_work_for_request(
     )
 
 
+def _matching_work(
+    execution_id: str, request: dict[str, Any], fingerprint: str
+) -> McpWorkItem | None:
+    """Find the work item of a request and check that it holds that request."""
+
+    record = McpWorkItem.query.filter_by(
+        execution_id=execution_id, request_fingerprint=fingerprint
+    ).first()
+    if record is None:
+        return None
+    request_was_pruned_after_completion = (
+        record.state == "completed"
+        and record.request_pruned_at is not None
+        and record.request_json == MCP_REQUEST_TOMBSTONE
+    )
+    if not request_was_pruned_after_completion and _canonical_json_bytes(
+        record.request_json, limit=MAX_WORK_REQUEST_BYTES
+    ) != _canonical_json_bytes(request, limit=MAX_WORK_REQUEST_BYTES):
+        raise McpWorkError(
+            "request_fingerprint_conflict",
+            "The work fingerprint does not match its canonical request.",
+            status_code=409,
+        )
+    return record
+
+
+def _has_uncommitted_writes() -> bool:
+    """Tell whether the caller has flushed writes that are not committed yet.
+
+    SQLite starts a transaction with the first write, so reads do not count.
+    """
+
+    session = db.session()
+    if not session.in_transaction():
+        return False
+    driver = getattr(session.connection().connection, "driver_connection", None)
+    return bool(getattr(driver, "in_transaction", True))
+
+
 def get_or_create_work(
     execution_id: str,
     request_packet: dict[str, Any],
+    *,
+    before_commit: Callable[[McpWorkResolution], None] | None = None,
 ) -> McpWorkResolution:
     """Create idempotent work and commit before returning its immutable DTO.
 
     Product state must be committed by the caller first.  Failing closed when
     this session has unrelated pending state prevents this boundary from
     accidentally committing product changes along with the work item.
+
+    A packet holds the pictures of its pages, so everything that takes time is
+    done before the first write: other workers wait for that lock. The whole
+    unit is repeated while the database is busy. ``before_commit`` runs inside
+    it, with the lock held.
     """
 
     if _dirty_session():
@@ -1938,81 +2001,61 @@ def get_or_create_work(
     request = _validate_execution_request(request_packet, limit=MAX_WORK_REQUEST_BYTES)
     fingerprint = _fingerprint_json(request, limit=MAX_WORK_REQUEST_BYTES)
     dispatch_index = _extract_dispatch_index(request)
-    execution = _execution_record(execution_id)
-    _require_active_execution(execution)
-    _fence_work_creation_to_active_execution(execution.id)
-    record = McpWorkItem.query.filter_by(
-        execution_id=execution.id, request_fingerprint=fingerprint
-    ).first()
-    if record is not None:
-        request_was_pruned_after_completion = (
-            record.state == "completed"
-            and record.request_pruned_at is not None
-            and record.request_json == MCP_REQUEST_TOMBSTONE
-        )
-        if not request_was_pruned_after_completion and _canonical_json_bytes(
-            record.request_json, limit=MAX_WORK_REQUEST_BYTES
-        ) != _canonical_json_bytes(request, limit=MAX_WORK_REQUEST_BYTES):
-            raise McpWorkError(
-                "request_fingerprint_conflict",
-                "The work fingerprint does not match its canonical request.",
-                status_code=409,
-            )
-        try:
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            raise
-        return _resolution_for(record, created=False)
-    record = McpWorkItem(
-        id=str(uuid.uuid4()),
-        execution_id=execution.id,
-        request_fingerprint=fingerprint,
-        request_json=request,
-        **dispatch_index,
-        state="pending",
-        version=0,
-        attempt_count=0,
-        created_at=utc_now_db(),
-        updated_at=utc_now_db(),
-    )
-    try:
-        db.session.add(record)
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
+
+    def create_or_find(_session: Any) -> McpWorkResolution:
         execution = _execution_record(execution_id)
         _require_active_execution(execution)
-        record = McpWorkItem.query.filter_by(
-            execution_id=execution.id, request_fingerprint=fingerprint
-        ).first()
+        record = _matching_work(execution.id, request, fingerprint)
+        created = record is None
         if record is None:
-            raise McpWorkError(
-                "work_conflict", "The MCP work could not be created.", status_code=409, retryable=True
-            )
-        request_was_pruned_after_completion = (
-            record.state == "completed"
-            and record.request_pruned_at is not None
-            and record.request_json == MCP_REQUEST_TOMBSTONE
-        )
-        if not request_was_pruned_after_completion and _canonical_json_bytes(
-            record.request_json, limit=MAX_WORK_REQUEST_BYTES
-        ) != _canonical_json_bytes(request, limit=MAX_WORK_REQUEST_BYTES):
-            raise McpWorkError(
-                "request_fingerprint_conflict",
-                "The work fingerprint does not match its canonical request.",
-                status_code=409,
-            )
+            now = utc_now_db()
+            values = {
+                **dispatch_index,
+                "id": str(uuid.uuid4()),
+                "execution_id": execution.id,
+                "request_fingerprint": fingerprint,
+                "request_json": request,
+                "state": "pending",
+                "version": 0,
+                "attempt_count": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+            record = McpWorkItem(**values)
+            db.session.add(record)
+            # The packet is encoded here, before the statement takes the lock.
+            db.session.flush()
+        resolution = _resolution_for(record, created=created)
+        _fence_work_creation_to_active_execution(execution.id)
+        if before_commit is not None:
+            before_commit(resolution)
+        return resolution
+
+    if _has_uncommitted_writes():
+        # Repeating the unit would drop what the caller has written.
         try:
+            resolution = create_or_find(db.session)
             db.session.commit()
-        except Exception:
+        except BaseException:
+            # A superseded attempt ends with an exception that is no ``Exception``.
             db.session.rollback()
             raise
-        return _resolution_for(record, created=False)
-    except Exception:
-        db.session.rollback()
-        raise
-    return _resolution_for(record, created=True)
+        return resolution
+    for last_try in (False, True):
+        try:
+            return run_transaction_with_retry(
+                db.session, create_or_find, operation_name="mcp_work_creation"
+            )
+        except IntegrityError as exc:
+            # Another worker stored the same request first; it is found next time.
+            if last_try:
+                raise McpWorkError(
+                    "work_conflict",
+                    "The MCP work could not be created.",
+                    status_code=409,
+                    retryable=True,
+                ) from exc
+    raise AssertionError("unreachable")
 
 
 def _work_with_execution(

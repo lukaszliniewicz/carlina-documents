@@ -200,7 +200,7 @@ def test_pages_keep_their_order_when_one_holds_only_a_foot():
     )
     soup = BeautifulSoup(html, "html.parser")
     pages = [mark.get("title") for mark in soup.find_all("span", class_="pagebreak")]
-    assert pages == sorted(pages)
+    assert pages == ["1", "2", "3"]
     assert " ".join(soup.get_text(" ").split()).count("entry") == 1
 
 

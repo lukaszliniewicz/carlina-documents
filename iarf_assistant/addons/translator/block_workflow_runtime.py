@@ -16,6 +16,7 @@ from time import perf_counter
 from typing import Any, cast
 
 from ...core.mcp_completion import passive_dispatch, passive_execution_active
+from ...core.mcp_jobs import is_store_conflict
 from ...core.model_capabilities import ModelCapabilityProfile, admit_provider_payload
 from ...extensions import db
 from ...models import ApiKey, LLMModel, LLMProvider
@@ -2292,7 +2293,12 @@ def run_document_block_workflow(
                 provider_dispatch = True
             elif discovered.executable_under_current_generation:
                 provider_dispatch = True
-            elif discovered.resumable:
+            elif discovered.resumable or (
+                # An earlier claim of the same delivery stored the response and
+                # then met a locked database or the end of its process.
+                attempt.dispatch_state == "response_received"
+                and attempt.queue_job_id == operation.queue_job_id
+            ):
                 try:
                     resume_window_attempt(
                         attempt,
@@ -2434,7 +2440,9 @@ def run_document_block_workflow(
                     )
                 except TranslationOperationCancellation:
                     raise
-                except Exception:  # noqa: BLE001 - durable attempt state is the classifier.
+                except Exception as exc:  # durable attempt state is the classifier
+                    if is_store_conflict(exc):
+                        raise
                     current = _refresh_window_attempt(attempt)
                     raise partial_window(
                         current,

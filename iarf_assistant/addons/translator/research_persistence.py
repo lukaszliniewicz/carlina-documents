@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import math
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -83,6 +84,7 @@ TERMINAL_TOOL_STATES = frozenset(
 DETERMINATE_TOOL_STATES = frozenset({"succeeded", "blocked", "failed", "cancelled"})
 ACTIVE_ATTEMPT_STATES = frozenset({"prepared", "dispatched", "response_received"})
 _MAX_JSON_BYTES = 4 * 1024 * 1024
+WRITE_LOCK_SECONDS = 30.0
 _MAX_EVENT_CHAIN = 10_000
 _MAX_CALLS = 100_000
 _MAX_PROVIDER_CALL_ID_BYTES = 16 * 1024
@@ -364,15 +366,28 @@ def _reject_dirty_research_uow(session: Any) -> None:
 
 
 def _ensure_transaction(session: Any) -> None:
-    """Make nested savepoints atomic on SQLite's deferred transactions."""
+    """Take SQLite's write lock before a savepoint that reads and then writes.
+
+    SQLite refuses such a write at once when somebody else has committed since
+    the first read. A tool that has answered must not lose its result to that,
+    because it is never called a second time.
+    """
 
     connection = session.connection()
     if connection.dialect.name != "sqlite":
         return
     proxied = connection.connection
     driver = getattr(proxied, "driver_connection", proxied)
-    if not bool(getattr(driver, "in_transaction", False)):
-        connection.exec_driver_sql("BEGIN")
+    if bool(getattr(driver, "in_transaction", False)):
+        return
+    deadline = time.monotonic() + WRITE_LOCK_SECONDS
+    while True:
+        try:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            return
+        except OperationalError as exc:
+            if not is_database_locked(exc) or time.monotonic() >= deadline:
+                raise
 
 
 def _canonical(value: object, code: str, *, maximum: int = _MAX_JSON_BYTES) -> Any:
@@ -1546,6 +1561,8 @@ def persist_research_run(
             active.flush()
             _refresh_run_state_head(run, active)
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-run-conflict") from exc
     return run
 
@@ -2107,6 +2124,8 @@ def _append_research_turn(
                 durable_run.started_at = durable_run.started_at or utc_now_db()
             _refresh_run_state_head(durable_run, active)
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-turn-conflict") from exc
     return turn
 
@@ -2226,6 +2245,8 @@ def reserve_research_turn(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-turn-conflict") from exc
     return turn, attempt
 
@@ -3301,7 +3322,6 @@ def claim_research_tool_call(
     if durable.argument_state != "parsed":
         raise BlockContractError("research-tool-invalid-arguments")
     old_version = durable.state_version
-    now = utc_now_db()
     # Capture the exact preflight fence before the race hook.  The hook is
     # deliberately allowed to renew the operation (even in this session),
     # and the SQL CAS below must never seal that renewal with stale values.
@@ -3312,6 +3332,8 @@ def claim_research_tool_call(
         race_hook()
     try:
         _ensure_transaction(active)
+        # The lease may have ended while another process held the lock.
+        now = utc_now_db()
         with active.begin_nested():
             result = active.execute(
                 update(TranslationResearchToolCall)
@@ -3382,6 +3404,8 @@ def claim_research_tool_call(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-tool-claim-conflict") from exc
     return fresh
 
@@ -3692,6 +3716,8 @@ def block_prepared_research_tool_call(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-tool-block-conflict") from exc
     return _fresh_call(durable.id, active)
 
@@ -3782,6 +3808,8 @@ def cancel_research_tool_call(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-cancel-conflict") from exc
     return _fresh_call(durable.id, active)
 
@@ -3863,6 +3891,8 @@ def reconcile_research_tool_call(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-uncertain-conflict") from exc
     return _fresh_call(durable.id, active)
 
@@ -4211,6 +4241,8 @@ def transition_research_run(
     except BlockContractError:
         raise
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("research-run-transition-conflict") from exc
     return _fresh_run(durable.id, active)
 

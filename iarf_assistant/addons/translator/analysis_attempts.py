@@ -20,6 +20,8 @@ from sqlalchemy.orm import make_transient_to_detached
 from carlina.core.utc import utc_iso, utc_now_db
 from iarf_assistant.extensions import db
 
+from ...database_utils import is_database_locked
+
 from .analysis_contract import private_witness, private_witness_candidates
 from .block_contract import (
     BlockContractError,
@@ -1058,6 +1060,8 @@ def append_analysis_attempt_event(
             )
             active_session.flush()
     except (IntegrityError, OperationalError) as exc:
+        if is_database_locked(exc):
+            raise
         raise BlockContractError("analysis-event-conflict") from exc
     return event
 

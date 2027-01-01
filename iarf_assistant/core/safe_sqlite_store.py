@@ -26,6 +26,8 @@ MAX_KEY_CHARS = 512
 MAX_QUEUE_NAME_CHARS = 128
 MAX_ENQUEUE_JOB_ID_CHARS = 128
 MAX_LEASE_EXPIRY_SECONDS = 24 * 60 * 60
+# Raise it with every change of the tables, so that existing files are updated.
+_SCHEMA_VERSION = 1
 _SAFE_ENQUEUE_JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 
 
@@ -50,7 +52,7 @@ def _encode_json(value: Any) -> str:
             separators=(",", ":"),
             sort_keys=True,
         )
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise SafeSQLiteStoreError(
             "Queue/cache values must contain only JSON-compatible data."
         ) from exc
@@ -213,6 +215,9 @@ class JsonSQLiteStore:
         self._connection.execute("PRAGMA synchronous=FULL")
         self._connection.execute("PRAGMA temp_store=MEMORY")
         connection = self._connection
+        if connection.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION:
+            # Reading a status must not have to wait for the writer.
+            return
         connection.execute("BEGIN IMMEDIATE")
         try:
             connection.execute(
@@ -314,6 +319,7 @@ class JsonSQLiteStore:
                     ON json_queue_claims(queue_name, expires_at)
                 """
             )
+            connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
         except BaseException:
             connection.rollback()
             raise

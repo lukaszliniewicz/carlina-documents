@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from urllib.parse import unquote
+
+from bs4 import BeautifulSoup, Tag
 
 from .block_contract import (
     TranslationBlock,
@@ -35,6 +38,9 @@ _MESSAGES = {
     ),
     "target-document-id-duplicate": "Two elements would have the same id.",
     "target-document-markup": "An element would be opened and never closed.",
+    "target-document-note-empty": (
+        "A note mark has no text, or the note that it leads to is empty."
+    ),
     "target-document-root": "Nothing would be left in the body of the document.",
     "target-document-size": "The document is too large to export.",
     "target-document-url": "A link or image has an address that an export cannot hold.",
@@ -117,12 +123,38 @@ def source_as_translation(plan: TranslationSourcePlan) -> str:
         )
 
 
+def _declares_mark(tag: Tag) -> bool:
+    return (
+        str(tag.get("role") or "").casefold() == "doc-noteref"
+        or "noteref" in str(tag.get("epub:type") or "").casefold().split()
+    )
+
+
+def _has_empty_note(document: str) -> bool:
+    """Look for what the exporter refuses, although the document is whole."""
+
+    soup = BeautifulSoup(document, "html.parser")
+    targets = {str(tag["id"]): tag for tag in soup.find_all(id=True)}
+    for mark in soup.find_all(
+        lambda tag: _declares_mark(tag) or "footnote-ref" in (tag.get("class") or [])
+    ):
+        note = targets.get(unquote(str(mark.get("href") or "").strip()[1:]))
+        if note is None and not _declares_mark(mark):
+            continue
+        if not mark.get_text(" ", strip=True) or (
+            note is not None and not note.get_text(" ", strip=True)
+        ):
+            return True
+    return False
+
+
 def export_problem(plan: TranslationSourcePlan) -> ExportProblem | None:
     """Return what would stop the export of this document, or ``None``."""
 
     with shared_source_indexes(plan):
         try:
-            source_as_translation(plan)
+            if _has_empty_note(source_as_translation(plan)):
+                return ExportProblem("target-document-note-empty")
         except _RENDER_ERRORS as error:
             if getattr(error, "code", None) == "target-document-block-overlap":
                 return _problem(error, overlapping_blocks(plan))

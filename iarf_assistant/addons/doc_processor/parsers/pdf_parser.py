@@ -12,6 +12,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
+from datetime import datetime
 from pathlib import Path
 
 import pymupdf as fitz
@@ -141,6 +142,8 @@ from .semantic_validation import (
 )
 
 logger = logging.getLogger(__name__)
+# Answers a page batch may use before its run stops.
+BATCH_ATTEMPTS = 3
 
 _PAGE_BATCH_V1_INSTRUCTION_SUFFIX = (
     "\n\nMULTIPAGE RESPONSE CONTRACT (overrides top-level HTML instructions):\n"
@@ -2059,6 +2062,8 @@ class PdfParser(PdfImageRenderer):
         except ExternalWorkPending:
             raise
         except Exception as exc:
+            if self._can_be_repeated(exc):
+                raise
             self._record_evaluation_decision(page_number, "failure", original_output)
             error_type, status_code = _source_safe_exception_facts(exc)
             logger.warning(
@@ -2925,6 +2930,8 @@ class PdfParser(PdfImageRenderer):
                 self._record_preparation("heading_refinement", "completed")
             return metadata
         except Exception as exc:
+            if self._can_be_repeated(exc):
+                raise
             self._record_model_stage_diagnostic("metadata_heading_structure", exc)
             if budgeted and self._recoverable_refinement_error(exc):
                 reason = (
@@ -2954,6 +2961,18 @@ class PdfParser(PdfImageRenderer):
                 status_code,
             )
             return metadata
+
+    def _can_be_repeated(self, error: Exception) -> bool:
+        """Say whether a passive run should wait instead of losing this step.
+
+        The database was locked or the renderer was busy. Answers that agents
+        have already sent are found again when the same delivery returns.
+        """
+
+        return self._uses_passive_page_batches() and (
+            is_store_conflict(error)
+            or (isinstance(error, RenderError) and error.recoverable)
+        )
 
     @timed_phase("metadata_total")
     def _extract_document_metadata(
@@ -3318,6 +3337,8 @@ class PdfParser(PdfImageRenderer):
             self._report_progress(progress_callback, 100, "Metadata pre-pass complete.")
             return best_metadata or self.document_metadata or {}
         except Exception as exc:
+            if self._can_be_repeated(exc):
+                raise
             self._record_model_stage_diagnostic("metadata_prepass", exc)
             self._write_debug_artifacts()
             if budgeted:
@@ -3758,6 +3779,8 @@ class PdfParser(PdfImageRenderer):
                     try:
                         model_decision = future.result()
                     except Exception as exc:
+                        if self._can_be_repeated(exc):
+                            raise
                         error_type, status_code = _source_safe_exception_facts(exc)
                         logger.warning(
                             "Boundary model failed after page %s. type=%s status=%s",
@@ -4116,6 +4139,35 @@ class PdfParser(PdfImageRenderer):
                 raise RuntimeError("PDF extraction issue report limit exceeded.")
             self.extraction_issues_by_page = updated
 
+    def _batch_attempt_limit(self, batch_id: str) -> int:
+        """Return how many answers a batch may use before its run stops.
+
+        A batch that had used them all gets as many again with each resume. The
+        earlier answers are replayed first, so a resumed run continues with a
+        packet that no agent has seen.
+        """
+
+        from ....core.mcp_completion import passive_execution_context
+
+        context = passive_execution_context()
+        if context is None:
+            return BATCH_ATTEMPTS
+        from ....models import McpExecution, McpWorkItem
+
+        execution = db.session.get(McpExecution, context.execution_id)
+        recovery = (execution.request_json or {}).get("recovery") if execution else None
+        resumed_at = (recovery or {}).get("resumed_at")
+        if not resumed_at:
+            # Resumed before the time was recorded, or never.
+            return BATCH_ATTEMPTS * (1 + (recovery or {}).get("generation", 0))
+        answered = McpWorkItem.query.filter(
+            McpWorkItem.execution_id == context.execution_id,
+            McpWorkItem.batch_id == batch_id,
+            McpWorkItem.dispatch_phase == "page_extraction",
+            McpWorkItem.completed_at <= datetime.fromisoformat(resumed_at),
+        ).count()
+        return BATCH_ATTEMPTS * (1 + answered // BATCH_ATTEMPTS)
+
     def _call_page_batch_model(
         self,
         rendered_pages: dict[int, tuple[str, str]],
@@ -4167,7 +4219,9 @@ class PdfParser(PdfImageRenderer):
         # atomic publication. Passive replay consumes already accepted calls.
         feedback = None
         detailed_feedback = self.settings.get("mcp_batch_feedback") == "validation-v1"
-        for attempt in range(3):
+        attempt = -1
+        while True:
+            attempt += 1
             retry_messages = list(messages)
             if attempt:
                 retry_messages.append(
@@ -4281,7 +4335,8 @@ class PdfParser(PdfImageRenderer):
                         allow_issues=allow_issues,
                     ),
                     "attempt": attempt + 1,
-                    "max_attempts": 3,
+                    # Part of the next packet, so it may not depend on a resume.
+                    "max_attempts": BATCH_ATTEMPTS * (attempt // BATCH_ATTEMPTS + 1),
                 }
                 if isinstance(exc, ListContinuationError):
                     feedback.update(
@@ -4291,9 +4346,11 @@ class PdfParser(PdfImageRenderer):
                     )
                 with self.metrics_lock:
                     self.metrics["batch_validation_error"] = feedback
-                if attempt == 2:
+                if (
+                    attempt + 1 == feedback["max_attempts"]
+                    and attempt + 1 >= self._batch_attempt_limit(batch_id)
+                ):
                     raise PageBatchValidationError(feedback) from None
-        raise RuntimeError("PDF batch produced no validated output.")
 
     def _process_page_batch_with_context(
         self,
@@ -5170,6 +5227,7 @@ class PdfParser(PdfImageRenderer):
                                     )
                                 )
                         pending_items = []
+                        rejected = None
                         while active_batches:
                             window = int(raw_batch_plan.get("max_in_flight") or 4)
                             wave_batches = list(active_batches.values())[:window]
@@ -5224,6 +5282,11 @@ class PdfParser(PdfImageRenderer):
                                         ):
                                             postponed = exc
                                             continue
+                                        if passive_model is not None and isinstance(
+                                            exc, PageBatchValidationError
+                                        ):
+                                            rejected = exc
+                                            continue
                                         partial_error = True
                                         page_num = first_missing_page(batch)
                                         if page_num is not None:
@@ -5266,6 +5329,9 @@ class PdfParser(PdfImageRenderer):
                                     item["work_item_id"] for item in pending_items
                                 ]}, batch_boundaries
                             )
+                        if rejected is not None and not partial_error:
+                            # Every other batch has been read; the run can wait.
+                            raise rejected
                 elif parallel_enabled:
                     logger.info(
                         "Running PDF extraction in parallel mode for '%s'.",
@@ -5620,7 +5686,12 @@ class PdfParser(PdfImageRenderer):
                 str(exc),
                 locals().get("boundary_flags", saved_state.get("boundary_flags", {})),
             )
-        except (RenderError, PassiveReplayConflict, ListContinuationError):
+        except (
+            RenderError,
+            PassiveReplayConflict,
+            ListContinuationError,
+            PageBatchValidationError,
+        ):
             # The worker persists this under its document/execution fence. Keep
             # validated batches consumed since the last external-work boundary.
             # Images are disposable and can be rendered again after a restart.

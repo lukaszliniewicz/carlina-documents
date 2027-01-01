@@ -16,6 +16,7 @@ from typing import Any
 from carlina.core.tool_risk import tool_is_read_only
 from carlina.runtime_environment import is_worker_process
 
+from ...core.mcp_jobs import is_store_conflict
 from ...extensions import db
 from .analysis_attempts import (
     rehydrate_analysis_attempt,
@@ -1004,7 +1005,11 @@ def run_block_research(
                         raise BlockContractError("research-not-admissible") from exc
                     raise BlockContractError("research-not-admissible")
                 if attempt.dispatch_state == "response_received":
-                    resume_analysis_attempt(attempt, verified_plan=verified_plan)
+                    # The answer is saved. A later claim of the same delivery
+                    # may use it, so nobody has to pay for it twice.
+                    resume_analysis_attempt(
+                        attempt, verified_plan=verified_plan, lineage=True
+                    )
                     active.expire_all()
                     continue
                 if attempt.dispatch_state == "prepared":
@@ -1214,6 +1219,9 @@ def run_block_research(
             verification_context=verification_context,
         )
     except Exception as exc:  # noqa: BLE001 - injected provider boundary
+        if is_store_conflict(exc):
+            active.rollback()
+            raise
         _not_admissible(
             run,
             active,

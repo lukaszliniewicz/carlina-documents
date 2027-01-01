@@ -130,9 +130,13 @@ def _assert_attempt_scope(
     source_plan: SourcePlanRecord,
     window: TranslationWindow,
     verified_evidence: VerifiedWindowEvidence | None = None,
+    verified_plan: TranslationSourcePlan | None = None,
 ) -> ProviderPacket:
     packet = rehydrate_window_attempt(
-        attempt, source_plan, verified_evidence=verified_evidence
+        attempt,
+        source_plan,
+        verified_evidence=verified_evidence,
+        verified_plan=verified_plan,
     )
     if (
         attempt.operation_id != operation.id
@@ -608,6 +612,10 @@ def finalize_staged_window_attempt(
     expected_queue_job_id = operation.queue_job_id
     if cancellation_boundary is not None:
         cancellation_boundary()
+    # Reading a whole book takes long, so it happens before the write lock.
+    plan_read_here = (
+        rehydrate_source_plan(source_plan) if verified_evidence is None else None
+    )
 
     started = perf_counter()
     timing: dict[str, object] = {"outcome": "failed"}
@@ -618,11 +626,15 @@ def finalize_staged_window_attempt(
         retry_number += 1
         timing.clear()
         timing.update(retries=retry_number, outcome="failed")
-        read_started = perf_counter()
-        # The savepoint is entered before the reads intentionally: in SQLite
-        # this establishes the deferred read snapshot that must be discarded
-        # and rebuilt if the first write encounters SQLITE_BUSY_SNAPSHOT.
+        lock_started = perf_counter()
         with _session.begin_nested():
+            # The write lock comes first. SQLite refuses a write at once when
+            # somebody else has committed since the transaction's first read, so
+            # reading first could lose to other agents again and again. Staging
+            # and every target or alignment change share this lock.
+            lock_target_dependency_scope(source_plan_id)
+            write_started = perf_counter()
+            timing["lock_acquire_ms"] = (write_started - lock_started) * 1000
             _session.expire_all()
             current_attempt = _session.get(
                 TranslationWindowAttempt, attempt_id, populate_existing=True
@@ -645,6 +657,7 @@ def finalize_staged_window_attempt(
                 source_plan=current_plan,
                 window=window,
                 verified_evidence=verified_evidence,
+                verified_plan=plan_read_here,
             )
             # The conductor has already fully verified this immutable source
             # during this invocation. Recheck its binding on every replay,
@@ -656,8 +669,10 @@ def finalize_staged_window_attempt(
                     owner_user_id=current_operation.owner_user_id,
                 )
                 if verified_evidence is not None
-                else rehydrate_source_plan(current_plan)
+                else plan_read_here
             )
+            if verified_plan is None:
+                raise BlockContractError("window-finalize-missing")
             links = _ordered_links(current_attempt, current_plan, window)
             expected_method = _expected_alignment_method(packet)
             existing = _existing_receipt_or_none(
@@ -670,18 +685,10 @@ def finalize_staged_window_attempt(
             )
             if existing is not None:
                 timing.update(
-                    outcome="recovered", pre_lock_ms=(perf_counter() - read_started) * 1000,
-                    lock_acquire_ms=0.0, write_work_ms=0.0,
+                    outcome="recovered",
+                    write_work_ms=(perf_counter() - write_started) * 1000,
                 )
                 return existing
-            _require_live_operation(
-                current_attempt,
-                current_operation,
-                current_plan,
-                expected_version=expected_version,
-                expected_queue_job_id=expected_queue_job_id,
-            )
-            # This read-only check remains inside the retry snapshot.
             manifests = _provider_manifests_for_attempt(
                 current_attempt,
                 current_plan,
@@ -690,16 +697,11 @@ def finalize_staged_window_attempt(
                 links=links,
                 verified_plan=verified_plan,
             )
-            # This lock is shared with staging and each paired target/alignment CAS.
-            lock_started = perf_counter()
-            timing["pre_lock_ms"] = (lock_started - read_started) * 1000
-            lock_target_dependency_scope(current_plan.id)
-            write_started = perf_counter()
-            timing["lock_acquire_ms"] = (write_started - lock_started) * 1000
-            # Recheck mutable operation state after the read-only preparation
-            # and writer-lock acquisition, not merely before that interval.
+            # Nobody can change the operation now, but its lease can end.
             _require_live_operation(
-                current_attempt, current_operation, current_plan,
+                current_attempt,
+                current_operation,
+                current_plan,
                 expected_version=expected_version,
                 expected_queue_job_id=expected_queue_job_id,
             )

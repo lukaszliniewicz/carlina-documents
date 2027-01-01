@@ -402,6 +402,21 @@ def test_five_formats_write_private_artifact_and_reassemble_chunks(
         assert result["mimetype"] == MIMETYPES[export_format]
         assert result["download_name"] == f"synthetic_book.{export_format}"
 
+        # The worker may have ended after publishing and before recording it,
+        # and the owner may have gone on with the document since.
+        assert document.output_html == original_html
+        corrected_html = original_html.replace("</p>", " Corrected.</p>", 1)
+        assert corrected_html != original_html
+        document.filename = "renamed before recording.pdf"
+        document.output_html = corrected_html
+        db.session.commit()
+        again = worker.mcp_export_document(payload, queue, operation_id)
+        assert again == result
+        assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+        db.session.refresh(document)
+        assert document.output_html == corrected_html
+        document.output_html = original_html
+
         # The document may be renamed after export; the queue result is the
         # durable filename witness for this operation.
         document.filename = "renamed after export.pdf"

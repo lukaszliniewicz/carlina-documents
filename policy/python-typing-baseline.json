@@ -6414,22 +6414,6 @@
         }
       },
       {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 34,
-          "endColumn": 46,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 74,
-          "endColumn": 86,
-          "lineCount": 1
-        }
-      },
-      {
         "code": "reportArgumentType",
         "range": {
           "startColumn": 1,
@@ -14414,40 +14398,6 @@
         }
       }
     ],
-    "./iarf_assistant/core/mcp_completion.py": [
-      {
-        "code": "reportAttributeAccessIssue",
-        "range": {
-          "startColumn": 18,
-          "endColumn": 26,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 31,
-          "endColumn": 43,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 77,
-          "endColumn": 79,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportOptionalMemberAccess",
-        "range": {
-          "startColumn": 36,
-          "endColumn": 38,
-          "lineCount": 1
-        }
-      }
-    ],
     "./iarf_assistant/core/mcp_gateway.py": [
       {
         "code": "reportAttributeAccessIssue",
@@ -14808,78 +14758,6 @@
         "range": {
           "startColumn": 6,
           "endColumn": 14,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 10,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 20,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 27,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 20,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 13,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 15,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 21,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 18,
-          "lineCount": 1
-        }
-      },
-      {
-        "code": "reportCallIssue",
-        "range": {
-          "startColumn": 8,
-          "endColumn": 18,
           "lineCount": 1
         }
       },

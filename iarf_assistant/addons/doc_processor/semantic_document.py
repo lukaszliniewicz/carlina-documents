@@ -499,6 +499,7 @@ def canonicalize_document_html(
     controls = soup.find_all(string=CONTROL_CHARACTER_RE)
     for text in controls:
         text.replace_with(CONTROL_CHARACTER_RE.sub("", text))
+    controls_removed = bool(controls)
 
     for tag in list(soup.find_all(True)):
         # ``decompose()`` removes every descendant from the tree as well.  The
@@ -543,6 +544,12 @@ def canonicalize_document_html(
                 del tag.attrs[raw_name]
                 _diagnostic(diagnostics, "warning", "invalid_attribute_removed")
             else:
+                # The address of an image was checked as it is, and names a file.
+                if attr_name != "src" and CONTROL_CHARACTER_RE.search(
+                    _attribute_text(cleaned)
+                ):
+                    cleaned = CONTROL_CHARACTER_RE.sub("", _attribute_text(cleaned))
+                    controls_removed = True
                 tag.attrs[attr_name] = cleaned
                 if raw_name != attr_name:
                     del tag.attrs[raw_name]
@@ -640,14 +647,7 @@ def canonicalize_document_html(
         ):
             subtitle.insert_before("\n")
 
-    cleaned = bool(controls)
-    for tag in soup.find_all(True):
-        for name, value in tag.attrs.items():
-            # The address of an image was checked as it is, and names a file.
-            if name != "src" and CONTROL_CHARACTER_RE.search(_attribute_text(value)):
-                tag[name] = CONTROL_CHARACTER_RE.sub("", _attribute_text(value))
-                cleaned = True
-    if cleaned:
+    if controls_removed:
         _diagnostic(diagnostics, "warning", "control_character_removed")
 
     canonical = serialize_semantic_html(soup)

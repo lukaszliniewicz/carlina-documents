@@ -483,10 +483,14 @@ def resume_execution(
     if is_complete_pdf_image_review_state(settings.get("pdf_state")):
         # The run stopped after the picture review; nobody has to repeat it.
         receipt["task"] = "resume_pdf_parsing"
-    next_contract = {**contract, "attempts": [*receipts, receipt]}
+    now = utc_now_db()
+    next_contract = {
+        **contract,
+        "attempts": [*receipts, receipt],
+        "resumed_at": now.isoformat(),
+    }
     settings["active_job_id"] = job_id
     settings.pop("mcp_recovery", None)
-    now = utc_now_db()
     try:
         with db.session.no_autoflush:
             changed_execution = db.session.execute(

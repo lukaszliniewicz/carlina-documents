@@ -57,7 +57,9 @@ _window_persistence = import_module(f"{_translator}.window_persistence")
 _operations = import_module(f"{_translator}.operations")
 _models = import_module(f"{_translator}.models")
 _core_models = import_module(f"{_ROOT}.models")
+_database_utils = import_module(f"{_ROOT}.database_utils")
 _encryption = import_module(f"{_ROOT}.core.encryption")
+_mcp_jobs = import_module(f"{_ROOT}.core.mcp_jobs")
 _extensions = import_module(f"{_ROOT}.extensions")
 
 AttestedDocumentSnapshot = _contract.AttestedDocumentSnapshot
@@ -1886,6 +1888,138 @@ def _operation_analysis_attempts(operation: Any) -> list[Any]:
 def _generated(provider: Any, source: str, request: Mapping[str, Any]) -> str:
     response = provider.completion(source=source, messages=request["messages"])
     return response["choices"][0]["message"]["content"]
+
+
+def _busy_once(monkeypatch, owner, name):
+    """Let one call meet a locked database."""
+
+    real = getattr(owner, name)
+    calls = []
+
+    def patched(*args, **kwargs):
+        calls.append(name)
+        if len(calls) == 1:
+            raise _database_utils.DatabaseBusyError(
+                "test", attempts=3, elapsed_seconds=20
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, patched)
+    return calls
+
+
+def test_a_locked_database_costs_an_agent_no_translated_window(app, monkeypatch):
+    user, project, record, operation, plan = _state(passive=True)
+    harness = _PassiveHarness(app, user, project, operation)
+    provider = _DeterministicProvider(plan, record)
+
+    def window():
+        db.session.expire_all()
+        return (
+            db.session.query(TranslationWindowAttempt)
+            .filter_by(operation_id=harness.operation.id)
+            .one()
+        )
+
+    # The work item cannot be stored.
+    _busy_once(monkeypatch, _mcp_jobs, "get_or_create_work")
+    with pytest.raises(_database_utils.DatabaseBusyError):
+        harness.run()
+    assert window().dispatch_state == "dispatched"
+    db.session.rollback()
+    harness.reenter()
+    with pytest.raises(ExternalWorkPending) as pending:
+        harness.run()
+    claimed, request = harness.claim(pending.value.work_item_id)
+    harness.submit(
+        claimed, _generated(provider, "translator_block_translation_window", request)
+    )
+
+    # The answer has arrived, but its blocks cannot be stored.
+    harness.reenter()
+    _busy_once(monkeypatch, _window_execution, "persist_target_revision")
+    with pytest.raises(_database_utils.DatabaseBusyError):
+        harness.run()
+    assert window().dispatch_state == "response_received"
+    db.session.rollback()
+    harness.reenter()
+    try:
+        harness.run()
+    except ExternalWorkPending:
+        pass  # The next window.
+    db.session.expire_all()
+    first = (
+        db.session.query(TranslationWindowAttempt)
+        .filter_by(operation_id=harness.operation.id)
+        .order_by(TranslationWindowAttempt.created_at)
+        .first()
+    )
+    assert first.dispatch_state in {"staged", "completed"}
+    assert first.retry_of_attempt_id is None
+
+
+def test_a_locked_database_costs_no_second_try_of_a_window(app, monkeypatch):
+    user, project, record, operation, plan = _state(passive=True)
+    harness = _PassiveHarness(app, user, project, operation)
+    provider = _DeterministicProvider(plan, record)
+    with pytest.raises(ExternalWorkPending) as pending:
+        harness.run()
+    claimed, request = harness.claim(pending.value.work_item_id)
+    harness.submit(
+        claimed, _generated(provider, "translator_block_translation_window", request)
+    )
+
+    # The first answer breaks a rule, and its second try cannot be stored.
+    real = _window_execution.normalize_window_response
+    refusals: list[int] = []
+
+    def refuse_once(*args, **kwargs):
+        if not refusals:
+            refusals.append(1)
+            raise _contract.BlockContractError("compact-markup-cardinality")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_window_execution, "normalize_window_response", refuse_once)
+    prepare = _workflow_runtime.prepare_and_commit_window_attempt
+    retries: list[int] = []
+
+    def busy_retry(*args, **kwargs):
+        if kwargs.get("retry_of_attempt_id") is not None:
+            retries.append(1)
+            if len(retries) == 1:
+                raise _database_utils.DatabaseBusyError(
+                    "test", attempts=3, elapsed_seconds=20
+                )
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(
+        _workflow_runtime, "prepare_and_commit_window_attempt", busy_retry
+    )
+    harness.reenter()
+    with pytest.raises(_database_utils.DatabaseBusyError):
+        harness.run()
+    db.session.rollback()
+    harness.reenter()
+    with pytest.raises(ExternalWorkPending) as again:
+        harness.run()
+    assert again.value.work_item_id != pending.value.work_item_id
+    assert refusals == [1] and len(retries) == 2
+
+
+def test_a_locked_database_costs_an_agent_no_analysis(app, monkeypatch):
+    user, project, _record, operation, _plan = _state(
+        passive=True, passive_analysis=True
+    )
+    harness = _PassiveHarness(app, user, project, operation)
+    _busy_once(monkeypatch, _mcp_jobs, "get_or_create_work")
+    with pytest.raises(_database_utils.DatabaseBusyError):
+        harness.run()
+    db.session.rollback()
+    harness.reenter()
+    with pytest.raises(ExternalWorkPending):
+        harness.run()
+    (attempt,) = _operation_analysis_attempts(operation)
+    assert attempt.dispatch_state == "dispatched"
 
 
 def test_passive_pre_analysis_runs_as_leased_work_across_queue_reentries(app):

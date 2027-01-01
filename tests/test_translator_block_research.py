@@ -26,6 +26,9 @@ _persistence = importlib.import_module(
 _planner = importlib.import_module(
     "iarf" + "_assistant.addons.translator.block_planner"
 )
+_execution = importlib.import_module(
+    "iarf" + "_assistant.addons.translator.analysis_execution"
+)
 _research = importlib.import_module(
     "iarf" + "_assistant.addons.translator.block_research"
 )
@@ -960,6 +963,39 @@ def test_reentry_claims_a_prepared_turn_once_without_new_reservation(app):
     assert result and result["run_state"] == "completed"
 
 
+def test_a_saved_answer_is_used_by_the_next_claim_of_its_delivery(app, monkeypatch):
+    record, operation = _state()
+    manager = _Manager()
+    finalize = _execution._finalize_response
+    answers = []
+
+    def adapter(**_kwargs):
+        answers.append(1)
+        return {"conclusion": "Answered once.", "tool_calls": []}
+
+    def busy(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_execution, "_finalize_response", busy)
+    with pytest.raises(sqlite3.OperationalError):
+        _research.run_block_research(**_kwargs(record, operation, manager, adapter))
+    attempt = _models.TranslationAnalysisAttempt.query.one()
+    assert attempt.dispatch_state == "response_received"
+
+    monkeypatch.setattr(_execution, "_finalize_response", finalize)
+    operation = _operations.renew_operation_lease(
+        operation, expected_version=operation.version
+    )
+    db.session.commit()
+    run = _models.TranslationResearchRun.query.one()
+    result = _research.run_block_research(
+        **{**_kwargs(record, operation, manager, adapter), "run": run}
+    )
+    assert result and result["run_state"] == "completed"
+    assert len(answers) == 1
+    assert _models.TranslationAnalysisAttempt.query.count() == 1
+
+
 def test_stale_prepared_and_provider_failure_use_two_dispatch_budget(app):
     record, operation = _state()
     manager = _Manager()
@@ -1360,6 +1396,65 @@ def test_transient_reservation_lock_retries_without_duplicate_tool_dispatch(
     assert model_calls == 2
     assert manager.dispatch_count == 1
     assert TranslationResearchToolCall.query.count() == 1
+
+
+@pytest.mark.parametrize(
+    ("module", "step"),
+    [
+        ("analysis_execution", "_claim_dispatch"),
+        ("research_execution", "claim_research_tool_call"),
+    ],
+)
+def test_research_waits_for_a_locked_database(app, monkeypatch, module, step):
+    record, operation = _state()
+    manager = _Manager()
+    answers = [
+        {
+            "conclusion": None,
+            "tool_calls": [
+                {
+                    "id": "lookup",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": '{"q":"term"}'},
+                }
+            ],
+        },
+        {"conclusion": "Found after the wait.", "tool_calls": []},
+    ]
+    asked = []
+
+    def adapter(**_kwargs):
+        asked.append(1)
+        return answers[len(asked) - 1]
+
+    owner = importlib.import_module(f"{_models.__package__}.{module}")
+    claim_module = f"{_models.__package__}.research_persistence"
+    real = getattr(owner, step)
+    refusals = []
+
+    def refuse(*_args, **_kwargs):
+        raise OperationalError(
+            "UPDATE", {}, sqlite3.OperationalError("database is locked")
+        )
+
+    def busy_once(*args, **kwargs):
+        if refusals:
+            return real(*args, **kwargs)
+        refusals.append(1)
+        if step == "_claim_dispatch":
+            refuse()
+        with monkeypatch.context() as patch:
+            patch.setattr(f"{claim_module}._ensure_transaction", refuse)
+            return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, step, busy_once)
+    call = _kwargs(record, operation, manager, adapter)
+    with pytest.raises(OperationalError):
+        _research.run_block_research(**call)
+    run = _models.TranslationResearchRun.query.one()
+    conclusion = _research.run_block_research(**call, run=run)
+    assert conclusion and conclusion["run_state"] == "completed"
+    assert len(asked) == 2 and manager.dispatch_count == 1
 
 
 def test_invalid_tool_arguments_are_witnessed_and_valid_siblings_continue(app):

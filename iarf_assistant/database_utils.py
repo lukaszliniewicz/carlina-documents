@@ -221,7 +221,7 @@ def run_transaction_with_retry(
             )
             time.sleep(sleep_seconds)
             delay = min(max_delay_seconds, delay * 2)
-        except Exception:
+        except BaseException:  # A superseded attempt is not an Exception.
             _rollback_quietly(session)
             raise
 

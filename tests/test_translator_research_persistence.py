@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import contextmanager
+import threading
+from contextlib import closing, contextmanager
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1636,6 +1637,72 @@ def test_research_executor_commits_claim_before_one_shot_dispatch(app):
     with pytest.raises(BlockContractError, match="not-prepared"):
         execute_research_tool_call(call, addon_manager=manager)
     assert manager.dispatch_count == 1
+
+
+def test_a_tool_result_survives_a_commit_during_its_verification(app, monkeypatch):
+    """SQLite refuses a write at once when somebody committed since the first read."""
+
+    call, _operation = _prepared_execution_call(call_id="busy-result")
+    path = app.config["SQLALCHEMY_DATABASE_URI"].removeprefix("sqlite:///")
+    real = research_persistence._verify_call
+    writers = []
+    committed = []
+
+    def write_elsewhere(number):
+        with closing(sqlite3.connect(path, timeout=10)) as other:
+            other.execute(
+                "INSERT INTO user(email, password_hash) VALUES (?, 'x')",
+                (f"other-{number}@example.test",),
+            )
+            other.commit()
+        committed.append(number)
+
+    def verify_while_others_write(*args, **kwargs):
+        verified = real(*args, **kwargs)
+        writer = threading.Thread(target=write_elsewhere, args=(len(writers),))
+        writers.append(writer)
+        writer.start()
+        # While the tool's own transaction writes, the other writer has to wait.
+        driver = db.session.connection().connection.driver_connection
+        writer.join(timeout=0.3 if driver.in_transaction else 10)
+        return verified
+
+    monkeypatch.setattr(
+        research_persistence, "_verify_call", verify_while_others_write
+    )
+    manager = _ResearchToolManager(lambda *_args: {"status": "ok"})
+    terminal = execute_research_tool_call(call, addon_manager=manager)
+    db.session.commit()
+    for writer in writers:
+        writer.join(timeout=10)
+    assert terminal.state == "succeeded"
+    assert manager.dispatch_count == 1
+    assert len(writers) >= 2
+    assert sorted(committed) == list(range(len(writers)))
+
+
+def test_a_tool_is_not_called_when_its_lease_ends_during_the_wait(app, monkeypatch):
+    call, operation = _prepared_execution_call(call_id="late-lock")
+    lease_end = operation.lease_expires_at
+    real = research_persistence._ensure_transaction
+
+    def wait_past_the_lease(session):
+        real(session)
+        monkeypatch.setattr(
+            research_persistence,
+            "utc_now_db",
+            lambda: lease_end + timedelta(seconds=1),
+        )
+
+    monkeypatch.setattr(
+        research_persistence, "_ensure_transaction", wait_past_the_lease
+    )
+    manager = _ResearchToolManager(lambda *_args: {"status": "ok"})
+    with pytest.raises(BlockContractError, match="research-tool-claim-race"):
+        execute_research_tool_call(call, addon_manager=manager)
+    db.session.rollback()
+    assert manager.dispatch_count == 0
+    assert db.session.get(TranslationResearchToolCall, call.id).state == "prepared"
 
 
 @pytest.mark.parametrize("drift", ["write", "identity", "schema"])

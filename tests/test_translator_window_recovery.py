@@ -456,7 +456,7 @@ def test_finalization_rechecks_tampered_target_after_verified_plan_reuse(app):
     assert db.session.query(_models.TranslationTargetAlignmentActive).count() == 0
 
 
-def test_finalization_replays_after_wal_read_snapshot_lock(app, monkeypatch):
+def test_finalization_never_loses_to_an_unrelated_commit(app, monkeypatch):
     plan, record, operation, window = _state()
     attempt = _stage(plan, record, operation, window)
     assert attempt is not None
@@ -474,12 +474,11 @@ def test_finalization_replays_after_wal_read_snapshot_lock(app, monkeypatch):
     def lock_after_unrelated_commit(source_plan_id):
         nonlocal lock_calls
         lock_calls += 1
-        if lock_calls == 1:
-            unrelated_writer.execute(
-                "INSERT INTO user(email, password_hash) VALUES (?, ?)",
-                ("unrelated-retry@example.test", "x"),
-            )
-            unrelated_writer.commit()
+        unrelated_writer.execute(
+            "INSERT INTO user(email, password_hash) VALUES (?, ?)",
+            (f"unrelated-{lock_calls}@example.test", "x"),
+        )
+        unrelated_writer.commit()
         return original_lock(source_plan_id)
 
     monkeypatch.setattr(
@@ -489,6 +488,7 @@ def test_finalization_replays_after_wal_read_snapshot_lock(app, monkeypatch):
         first = _runtime.finalize_staged_window_attempt(
             attempt, operation=operation, source_plan=record, window=window
         )
+        assert lock_calls == 1
         db.session.expire_all()
         persisted = db.session.get(_models.TranslationWindowAttempt, attempt.id)
         assert persisted is not None
@@ -710,7 +710,7 @@ def test_finalization_timing_distinguishes_commit_from_replay_without_text(app, 
     assert [record.args[3]["outcome"] for record in records] == ["finalized", "recovered"]
     for entry in records:
         timing = entry.args[3]
-        assert timing["total_ms"] >= 0 and timing["pre_lock_ms"] >= 0
+        assert timing["total_ms"] >= timing["lock_acquire_ms"] >= 0
         assert "Przekład" not in entry.getMessage()
         assert "One sentence" not in entry.getMessage()
 

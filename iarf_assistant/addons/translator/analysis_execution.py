@@ -12,6 +12,8 @@ from carlina.core.utc import utc_now_db
 from iarf_assistant.extensions import db
 
 from ...core.mcp_completion import passive_execution_active
+from ...core.mcp_jobs import is_store_conflict
+from ...database_utils import run_transaction_with_retry
 from .analysis_attempts import (
     append_analysis_attempt_event,
     canonical_analysis_value,
@@ -213,8 +215,9 @@ def _transition(
     require_lost_fence: bool = False,
     lineage: bool = False,
 ) -> None:
-    session = _independent_session()
-    try:
+    """Record one step of an attempt; a busy database is asked again."""
+
+    def transition(session: Any) -> None:
         attempt = session.get(TranslationAnalysisAttempt, attempt_id)
         if attempt is None or attempt.dispatch_state != expected_state:
             raise BlockContractError("analysis-dispatch-replay")
@@ -253,10 +256,12 @@ def _transition(
         if current is None:
             raise BlockContractError("analysis-dispatch-replay")
         append_analysis_attempt_event(current, event_type, payload, session=session)
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
+
+    session = _independent_session()
+    try:
+        run_transaction_with_retry(
+            session, transition, operation_name="translator_analysis_transition"
+        )
     finally:
         session.close()
 
@@ -624,6 +629,9 @@ def execute_analysis_attempt(
         # attempt created by the caller, never an invisible transport retry.
         response = completion_call(packet)
     except Exception as exc:
+        if allow_external_reentry and is_store_conflict(exc):
+            # The agent's work item is untouched; the next delivery asks again.
+            raise
         failure: dict[str, Any] = {"error_type": type(exc).__name__}
         if isinstance(exc, BlockContractError):
             # A stable contract code, never response text: a passive retry

@@ -1222,6 +1222,29 @@ def _operation_response(operation, *, status: int = 202, extra: dict | None = No
     return jsonify(payload), status
 
 
+def _export_response(project: TranslationProject, operation, export_format: str):
+    """Describe an export job, or refuse a key whose export was never queued."""
+
+    if not operation.queue_job_id and operation.state != "queued":
+        return _operation_response(
+            operation,
+            status=409,
+            extra={
+                "success": False,
+                "error": (
+                    f"This export has {operation.state} without being started. "
+                    "Start it again with a new Idempotency-Key."
+                ),
+                "code": "export-not-started",
+                "retryable": False,
+            },
+        )
+    extra = {"kind": "job", "format": export_format}
+    if operation.queue_job_id:
+        extra["download_url"] = _job_download_url(project.id, operation.queue_job_id)
+    return _operation_response(operation, extra=extra)
+
+
 def _publish_operation(
     project: TranslationProject,
     *,
@@ -5457,17 +5480,7 @@ def export_project(project_id):
             )
             if error_response is not None:
                 return error_response
-            return _operation_response(
-                operation,
-                extra={
-                    "kind": "job",
-                    "format": export_format,
-                    "download_url": _job_download_url(
-                        g.project.id,
-                        operation.queue_job_id,
-                    ),
-                },
-            )
+            return _export_response(g.project, operation, export_format)
         except CapabilityUseError as exc:
             return jsonify(exc.to_dict()), 409
         except (BlockContractError, BlockExportError, BlockWorkspaceIntegrityError, scholarly_review.ScholarlyReviewError) as exc:
@@ -5554,14 +5567,7 @@ def export_project(project_id):
         )
         if error_response is not None:
             return error_response
-        return _operation_response(
-            operation,
-            extra={
-                "kind": "job",
-                "format": export_format,
-                "download_url": _job_download_url(g.project.id, operation.queue_job_id),
-            },
-        )
+        return _export_response(g.project, operation, export_format)
 
     except Exception:
         logger.exception("Error during translation export")

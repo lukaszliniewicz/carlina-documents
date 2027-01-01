@@ -105,9 +105,9 @@
         "canonical_bridge": 23,
         "private_integrations": 0,
         "historical_contracts": 41,
-        "legacy_implementation": 814,
+        "legacy_implementation": 812,
         "verification_and_tooling": 1808,
-        "root_configuration": 613
+        "root_configuration": 612
       }
     },
     {

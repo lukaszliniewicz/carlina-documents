@@ -865,6 +865,47 @@ def test_recovered_document_blocks_packet_drift_but_allows_validated_retry(passi
     assert McpWorkItem.query.filter_by(execution_id=execution.id).count() == 2
 
 
+def test_an_answer_that_arrives_while_its_packet_is_replaced_is_noticed(
+    passive_app, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+    from importlib import import_module
+
+    mcp_jobs = import_module(get_or_create_work.__module__)
+    execution = create_execution(1, "doc_processor", "document", "replay-race", {
+        "executor_profile": EXECUTOR_PROFILE, "recovery": {"generation": 1},
+    }, mode="passive")
+    packet = build_passive_packet(
+        executor_profile=EXECUTOR_PROFILE, workload_role="document_page",
+        messages=[{"role": "user", "content": "Frozen prompt and source"}],
+        tools=None, response_format=None, parameters={}, source="doc_processor_pdf_batch",
+    )
+    get_or_create_work(execution.id, packet)
+    changed = copy.deepcopy(packet)
+    changed["messages"][0]["content"] = "Changed prompt or rendering"
+    path = str(db.engine.url.database)
+    real = mcp_jobs._matching_work
+    answered = []
+
+    def answer_first(*args):
+        if not answered:
+            answered.append(True)
+            with closing(sqlite3.connect(path, timeout=5)) as agent:
+                agent.execute("UPDATE mcp_work_item SET state = 'completed'")
+                agent.commit()
+        return real(*args)
+
+    monkeypatch.setattr(mcp_jobs, "_matching_work", answer_first)
+    with passive_execution(
+        execution_id=execution.id, owner_user_id=1, addon_id="doc_processor",
+        resource_kind="document", resource_id="replay-race",
+    ), pytest.raises(PassiveReplayConflict):
+        resolve_passive_completion(changed)
+    assert answered
+    assert McpWorkItem.query.filter_by(execution_id=execution.id).count() == 1
+
+
 def test_worker_translator_cancellation_reenters_handler_before_passive_parking(passive_app):
     hint = _parking_hint(passive_app)
     queue = Mock()

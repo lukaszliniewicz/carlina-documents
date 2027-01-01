@@ -1072,6 +1072,9 @@ def _ensure_crop_review_metadata_suggestions(
             db.session.commit()
 
     if not settings.get("document_metadata"):
+        from ...core.mcp_completion import passive_execution_context
+        from .pdf_recovery import is_store_conflict
+
         try:
             from iarf_assistant.llm_service import LLMService
 
@@ -1097,8 +1100,6 @@ def _ensure_crop_review_metadata_suggestions(
                     first_page_side,
                 )
             )
-            from ...core.mcp_completion import passive_execution_context
-
             if passive_execution_context() is not None:
                 # Queued crop review can run inside a passive MCP execution.
                 # Its executor profile is already validated; do not resolve a
@@ -1142,6 +1143,9 @@ def _ensure_crop_review_metadata_suggestions(
             db.session.commit()
         except Exception as exc:
             db.session.rollback()
+            if passive_execution_context() is not None and is_store_conflict(exc):
+                # An agent has prepared the metadata; the job asks for it again.
+                raise
             logging.warning("Failed to prepare PDF metadata crop suggestions: %s", exc)
             return set()
 

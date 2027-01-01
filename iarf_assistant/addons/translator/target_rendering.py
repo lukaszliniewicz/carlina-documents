@@ -1416,7 +1416,8 @@ def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int |
     """Return where the text of a note ends, or ``None`` if it is not there."""
 
     visible, raw_ends = _visible_text_offsets(fragment)
-    normalized, ends = _normalized_offsets(visible)
+    # The editor shows a space for a character that cannot be shown.
+    normalized, ends = _normalized_offsets(CONTROL_CHARACTER_RE.sub(" ", visible))
     occurrences = _text_occurrences(
         normalized, unicodedata.normalize("NFKC", note.anchor_text or "")
     )

@@ -70,6 +70,7 @@ from iarf_assistant.core.worker_runtime import build_worker_node, run_worker_nod
 from iarf_assistant.extensions import db
 from iarf_assistant.llm_service import LLMService
 from ...core.task_queue import JobRetryLaterError
+from ...database_utils import public_error_message
 from .document_runs import (
     FINISHED,
     FINISHED_VERSION,
@@ -95,6 +96,9 @@ _EXTRACTION_ISSUES_CHECKPOINT_KEY = "extraction_issues_checkpoint"
 _EXTRACTION_ISSUES_CHECKPOINT_SCHEMA = "doc-processor-extraction-issues-v1"
 _MAX_EXTRACTION_ISSUES_TOTAL = 10_000
 _ENDED = FINISHED | {"cancelled"}
+_PAST_CROP_REVIEW = frozenset(
+    {"processing", "pausing", "paused", "suspended", "finalizing", "reviewing_images"}
+)
 
 worker = build_worker_node("doc_processor", idle_timeout=60)
 
@@ -168,10 +172,7 @@ def _passive_execution_context(payload: dict, *, queue_job_id: str | None = None
 def _with_passive_execution(handler):
     @wraps(handler)
     def wrapped(payload: dict, task_queue, job_id: str):
-        from sqlalchemy.exc import OperationalError
-
         from ...core.mcp_completion import PassiveAttemptSuperseded, PassiveReplayConflict
-        from ...database_utils import is_database_locked
 
         try:
             with _passive_execution_context(
@@ -192,8 +193,8 @@ def _with_passive_execution(handler):
         except PassiveAttemptSuperseded:
             db.session.rollback()
             return {"superseded": True, "message": "The extraction attempt is no longer current."}
-        except OperationalError as exc:
-            if not is_database_locked(exc):
+        except Exception as exc:
+            if not is_store_conflict(exc):
                 raise
             db.session.rollback()
             raise store_retry() from exc
@@ -306,7 +307,7 @@ def _mark_document_error(
         changed = db.session.execute(
             update(ProcessedDocument)
             .where(*clauses)
-            .values(status="error", error_message=str(error))
+            .values(status="error", error_message=public_error_message(error))
             .execution_options(synchronize_session=False)
         ).rowcount
     if changed != 1:
@@ -346,6 +347,13 @@ def _suspend_recoverable_failure(document_id, payload, job_id, error) -> bool:
             "page": error.page_number,
             "previous_page": error.previous_page,
             "section": error.section,
+        }
+    elif isinstance(error, PageBatchValidationError):
+        reason = {
+            "error_code": "batch_validation_failed",
+            "phase": error.feedback.get("stage"),
+            "batch_id": error.feedback.get("batch_id"),
+            "page": error.feedback.get("page"),
         }
     elif isinstance(error, FileNotFoundError):
         reason = {"error_code": "source_unavailable"}
@@ -1447,6 +1455,91 @@ def _prepare_mcp_export_directory(
         os.close(instance_fd)
 
 
+def _measure_mcp_export(
+    operation_fd: int | WindowsArtifactDirectory, final_name: str
+) -> tuple[int, str]:
+    """Measure the file of an earlier delivery that ended before it was recorded.
+
+    The file gets its name only once it is complete, and the operation id
+    stands for exactly this request.
+    """
+
+    if isinstance(operation_fd, WindowsArtifactDirectory):
+        descriptor = operation_fd.open_file(final_name)
+    else:
+        descriptor = os.open(
+            final_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=operation_fd
+        )
+    with os.fdopen(descriptor, "rb") as published:
+        if not stat.S_ISREG(os.fstat(published.fileno()).st_mode):
+            raise RuntimeError("The document export artifact is invalid.")
+        digest = hashlib.file_digest(published, "sha256")
+        return published.tell(), digest.hexdigest()
+
+
+def _mcp_export_result(
+    payload: dict,
+    job_id: str,
+    output_path: Path,
+    measured: tuple[int, str],
+    quality: object,
+) -> dict[str, Any]:
+    byte_length, sha256 = measured
+    result = {
+        "kind": "file_download",
+        "user_id": payload["user_id"],
+        "document_id": payload["document_id"],
+        "operation_id": str(job_id),
+        "format": payload["format"],
+        "revision": payload["expected_revision"],
+        "download_name": output_path.name,
+        "mimetype": _MCP_EXPORT_MIMETYPES[payload["format"]],
+        "output_path": str(output_path),
+        "byte_length": byte_length,
+        "sha256": sha256,
+    }
+    if payload.get("epub_review_hash") is not None:
+        result["epub_review_hash"] = payload["epub_review_hash"]
+    if quality is not None:
+        result["quality"] = quality
+    return result
+
+
+def _published_mcp_export(
+    payload: dict, task_queue, job_id: str
+) -> dict[str, Any] | None:
+    """Return the export of an earlier delivery that could not record it.
+
+    The document may have been renamed or corrected since then. The file is
+    still the one that was asked for.
+    """
+
+    status = task_queue.get_status(job_id)
+    name = status.get("export_name")
+    if not isinstance(name, str):
+        return None
+    prepared = _prepare_mcp_export_directory(str(job_id))
+    if isinstance(prepared, WindowsArtifactDirectory):
+        path = prepared.path / name
+        try:
+            if not os.path.lexists(path):
+                return None
+            measured = _measure_mcp_export(prepared, name)
+        finally:
+            prepared.close()
+    else:
+        path = prepared[0] / name
+        try:
+            if not os.path.lexists(path):
+                return None
+            measured = _measure_mcp_export(prepared[1], name)
+        finally:
+            os.close(prepared[1])
+    return _mcp_export_result(
+        payload, job_id, path, measured, status.get("export_quality")
+    )
+
+
 def _stage_mcp_export(
     operation_fd: int | WindowsArtifactDirectory,
     operation_path: Path,
@@ -1455,12 +1548,7 @@ def _stage_mcp_export(
 ) -> tuple[str, Path, str, Path]:
     final_name = download_name
     if isinstance(operation_fd, WindowsArtifactDirectory):
-        try:
-            stage_name, stage_path = operation_fd.reserve_stage(
-                export_format, final_name
-            )
-        except FileExistsError as exc:
-            raise RuntimeError("A completed document export already exists.") from exc
+        stage_name, stage_path = operation_fd.reserve_stage(export_format, final_name)
         return (
             stage_name,
             stage_path,
@@ -1472,7 +1560,7 @@ def _stage_mcp_export(
     except FileNotFoundError:
         pass
     else:
-        raise RuntimeError("A completed document export already exists.")
+        raise FileExistsError("A completed document export already exists.")
 
     for _attempt in range(3):
         stage_name = f".stage-{uuid.uuid4().hex}.{export_format}"
@@ -1654,9 +1742,12 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
         .filter_by(id=document_id, user_id=user_id)
         .first()
     )
+    if document is None:
+        raise RuntimeError("The document export is no longer available.")
+    if published_export := _published_mcp_export(payload, task_queue, job_id):
+        return published_export
     if (
-        document is None
-        or document.status != "completed"
+        document.status != "completed"
         or not isinstance(document.output_html, str)
         or not document.output_html
     ):
@@ -1696,6 +1787,7 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
         operation_path, operation_fd = prepared
     stage_name = None
     published = False
+
     try:
         stage_name, stage_path, final_name, final_path = _stage_mcp_export(
             operation_fd, operation_path, export_format, download_name
@@ -1763,30 +1855,16 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
                 "status": "processing",
                 "progress": 95,
                 "message": "Finalizing document export...",
+                # Kept for a delivery that ends between publishing and recording.
+                "export_name": final_name,
+                "export_quality": rendered.get("quality"),
             },
         )
-        byte_length, sha256 = _publish_mcp_export(
-            operation_fd, stage_name, final_name
-        )
+        measured = _publish_mcp_export(operation_fd, stage_name, final_name)
         published = True
-        result = {
-            "kind": "file_download",
-            "user_id": document_snapshot.user_id,
-            "document_id": document_snapshot.id,
-            "operation_id": str(job_id),
-            "format": export_format,
-            "revision": expected_revision,
-            "download_name": download_name,
-            "mimetype": _MCP_EXPORT_MIMETYPES[export_format],
-            "output_path": str(final_path),
-            "byte_length": byte_length,
-            "sha256": sha256,
-        }
-        if rendered.get("quality") is not None:
-            result["quality"] = rendered["quality"]
-        if epub_review_hash is not None:
-            result["epub_review_hash"] = epub_review_hash
-        return result
+        return _mcp_export_result(
+            payload, job_id, final_path, measured, rendered.get("quality")
+        )
     finally:
         if not published and stage_name is not None:
             if isinstance(operation_fd, WindowsArtifactDirectory):
@@ -2198,6 +2276,18 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
         raise ValueError(f"Document {document_id} not found.")
     if ended := _ended_meanwhile(doc, payload, task_queue):
         return ended
+    if doc.status == "needs_cropping":
+        # An earlier delivery prepared it and could not tell the collection.
+        _sync_project_entry(payload, "needs_cropping", task_queue)
+        return {"message": "Crop review is ready."}
+    if (
+        doc.status in _PAST_CROP_REVIEW
+        and (doc.settings or {}).get("active_job_id") != job_id
+    ):
+        return {
+            "superseded": True,
+            "message": "The document no longer waits for this job.",
+        }
 
     # Queued jobs can outlive the request's source check. Record a terminal
     # preflight failure before publishing processing progress.
@@ -2267,6 +2357,9 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
         _sync_project_entry(payload, "needs_cropping", task_queue)
         return {"message": "Crop review is ready."}
     except Exception as exc:
+        if is_store_conflict(exc):
+            db.session.rollback()
+            raise store_retry() from exc
         logger.exception(
             "Error while preparing crop review for document %s", document_id
         )

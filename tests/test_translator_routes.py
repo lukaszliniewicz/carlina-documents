@@ -657,6 +657,27 @@ class TranslatorRouteWorkerBoundaryTests(unittest.TestCase):
         )
         review_snapshot.assert_called_once_with(project, requirement="none")
 
+    def test_a_repeated_export_key_says_that_the_export_never_started(self):
+        operation = self._operation()
+        operation.kind, operation.state = "export", "failed"
+        operation.queue_job_id = None
+        project = SimpleNamespace(id="project-1")
+        with self._app().test_request_context("/export", method="POST"):
+            g.is_guest = False
+            response, status = routes._export_response(project, operation, "docx")
+            refused = response.get_json()
+            operation.state = "queued"
+            response, queued_status = routes._export_response(
+                project, operation, "docx"
+            )
+            queued = response.get_json()
+        self.assertEqual(status, 409)
+        self.assertEqual(refused["code"], "export-not-started")
+        self.assertEqual(refused["operation"]["state"], "failed")
+        self.assertIn("new Idempotency-Key", refused["error"])
+        self.assertEqual(queued_status, 202)
+        self.assertNotIn("download_url", queued)
+
     def test_bilingual_export_route_request_and_worker_fingerprint_agree(self):
         """Exercise both independent route payloads and the actual worker verifier."""
         from iarf_assistant.addons.translator import worker

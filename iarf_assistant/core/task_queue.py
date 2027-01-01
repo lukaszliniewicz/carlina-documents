@@ -1,6 +1,7 @@
 import logging
 import math
 import re
+import sqlite3
 import threading
 import time
 import traceback
@@ -10,11 +11,16 @@ from pathlib import Path
 from flask import has_request_context
 from flask_login import current_user
 
+from ..database_utils import is_database_locked
 from .logging_observability import LogSourceRegistry
+from .persistence.sqlite import sqlite_busy_timeout_ms
 from .runtime_state import mirror_task_queue_status
 from .safe_sqlite_store import JsonSQLiteStore, SafeSQLiteStoreError
 
 logger = logging.getLogger(__name__)
+# How long a job waits when its state could not be stored.
+STATUS_RETRY_SECONDS = 30.0
+STATUS_WRITE_SECONDS = 60.0
 _MAX_RUNTIME_OWNER_ID = 2**63 - 1
 _MAX_RUNTIME_OWNER_DIGITS = len(str(_MAX_RUNTIME_OWNER_ID))
 
@@ -75,6 +81,12 @@ def _validate_status_ttl(value: float | None) -> float | None:
     if not math.isfinite(seconds) or seconds <= 0 or seconds > 24 * 60 * 60:
         raise ValueError("status_ttl_seconds must be a finite value in range.")
     return seconds
+
+
+def _storable(text: str) -> str:
+    """Escape lone surrogates, which SQLite cannot store."""
+
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 class JobCancelledError(RuntimeError):
@@ -158,7 +170,9 @@ class TaskQueue:
         # contain pickle records; importing them after an update would restore
         # the code-execution primitive this JSON-only store is designed to remove.
         self.store_path = self.queue_dir / "queue-v2.sqlite3"
-        self.cache = JsonSQLiteStore(self.store_path, timeout=5)
+        self.cache = JsonSQLiteStore(
+            self.store_path, timeout=sqlite_busy_timeout_ms() / 1000
+        )
         self.queue = self.cache.queue("pending_jobs")
         self._closed = False
 
@@ -608,29 +622,39 @@ class WorkerNode:
             handled = False
             retry_delay = None
             try:
-                self._process_job(task_queue, job)
-                handled = True
-            except (JobRetryLaterError, ExternalWorkPending) as exc:
-                retry_delay = exc.delay_seconds
-                job_id = job.get("job_id") if isinstance(job, dict) else None
-                if isinstance(job_id, str) and job_id:
-                    waiting_for_external = isinstance(exc, ExternalWorkPending)
-                    task_queue.set_status(
-                        job_id,
-                        {
-                            "status": "queued",
-                            "message": str(exc) or "Job deferred for a safe retry.",
-                            "retry_after_seconds": retry_delay,
-                            **(
-                                {
-                                    "waiting_for_external_work": True,
-                                    "external_work_item_id": exc.work_item_id,
-                                }
-                                if waiting_for_external
-                                else {}
-                            ),
-                        },
-                    )
+                try:
+                    self._process_job(task_queue, job)
+                    handled = True
+                except (JobRetryLaterError, ExternalWorkPending) as exc:
+                    retry_delay = exc.delay_seconds
+                    job_id = job.get("job_id") if isinstance(job, dict) else None
+                    if isinstance(job_id, str) and job_id:
+                        waiting_for_external = isinstance(exc, ExternalWorkPending)
+                        task_queue.set_status(
+                            job_id,
+                            {
+                                "status": "queued",
+                                "message": str(exc) or "Job deferred for a safe retry.",
+                                "retry_after_seconds": retry_delay,
+                                **(
+                                    {
+                                        "waiting_for_external_work": True,
+                                        "external_work_item_id": exc.work_item_id,
+                                    }
+                                    if waiting_for_external
+                                    else {}
+                                ),
+                            },
+                        )
+            except Exception:
+                # A handler's failure is stored with its job. What arrives here is
+                # a status that could not be read or written: the job waits, and
+                # the worker stays.
+                logging.exception(
+                    "Unable to record the state of a job for add-on %s", self.addon_id
+                )
+                if retry_delay is None:
+                    retry_delay = STATUS_RETRY_SECONDS
             finally:
                 stop_heartbeat.set()
                 if heartbeat is not None:
@@ -680,8 +704,8 @@ class WorkerNode:
                 if not queue.renew_claim(claim_token, lease_seconds=300):
                     return
             except Exception:
+                # The claim is still held, so the next round can extend it.
                 logging.exception("Unable to renew a worker queue claim")
-                return
 
     def _process_job(self, task_queue, job) -> None:
         if not isinstance(job, dict):
@@ -713,7 +737,6 @@ class WorkerNode:
         translator_cancel_ack = (
             cancel_requested
             and getattr(self, "addon_id", None) == "translator"
-            and task_name == "translate_document_blocks"
             and task_name in self.handlers
             and callable(getattr(self.handlers[task_name], "external_wait_guard", None))
         )
@@ -752,7 +775,6 @@ class WorkerNode:
 
                 work_item_id = previous["external_work_item_id"]
                 from sqlalchemy.exc import OperationalError
-                from ..database_utils import is_database_locked
 
                 guard = getattr(self.handlers[task_name], "external_wait_guard", None)
                 try:
@@ -792,37 +814,60 @@ class WorkerNode:
 
         try:
             result = self.handlers[task_name](payload, task_queue, job_id)
-            if task_queue.is_cancel_requested(job_id):
-                task_queue.set_status(
-                    job_id,
-                    {
-                        "status": "cancelled",
-                        "result": result,
-                        "message": "Job cancelled.",
-                    },
-                )
-            else:
-                task_queue.set_status(
-                    job_id,
-                    {"status": "completed", "result": result, "progress": 100},
-                )
-            print(f"Job {job_id} completed successfully.")
         except JobRetryLaterError:
             raise
-        except Exception as exc:
-            if isinstance(exc, JobCancelledError):
-                task_queue.set_status(
-                    job_id,
-                    {
-                        "status": "cancelled",
-                        "message": str(exc) or "Job cancelled.",
-                    },
-                )
-                print(f"Job {job_id} cancelled.")
-                return
-            error_trace = traceback.format_exc()
-            print(f"Job {job_id} failed: {exc}\n{error_trace}")
-            task_queue.set_status(
+        except JobCancelledError as exc:
+            self._record_end(
+                task_queue,
                 job_id,
-                {"status": "failed", "error": str(exc), "traceback": error_trace},
+                {"status": "cancelled", "message": str(exc) or "Job cancelled."},
             )
+            print(f"Job {job_id} cancelled.")
+            return
+        except Exception as exc:
+            self._record_failure(task_queue, job_id, exc)
+            return
+        try:
+            self._record_end(
+                task_queue,
+                job_id,
+                {"status": "completed", "result": result, "progress": 100},
+            )
+        except ValueError as exc:  # The result cannot be stored.
+            self._record_failure(task_queue, job_id, exc)
+            return
+        print(f"Job {job_id} completed successfully.")
+
+    def _record_failure(self, task_queue, job_id: str, exc: Exception) -> None:
+        error, error_trace = map(_storable, (str(exc), traceback.format_exc()))
+        print(f"Job {job_id} failed: {error}\n{error_trace}")
+        self._record_end(
+            task_queue,
+            job_id,
+            {"status": "failed", "error": error, "traceback": error_trace},
+        )
+
+    @staticmethod
+    def _record_end(task_queue, job_id: str, status: dict) -> None:
+        """Store how a job ended. A locked queue is asked again, for a minute.
+
+        The work is done at this point; only its record is missing.
+        """
+
+        deadline = time.monotonic() + STATUS_WRITE_SECONDS
+        while True:
+            try:
+                if status["status"] == "completed" and task_queue.is_cancel_requested(
+                    job_id
+                ):
+                    status = {
+                        "status": "cancelled",
+                        "result": status["result"],
+                        "message": "Job cancelled.",
+                    }
+                task_queue.set_status(job_id, status)
+                return
+            except sqlite3.OperationalError as exc:
+                if not is_database_locked(exc) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)

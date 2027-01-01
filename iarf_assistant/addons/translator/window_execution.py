@@ -25,6 +25,8 @@ from iarf_assistant.core.model_readiness import require_model_ready
 from iarf_assistant.core.task_queue import ExternalWorkPending
 from iarf_assistant.extensions import db
 
+from ...core.mcp_jobs import is_store_conflict
+from ...database_utils import run_transaction_with_retry
 from .block_contract import (
     BlockContractError,
     TranslationSourcePlan,
@@ -944,8 +946,9 @@ def _transition_dispatch(
     payload: Mapping[str, Any],
     require_lost_fence: bool = False,
 ) -> None:
-    session = _independent_session()
-    try:
+    """Record one step of an attempt; a busy database is asked again."""
+
+    def transition(session: Any) -> None:
         attempt = session.get(TranslationWindowAttempt, attempt_id)
         if attempt is None or attempt.dispatch_state != expected_state:
             raise BlockContractError("window-dispatch-replay")
@@ -984,10 +987,12 @@ def _transition_dispatch(
         if attempt is None:
             raise BlockContractError("window-dispatch-replay")
         append_attempt_event(attempt, event_type, payload, session=session)
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise
+
+    session = _independent_session()
+    try:
+        run_transaction_with_retry(
+            session, transition, operation_name="translator_window_transition"
+        )
     finally:
         session.close()
 
@@ -1135,6 +1140,10 @@ def execute_window_attempt(
             )
         raise
     except Exception as exc:
+        if allow_external_reentry and is_store_conflict(exc):
+            # The agent's work item is untouched, so the next delivery asks for it
+            # again. A failure here would order a second translation.
+            raise
         _transition_dispatch(
             attempt.id,
             expected_state=provider_state,
@@ -1348,8 +1357,11 @@ def _stage_window_response(
                 "revisions_staged",
                 {"revision_ids": revision_ids, "candidate_hashes": revision_hashes},
             )
-    except Exception:
+    except Exception as exc:
         db.session.rollback()
+        if is_store_conflict(exc):
+            # The response is stored; the next delivery stages it.
+            raise
         _transition_dispatch(
             attempt.id,
             expected_state=expected_dispatch_state,
