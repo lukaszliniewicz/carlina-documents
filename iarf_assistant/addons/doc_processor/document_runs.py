@@ -20,6 +20,9 @@ from ...models import McpExecution
 from .models import DocumentMetadata, ProcessedDocument
 
 FINISHED_VERSION: Final = "finished_version"
+# The settings of an agent's run stay with its accepted pages. This says that a
+# provider started on the document afterwards.
+READ_BY_PROVIDER: Final = "read_by_provider"
 FINISHED: Final = frozenset({"completed", "completed_with_errors"})
 STARTABLE: Final = frozenset({"created", "error", "cancelled", "paused"})
 RUNNING: Final = frozenset({"processing", "preparing_crop_review", "pausing"})
@@ -160,7 +163,12 @@ def restore_finished_version(document: ProcessedDocument) -> bool:
 
     if not has_finished_version(document):
         return False
-    failed = document.status == "error"
+    # A failed attempt also marked the knowledge source of the document, and a
+    # later attempt may have been stopped before it got there.
+    failed = (
+        document.status == "error"
+        or _settings(document).get("knowledge_sync_status") == "failed"
+    )
     kept = cast(dict[str, Any], _settings(document)[FINISHED_VERSION])
     document.status = str(kept["status"])
     document.error_message = None
@@ -171,7 +179,6 @@ def restore_finished_version(document: ProcessedDocument) -> bool:
             setattr(record, key, deepcopy(value))
     flag_modified(document, "settings")
     if failed:
-        # The failure also marked the knowledge source of the document.
         sync_processed_document_source(document)
     return True
 

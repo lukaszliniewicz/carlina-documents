@@ -73,6 +73,7 @@ from ...core.task_queue import JobRetryLaterError
 from .document_runs import (
     FINISHED,
     FINISHED_VERSION,
+    READ_BY_PROVIDER,
     has_finished_version,
     keep_chosen_models,
     lock_unless_finished,
@@ -2274,6 +2275,15 @@ def prepare_crop_review(payload: dict, task_queue, job_id: str):
         raise
 
 
+def _note_provider_start(settings: dict) -> None:
+    """Record that a provider reads a book that an agent had started on."""
+
+    from ...core.mcp_completion import passive_execution_context
+
+    if passive_execution_context() is None and "mcp_page_batch_protocol" in settings:
+        settings[READ_BY_PROVIDER] = True
+
+
 @worker.handler("process_document")
 @_with_passive_execution
 def process_document(payload: dict, task_queue, job_id: str):
@@ -2329,6 +2339,7 @@ def process_document(payload: dict, task_queue, job_id: str):
         doc.settings["active_job_id"] = job_id
         doc.settings["progress"] = 0
         doc.settings["progress_msg"] = "Parsing document..."
+        _note_provider_start(doc.settings)
         flag_modified(doc, "settings")
         db.session.commit()
 

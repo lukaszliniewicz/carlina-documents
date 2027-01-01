@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import sqlite3
+from unittest.mock import patch
 
 import pytest
 from bs4 import BeautifulSoup
@@ -14,6 +15,7 @@ from test_doc_processor_assembly_recovery import (
     DocProcessorMcpServiceError,
 )
 from test_doc_processor_execution_recovery import suspend_execution
+from test_doc_processor_image_crops import image_crops
 from test_doc_processor_issue_ledger import IssueLedgerService
 from test_doc_processor_recovery_fences import JobRetryLaterError
 from test_doc_processor_resume_integration import (
@@ -251,6 +253,99 @@ def test_corrections_from_the_picture_review_survive_a_recovery(
         illustrated.execution_id, "fetch", page_numbers=[1]
     )
     assert 'src="[200.0, 200.0, 600.0, 600.0]"' in fetched["pages"][0]["html"]
+
+
+def test_a_caption_from_the_picture_review_survives_a_recovery(
+    illustrated, monkeypatch
+):
+    illustrated.answers = {
+        1: page_html(
+            '<p>One.</p><p><a href="#x"><img src="[100, 100, 500, 500]"/></a></p>'
+            '<p id="x">Two.</p>'
+        )
+    }
+    illustrated.extract()
+
+    def add_caption(review):
+        (image,) = review[0]["images"]
+        image["caption"] = "The gate"
+
+    payload = illustrated.review_pictures(add_caption)
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+    fetched = _service(illustrated).run(
+        illustrated.execution_id, "fetch", page_numbers=[1]
+    )
+    assert "<figcaption>The gate</figcaption>" in fetched["pages"][0]["html"]
+
+
+def _recover(run, key):
+    service = _service(run)
+    revision = service.run(run.execution_id)["snapshot_revision"]
+    preview = service.run(run.execution_id, "preview", expected_revision=revision)
+    return service.run(
+        run.execution_id,
+        "apply",
+        expected_revision=revision,
+        preview_token=preview["preview_token"],
+        idempotency_key=key,
+    )
+
+
+@pytest.fixture
+def stranded(illustrated, monkeypatch):
+    """A book with a picture whose last step failed."""
+
+    _book(illustrated, picture=True)
+    illustrated.extract()
+    payload = illustrated.review_pictures()
+    repair = _break_last_step(monkeypatch, ValueError("something unforeseen"))
+    with pytest.raises(ValueError, match="unforeseen"):
+        illustrated.finish_review(payload)
+    repair()
+    return illustrated
+
+
+@pytest.mark.parametrize("step", ["picture", "page"])
+def test_a_picture_that_cannot_be_written_stops_the_recovery(
+    stranded, monkeypatch, step
+):
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def refused(*_args, **_kwargs):
+        raise image_crops.ImageCropError("Could not retain the page.")
+
+    with monkeypatch.context() as patched:
+        if step == "picture":
+            patched.setattr(image_crops.Image.Image, "save", full)
+        else:
+            patched.setattr(image_crops, "retain_source_png", refused)
+        assert _recover(stranded, "first")["state"] == "queued"
+        assert stranded.work_off()["status"] == "failed"
+    assert stranded.state()[0].status == "error"
+    assert _recover(stranded, "second")["state"] == "queued"
+    assert stranded.work_off()["status"] == "completed"
+    assert 'src="/uploads/1/' in stranded.state()[0].output_html
+
+
+def test_a_recovered_picture_is_cut_from_the_page_the_agent_saw(stranded):
+    document, _ = stranded.state()
+    document.settings = {**document.settings, "crop_box": [0.5, 0.5, 1.0, 1.0]}
+    db.session.commit()
+    seen = []
+    original = PdfParser._render_page_to_png
+
+    def render(self, page, crop_box=None):
+        seen.append(crop_box)
+        return original(self, page, crop_box)
+
+    with patch.object(PdfParser, "_render_page_to_png", render):
+        _recover(stranded, "first")
+        assert stranded.work_off()["status"] == "completed"
+    assert seen == [None]
 
 
 def test_a_failed_picture_job_says_so_and_a_new_key_starts_another(

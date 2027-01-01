@@ -166,6 +166,37 @@ def test_a_caption_for_an_image_without_a_figure_is_kept(load):
     )
 
 
+IMG = '<img src="[1, 1, 9, 9]"/>'
+CAPTION = "<figcaption>The gate</figcaption></figure>"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (
+            f'<p><a href="#full">{IMG}</a></p>',
+            f'<figure><a href="#full">{IMG}</a>{CAPTION}',
+        ),
+        (
+            f'<p>See <a href="#full" id="link">{IMG} the plan</a>.</p>',
+            (
+                '<p>See <a href="#full" id="link"> the plan</a>.</p>'
+                f'<figure><a href="#full">{IMG}</a>{CAPTION}'
+            ),
+        ),
+        (f'<p id="picture">{IMG}</p>', f'<figure id="picture">{IMG}{CAPTION}'),
+        (
+            f'<p id="picture"><span id="inner">{IMG}</span></p>',
+            f'<figure id="picture"><span id="inner">{IMG}</span>{CAPTION}',
+        ),
+    ],
+)
+def test_a_new_caption_keeps_the_links_from_and_to_the_image(load, before, after):
+    images = load(f"<main>{before}</main>")
+    images[0]["caption"] = "The gate"
+    assert _submit(f"<main>{before}</main>", images) == f"<main>{after}</main>"
+
+
 def test_the_length_limit_applies_to_edited_captions_only(load):
     html = PLAIN.replace("Teh gate", "x" * 2_500)
     images = load(html)

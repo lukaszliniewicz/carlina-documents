@@ -41,6 +41,7 @@ from ...core.executor_profile import (
 from .api_client import DocProcessorClient
 from .document_runs import (
     FINISHED,
+    READ_BY_PROVIDER,
     keep_finished_version,
     lock_in_status,
     lock_unchanged,
@@ -1269,6 +1270,7 @@ class DocProcessorMcpService:
                 settings["metrics"] = metrics
         settings["mcp_execution_id"] = normalized_execution_id
         settings["mcp_execution_mode"] = normalized_mode
+        settings.pop(READ_BY_PROVIDER, None)
         engine_id = str(settings.get("engine_id") or "auto").strip().lower() or "auto"
         if batch_plan is not None:
             settings["mcp_batch_plan"] = dict(batch_plan)
@@ -1490,6 +1492,10 @@ class DocProcessorMcpService:
         execution = db.session.get(McpExecution, str(execution_id or "").strip())
         if execution is not None and execution.status == "cancelled":
             return {"document_id": document.id, "state": "cancelled", "status": "cancelled"}
+        if execution is not None and execution.status == "failed" and document.status != "error":
+            # Giving this run up brought the finished version back, or a later
+            # run replaced it. Either way the document no longer tells its state.
+            return {"document_id": document.id, "state": "failed", "status": "failed"}
         if document.status == "error":
             failed = self.job_projection(document.id)
             last = (document.settings or {}).get("mcp_last_execution_id")

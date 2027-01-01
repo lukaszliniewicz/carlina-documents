@@ -156,6 +156,7 @@ export type EditableMetadataForm = {
 export type DocumentSettings = {
   mcp_recovery?: { reason?: { error_code?: string } };
   mcp_page_batch_protocol?: string;
+  read_by_provider?: boolean;
   engine_id?: string;
   parsing_model?: string;
   metadata_model?: string;

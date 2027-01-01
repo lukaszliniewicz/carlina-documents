@@ -247,7 +247,9 @@ In one transaction, it publishes a separate completed execution, keeps the
 original execution and accepted responses, imports issue sidecars and stores an
 encrypted repair audit. Pages with pictures have to be rendered first, so apply
 hands such a book to the worker and returns `state: queued`; repeat the same call
-until the state is `completed`. Corrections from the picture review are kept. A
+until the state is `completed`. Corrections from the picture review are kept. If
+a picture cannot be stored, the job fails, the accepted pages stay as they are
+and a new idempotency key starts it again. A
 changed source, a newer execution, an incomplete page, duplicate work units from
 product retries and evaluator-finalised batches block the recovery. It performs
 no new extraction or provider calls.

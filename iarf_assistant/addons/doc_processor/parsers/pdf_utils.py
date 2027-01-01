@@ -118,6 +118,7 @@ def process_extracted_images(
     *,
     page_index: int | None = None,
     crop_sources: dict | None = None,
+    required: bool = False,
 ) -> str:
     """Backward-compatible entry point for PDF image cropping."""
     return _process_extracted_images(
@@ -127,6 +128,7 @@ def process_extracted_images(
         web_path_prefix,
         page_index=page_index,
         crop_sources=crop_sources,
+        required=required,
     )
 
 

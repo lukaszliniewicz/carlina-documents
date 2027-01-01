@@ -31,9 +31,8 @@ _MAX_REVIEW_IMAGES_PER_GROUP = 500
 _MAX_REVIEW_CAPTION_LENGTH = 2_000
 # A figure may not stand inside these, so a caption added to an image in one of
 # them puts the new figure after the outermost of them.
-_TEXT_LEVEL_PARENTS = frozenset(
-    {"a", "b", "em", "h1", "h2", "h3", "h4", "h5", "h6", "i", "p", "span", "strong"}
-)
+_INLINE_PARENTS = frozenset({"a", "b", "em", "i", "span", "strong"})
+_TEXT_LEVEL_PARENTS = _INLINE_PARENTS | {"h1", "h2", "h3", "h4", "h5", "h6", "p"}
 
 ImageRecord = dict[str, Any]
 
@@ -241,8 +240,14 @@ def process_extracted_images(
     *,
     page_index: int | None = None,
     crop_sources: MutableMapping[str, ImageRecord] | None = None,
+    required: bool = False,
 ) -> str:
-    """Crop model boxes from a rendered page and optionally retain provenance."""
+    """Crop model boxes from a rendered page and optionally retain provenance.
+
+    A picture that could not be stored keeps its box, unless it is `required`:
+    then the error is raised, so that the caller can try again. A box without
+    an area never becomes a picture and is no reason to fail.
+    """
 
     soup = BeautifulSoup(html_content, "html.parser")
     try:
@@ -252,6 +257,8 @@ def process_extracted_images(
         logger.warning(
             "Could not open rendered PDF page image (%s).", type(exc).__name__
         )
+        if required:
+            raise
         return html_content
 
     source_url: str | None = None
@@ -271,6 +278,8 @@ def process_extracted_images(
             logger.warning(
                 "Could not crop rendered PDF page image (%s).", type(exc).__name__
             )
+            if required and not isinstance(exc.__cause__, ImageCropError):
+                raise
             continue
         if crop_sources is not None and not source_attempted:
             source_attempted = True
@@ -284,6 +293,8 @@ def process_extracted_images(
                     (Path(output_folder) / Path(urlsplit(crop_url).path).name).unlink(
                         missing_ok=True
                     )
+                if required:
+                    raise
                 continue
         if crop_sources is not None and source_url is None:
             with suppress(OSError):
@@ -563,25 +574,46 @@ def _store_figure_caption(soup: BeautifulSoup, figure: Tag, text: str) -> None:
         caption.decompose()
 
 
+def is_left_empty(wrapper: Tag) -> bool:
+    """Tell whether a paragraph or heading has lost its last content."""
+
+    return (
+        wrapper.name in _TEXT_LEVEL_PARENTS
+        and not wrapper.get_text(strip=True)
+        and wrapper.find("img") is None
+        and wrapper.find(id=True) is None
+    )
+
+
 def _caption_bare_image(soup: BeautifulSoup, img: Tag, text: str) -> None:
     """Put an image without a figure into one, so that it can carry a caption."""
 
     figure = soup.new_tag("figure")
-    outermost = img
+    # Whatever holds nothing but the image, such as its link, goes with it.
+    content = img
+    while (
+        content.parent is not None
+        and content.parent.name in _INLINE_PARENTS
+        and not content.parent.get_text(strip=True)
+        and len(content.parent.find_all("img")) == 1
+    ):
+        content = content.parent
+    link = content.find_parent("a", href=True)
+    outermost = content
     while outermost.parent is not None and outermost.parent.name in _TEXT_LEVEL_PARENTS:
         outermost = outermost.parent
-    if outermost is img:
-        img.replace_with(figure)
+    if outermost is content:
+        content.replace_with(figure)
     else:
         outermost.insert_after(figure)
-    figure.append(img)
+    figure.append(content)
+    if link is not None:
+        # The link has text as well, which stays where it is.
+        content.wrap(soup.new_tag("a", href=str(link["href"])))
     figure.append(_new_figure_caption(soup, text))
-    if (
-        outermost is not img
-        and not outermost.get_text(strip=True)
-        and outermost.find("img") is None
-        and outermost.find(id=True) is None
-    ):
+    if outermost is not content and is_left_empty(outermost):
+        if outermost.get("id"):
+            figure["id"] = outermost["id"]
         outermost.decompose()
 
 

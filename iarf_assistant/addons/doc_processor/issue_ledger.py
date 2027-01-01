@@ -22,6 +22,7 @@ from carlina.core.utc import utc_now_db
 from ...extensions import db
 from .extraction_issues import (
     ISSUE_KINDS,
+    MAX_DOCUMENT_ISSUES,
     IssueReportValidationError,
     validate_issue_reports,
 )
@@ -32,7 +33,6 @@ from .models import DocProcessorIssue, ProcessedDocument
 STATUSES = frozenset({"open", "confirmed", "resolved", "dismissed"})
 MAX_HISTORY_ENTRIES = 100
 MAX_RECEIPTS = 32
-MAX_DOCUMENT_ISSUES = 10_000
 MAX_PAGE_SIZE = 100
 MAX_NOTE_CHARS = 2_000
 MAX_QUERY_CHARS = 200

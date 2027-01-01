@@ -305,6 +305,64 @@ def test_a_failed_restart_can_still_be_given_up(run, monkeypatch, by):
     assert _contents(run) == finished
 
 
+def _fail_last_step(run, monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise ValueError("something unforeseen")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(worker, "_store_semantic_output", broken)
+        with pytest.raises(ValueError, match="unforeseen"):
+            run.extract()
+
+
+def test_cancelling_a_failed_restart_twice_gives_the_same_answer(run, monkeypatch):
+    finished = _finish(run)
+    _restart(run)
+    _fail_last_step(run, monkeypatch)
+    first, second = _call_tools(run, *["carlina_job_cancel"] * 2)
+    assert first["cancelled"] is second["cancelled"] is False
+    assert first["execution"]["status"] == second["execution"]["status"] == "failed"
+    assert second["product"]["state"] == "failed"
+    assert _contents(run) == finished
+
+
+def _ingestion_error(run, source_id):
+    """Return why the knowledge list shows the source of the book as failed."""
+
+    db.session.commit()
+    sources = db.metadata.tables["knowledge_source"]
+    found = db.select(sources.c.metadata_json).where(sources.c.id == source_id)
+    return db.session.execute(found).scalar_one().get("ingestion_error")
+
+
+def test_stopping_a_retry_after_a_failure_restores_the_knowledge_source(
+    run, monkeypatch
+):
+    finished = _finish(run)
+    source_id = finished["settings"]["knowledge_source_id"]
+    assert _ingestion_error(run, source_id) is None
+    _restart(run)
+    _fail_last_step(run, monkeypatch)
+    assert "unforeseen" in _ingestion_error(run, source_id)["message"]
+    _start(run, restart_from_scratch=True)
+    _cancel(run)
+    assert _contents(run) == finished
+    assert _ingestion_error(run, source_id) is None
+
+
+def test_a_book_that_a_provider_read_last_does_not_name_the_agent(run, monkeypatch):
+    monkeypatch.setattr(
+        worker, "_process_with_native_parser", lambda *_: {"interrupted": True}
+    )
+    protocol = run.state()[0].settings["mcp_page_batch_protocol"]
+    _as_managed(run, "created", mcp_page_batch_protocol=protocol)
+    worker.process_document({"document_id": "synthetic"}, run.queue, "initial")
+    assert run.state()[0].settings["read_by_provider"] is True
+    _as_managed(run, "error", read_by_provider=True)
+    _start(run)
+    assert "read_by_provider" not in run.state()[0].settings
+
+
 def test_a_completed_restart_replaces_the_book(run):
     _finish(run)
     _restart(run)

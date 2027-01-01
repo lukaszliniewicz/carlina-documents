@@ -5655,8 +5655,14 @@ class PdfParser(PdfImageRenderer):
                                 "Failed to clean up temporary PNG '%s'.", png_path
                             )
 
-    def _crop_pictures(self, html_parts, png_paths, included_pages):
-        """Cut the pictures out of their pages, rendering a page if needed."""
+    def _crop_pictures(
+        self, html_parts, png_paths, included_pages, *, recovered=False
+    ):
+        """Cut the pictures out of their pages, rendering a page if needed.
+
+        An agent always sees the full page, whatever crop settings are stored,
+        and a recovered run has no later step that could store a picture.
+        """
 
         page_side_map = self._build_page_side_map(included_pages)
         default_crop_box = self.settings.get("crop_box")
@@ -5670,8 +5676,12 @@ class PdfParser(PdfImageRenderer):
                 if not png_path or not os.path.exists(png_path):
                     if source_doc is None:
                         source_doc = fitz.open(self.absolute_path)
-                    page_crop_box = self._get_page_crop_box(
-                        idx, page_side_map, default_crop_box
+                    page_crop_box = (
+                        None
+                        if recovered
+                        else self._get_page_crop_box(
+                            idx, page_side_map, default_crop_box
+                        )
                     )
                     png_path = self._render_page_to_png(source_doc[idx], page_crop_box)
                     png_paths[idx] = png_path
@@ -5683,6 +5693,7 @@ class PdfParser(PdfImageRenderer):
                     self.web_path_prefix,
                     page_index=idx,
                     crop_sources=self.image_crop_sources,
+                    **({"required": True} if recovered else {}),
                 )
         finally:
             if source_doc is not None:
@@ -5698,6 +5709,7 @@ class PdfParser(PdfImageRenderer):
                 cropped,
                 png_paths,
                 [index for index, part in enumerate(cropped) if part],
+                recovered=True,
             )
         finally:
             for png_path in png_paths:

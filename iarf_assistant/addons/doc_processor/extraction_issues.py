@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 MAX_ISSUE_REPORTS_PER_PAGE = 20
 MAX_ISSUE_REPORTS_BYTES = 64 * 1024
+MAX_DOCUMENT_ISSUES = 10_000
 MAX_SUGGESTED_READINGS = 5
 MAX_REFERENCES = 5
 
@@ -34,9 +35,7 @@ _REPORT_KEYS = (
 _REFERENCE_KEYS = ("url", "title", "note")
 _KEY_PATTERN = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
 _SAFE_TEXT_PATTERN = r"^[^\x00-\x09\x0b-\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]*$"
-_HTTP_URL_PATTERN = (
-    r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s\\/?#]+(?:[/?#][^\s\\]*)?$"
-)
+_HTTP_URL_PATTERN = r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s\\/?#]+(?:[/?#][^\s\\]*)?$"
 
 
 class IssueReportValidationError(ValueError):
@@ -165,7 +164,7 @@ def validate_issue_reports(value: object) -> list[dict[str, Any]]:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-    except (TypeError, UnicodeEncodeError):
+    except TypeError, UnicodeEncodeError:
         _invalid()
     if len(encoded) > MAX_ISSUE_REPORTS_BYTES:
         _invalid("issue_reports_too_large")

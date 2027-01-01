@@ -6,7 +6,6 @@ import hashlib
 from collections.abc import Mapping
 
 from bs4 import BeautifulSoup
-from bs4.element import Tag
 
 from carlina.core.epub_cover import normalize_epub_cover
 from carlina.core.epub_export import (
@@ -40,9 +39,11 @@ from .epub_structure import (
 from .note_arrangement import normalize_note_arrangement
 from .semantic_document import diagnose_semantic_export
 
-_CAPTION_BLOCKS = frozenset(
-    {"blockquote", "div", "dl", "ol", "p", "pre", "section", "table", "ul"}
-)
+_NOT_IN_A_PARAGRAPH = [
+    *("address", "article", "aside", "blockquote", "details", "div", "dl", "figure"),
+    *("footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "nav", "ol"),
+    *("p", "pre", "section", "table", "ul"),
+]
 
 
 def direct_epub_review_sha256(
@@ -250,16 +251,19 @@ def merge_figure_captions(soup: BeautifulSoup) -> list[str]:
             continue
         first = captions[0]
         for caption in captions:
+            # The id, language and direction of a caption that goes away move
+            # to what holds its text.
+            kept = {} if caption is first else caption.attrs
+            plain = caption.find(_NOT_IN_A_PARAGRAPH) is None
             nodes = [node.extract() for node in list(caption.contents)]
-            if not any(
-                isinstance(node, Tag) and node.name in _CAPTION_BLOCKS for node in nodes
-            ):
-                paragraph = soup.new_tag("p")
-                paragraph.extend(nodes)
-                nodes = [paragraph]
+            if plain or kept:
+                part = soup.new_tag("p" if plain else "div")
+                part.attrs.update(kept)
+                part.extend(nodes)
+                nodes = [part]
             first.extend(nodes)
             if caption is not first:
-                caption.decompose()
+                caption.extract()
         merged.append(str(figure.get("id") or ""))
     return merged
 

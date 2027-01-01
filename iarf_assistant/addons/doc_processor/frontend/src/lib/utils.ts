@@ -97,6 +97,7 @@ export function formatDuration(seconds: unknown): string | null {
 
 /** Agents read the pages themselves, so the chosen models were not used. */
 export function readByAgent(settings: ProcessedDocument["settings"]): boolean {
+  if (settings?.read_by_provider) return false;
   return Boolean(settings?.mcp_page_batch_protocol) ||
     String(settings?.parsing_model || "").startsWith("carlina.passive.");
 }

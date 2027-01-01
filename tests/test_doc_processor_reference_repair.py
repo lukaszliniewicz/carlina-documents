@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from bs4 import BeautifulSoup
 from test_doc_processor_epub_packager import diagnose_semantic_export
+from test_doc_processor_issue_ledger import validate_issue_reports
 from test_doc_processor_page_joins import concatenate_html_pages
 from test_doc_processor_resume_integration import worker
 from test_semantic_image_descriptions import (
@@ -17,6 +20,8 @@ from test_semantic_image_descriptions import (
 from carlina.core.semantic_diagrams import MAX_DIAGRAMS
 
 MAX_ISSUES_PER_PAGE = 20
+MAX_ISSUE_BYTES_PER_PAGE = 64 * 1024
+MAX_ISSUES_PER_DOCUMENT = 10_000
 
 
 def _book(*pages, notes=()):
@@ -173,3 +178,60 @@ def test_issues_list_what_a_reader_would_notice(reported):
     assert [page["page_number"] for page in pages] == [2]
     added = pages[0]["issues"][reported:]
     assert [issue["excerpt"] for issue in added] == ([] if reported else ["chapter 9"])
+
+
+def _report(key, size=10):
+    return {
+        "key": key,
+        "kind": "other",
+        "excerpt": "x" * min(size, 2_000),
+        "reason": "y" * min(size, 2_000),
+        "suggested_readings": ["z" * 500] * (5 if size > 2_000 else 0),
+        "references": [],
+    }
+
+
+def test_a_repair_never_makes_accepted_issues_invalid():
+    repairs = [
+        worker.ReferenceRepair("dead_link_removed", 1, "chapter 9"),
+        worker.ReferenceRepair("dead_link_removed", 2, "chapter 9"),
+    ]
+    taken = [_report("assembly-1"), _report("assembly-1x")]
+    full = [_report(f"own-{number}", 9_000) for number in range(9)]
+    full.append(_report("last", 2_000))
+    size = len(json.dumps(full, sort_keys=True, separators=(",", ":")))
+    readings, rest = divmod(MAX_ISSUE_BYTES_PER_PAGE - 50 - size, 503)
+    full[-1]["suggested_readings"] = ["z" * 500] * readings + ["z" * rest]
+    validate_issue_reports(full)
+    first, second = worker.with_repair_issues(
+        [{"page_number": 1, "issues": taken}, {"page_number": 2, "issues": full}],
+        repairs,
+    )
+    assert first["issues"][:2] == taken
+    assert first["issues"][2]["excerpt"] == "chapter 9"
+    assert len(validate_issue_reports(first["issues"])) == 3
+    assert second["issues"] == full
+
+
+def test_repairs_stop_at_the_issue_limit_of_the_document():
+    pages = [
+        {"page_number": page, "issues": [_report(f"own-{n}") for n in range(19)]}
+        for page in range(1, 527)
+    ]
+    repairs = [
+        worker.ReferenceRepair("dead_link_removed", page, "x") for page in range(1, 527)
+    ]
+    issues = worker.with_repair_issues(pages, repairs)
+    assert sum(len(page["issues"]) for page in issues) == MAX_ISSUES_PER_DOCUMENT
+
+
+def test_a_link_follows_a_label_that_only_one_of_two_diagrams_has():
+    left = _diagram(figure_id="d")
+    right = left.replace("{{unused}}", "{{right}}").replace("d--unused", "d--right")
+    assert 'id="d--right"' in right
+    soup, repairs = _repair(
+        _book(left, f'{right}<p><a href="#d--right">see the right</a></p>')
+    )
+    assert ("repeated_id_renamed", 2) in repairs
+    (link,) = [tag for tag in soup.find_all("a") if tag.get_text() == "see the right"]
+    assert soup.find(id=link["href"][1:]).find_parent("figure")["id"] == "d-p2"

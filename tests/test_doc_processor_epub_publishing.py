@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
 import pytest
+from bs4 import BeautifulSoup
 from flask import Flask
 from PIL import Image
 
@@ -21,7 +22,10 @@ from carlina.core.epub_export import (
 )
 from iarf_assistant.addons.doc_processor import epub_packager
 from iarf_assistant.addons.doc_processor.epub_packager import EPUBPackager
-from iarf_assistant.addons.doc_processor.epub_quality import preflight_epub
+from iarf_assistant.addons.doc_processor.epub_quality import (
+    merge_figure_captions,
+    preflight_epub,
+)
 from iarf_assistant.addons.doc_processor.epub_validation import (
     validate_epub_structure,
 )
@@ -1317,6 +1321,30 @@ def test_stale_accessibility_evaluation_omits_claims_and_reports_staleness(
     assert report is not None
     assert any(
         issue["code"] == "accessibility-evaluation-stale" for issue in report["issues"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("second", "merged"),
+    [
+        ('<figcaption id="b">Panel B</figcaption>', '<p id="b">Panel B</p>'),
+        (
+            '<figcaption id="b" lang="pl"><h3>Panel B</h3><p>Text</p></figcaption>',
+            '<div id="b" lang="pl"><h3>Panel B</h3><p>Text</p></div>',
+        ),
+        (
+            '<figcaption><a href="#b"><h3>Panel B</h3></a></figcaption>',
+            '<a href="#b"><h3>Panel B</h3></a>',
+        ),
+    ],
+)
+def test_merged_captions_keep_their_target_and_valid_nesting(second, merged):
+    soup = BeautifulSoup(
+        f"<figure><figcaption>Panel A</figcaption>{second}</figure>", "html.parser"
+    )
+    merge_figure_captions(soup)
+    assert str(soup) == (
+        f"<figure><figcaption><p>Panel A</p>{merged}</figcaption></figure>"
     )
 
 

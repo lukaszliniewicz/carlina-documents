@@ -36,6 +36,7 @@ from .execution_recovery import (
     settings_fingerprint,
 )
 from .format_utils import html_to_markdown_on_the_fly
+from .image_crops import is_left_empty
 from .issue_ledger import import_extraction_issues
 from .document_runs import FINISHED_VERSION
 from .knowledge_adapter import sync_processed_document_source
@@ -207,9 +208,20 @@ def _topology_signature(html: str) -> tuple:
 
 
 def _without_pictures(html: str) -> str:
+    """Return a page without its pictures and what held nothing but a picture.
+
+    The review moves a picture that gets a caption out of its paragraph.
+    """
+
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["figure", "img"]):
+        if tag.decomposed:
+            continue
+        parent = tag.parent
         tag.decompose()
+        while parent is not None and is_left_empty(parent):
+            emptied, parent = parent, parent.parent
+            emptied.decompose()
     return "".join(str(soup).split())
 
 

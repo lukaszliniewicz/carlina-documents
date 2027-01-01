@@ -31,7 +31,11 @@ from carlina.core.semantic_images import (
     diagnose_image_descriptions,
 )
 
-from .extraction_issues import MAX_ISSUE_REPORTS_PER_PAGE
+from .extraction_issues import (
+    MAX_DOCUMENT_ISSUES,
+    IssueReportValidationError,
+    validate_issue_reports,
+)
 from .parsers.semantic_validation import diagnose_source_toc_blocks
 from .semantic_document import (
     SemanticDocumentResult,
@@ -123,30 +127,44 @@ def repair_document_references(html: str) -> tuple[str, tuple[ReferenceRepair, .
 def with_repair_issues(
     pages: Sequence[dict[str, Any]], repairs: Iterable[ReferenceRepair]
 ) -> list[dict[str, Any]]:
-    """Add the repairs a reader would notice to the issues reported per page."""
+    """Add the repairs a reader would notice to the issues reported per page.
+
+    Only as far as there is room: the reports that came with the pages are
+    valid, and one more must not make the finished document fail over them.
+    """
 
     issues: dict[int, list[dict[str, Any]]] = {
         page["page_number"]: list(page["issues"]) for page in pages
     }
+    reported = set(issues)
+    room = MAX_DOCUMENT_ISSUES - sum(map(len, issues.values()))
     for number, repair in enumerate(repairs, 1):
         reason = _ISSUE_REASONS.get(repair.code)
-        if reason is None or repair.page is None:
+        if reason is None or repair.page is None or room <= 0:
             continue
         reports = issues.setdefault(repair.page, [])
-        if len(reports) < MAX_ISSUE_REPORTS_PER_PAGE:
-            reports.append(
-                {
-                    "key": f"assembly-{number}",
-                    "kind": "structure",
-                    "excerpt": repair.excerpt,
-                    "reason": reason,
-                    "suggested_readings": [],
-                    "references": [],
-                }
-            )
+        taken = {report["key"] for report in reports}
+        key = f"assembly-{number}"
+        while key in taken:
+            key += "x"
+        report: dict[str, Any] = {
+            "key": key,
+            "kind": "structure",
+            "excerpt": repair.excerpt,
+            "reason": reason,
+            "suggested_readings": [],
+            "references": [],
+        }
+        try:
+            validate_issue_reports([*reports, report])
+        except IssueReportValidationError:
+            continue
+        reports.append(report)
+        room -= 1
     return [
         {"page_number": page, "issues": reports}
         for page, reports in sorted(issues.items())
+        if reports or page in reported
     ]
 
 
@@ -191,7 +209,8 @@ def _rename_repeated_ids(soup: BeautifulSoup, pages: _Pages) -> list[ReferenceRe
     if not repeated:
         return []
     # Say which element each reference means while the old ids still stand.
-    follow = list(_references(soup, repeated, pages))
+    # A label moves with its diagram even if no other element has its id.
+    follow = list(_references(soup, owners, pages))
     taken = set(owners)
     renamed: set[int] = set()
     repairs: list[ReferenceRepair] = []
@@ -241,14 +260,14 @@ def _rename(owner: Tag, page: int | None, taken: set[str], renamed: set[int]) ->
 
 
 def _references(
-    soup: BeautifulSoup, repeated: dict[str, list[Tag]], pages: _Pages
+    soup: BeautifulSoup, owners: dict[str, list[Tag]], pages: _Pages
 ) -> Iterable[Callable[[], None]]:
-    """Yield one update for every attribute that names a repeated id."""
+    """Yield one update for every attribute that names an id."""
 
     for tag in soup.find_all(True):
         target = _text(tag, "href")
-        if target.startswith("#") and target[1:] in repeated:
-            owner = _meant(tag, repeated[target[1:]], pages)
+        if target.startswith("#") and target[1:] in owners:
+            owner = _meant(tag, owners[target[1:]], pages)
 
             def update_link(tag: Tag = tag, owner: Tag = owner) -> None:
                 tag["href"] = f"#{_text(owner, 'id')}"
@@ -256,10 +275,10 @@ def _references(
             yield update_link
         for attribute in _TOKEN_REFERENCES:
             tokens = _text(tag, attribute).split()
-            if not repeated.keys() & set(tokens):
+            if not owners.keys() & set(tokens):
                 continue
             named = [
-                _meant(tag, repeated[token], pages) if token in repeated else token
+                _meant(tag, owners[token], pages) if token in owners else token
                 for token in tokens
             ]
 
@@ -279,6 +298,8 @@ def _references(
 def _meant(reference: Tag, candidates: list[Tag], pages: _Pages) -> Tag:
     """Choose the element a reference means: same figure or table, page, first."""
 
+    if len(candidates) == 1:
+        return candidates[0]
     if is_doc_noteref(reference):
         candidates = [tag for tag in candidates if is_doc_endnote(tag)] or candidates
     for scope in (reference, *reference.parents):

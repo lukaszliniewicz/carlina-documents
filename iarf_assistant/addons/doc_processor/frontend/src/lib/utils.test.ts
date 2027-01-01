@@ -71,4 +71,9 @@ describe("readByAgent", () => {
     expect(readByAgent({ parsing_model: "my-model", mcp_page_batch_protocol: "carlina.pdf-page-batch.v1" })).toBe(true);
     expect(readByAgent({ parsing_model: "my-model" })).toBe(false);
   });
+
+  it("names the model again when a provider read the book after a failed agent run", () => {
+    const settings = { parsing_model: "my-model", mcp_page_batch_protocol: "carlina.pdf-page-batch.v1" };
+    expect(readByAgent({ ...settings, read_by_provider: true })).toBe(false);
+  });
 });
