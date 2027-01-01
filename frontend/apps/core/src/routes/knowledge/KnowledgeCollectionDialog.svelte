@@ -578,10 +578,8 @@
   .drive-picker span,
   .mode-field legend {
     color: var(--color-ink-soft);
-    font-size: 0.69rem;
-    font-weight: 750;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   input,

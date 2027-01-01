@@ -292,7 +292,6 @@
         <section class="connection-desk">
           <header class="section-heading">
             <div>
-              <p>Sealed accounts</p>
               <h3>Connections</h3>
             </div>
             <Badge tone={dashboard.connections.items.some((item) => item.active) ||
@@ -411,7 +410,6 @@
               >
                 <div class="section-heading section-heading--small">
                   <div>
-                    <p>New connection</p>
                     <h4>
                       {dashboard.connections.tested_on_create
                         ? "Test and seal credentials"
@@ -458,8 +456,7 @@
         <section class="schema-desk">
           <header class="section-heading">
             <div>
-              <p>Schema settings</p>
-              <h3>Operating preferences</h3>
+              <h3>Settings</h3>
             </div>
             <span class="field-count">{dashboard.fields.length} fields</span>
           </header>
@@ -731,25 +728,15 @@
     gap: 1rem;
   }
 
-  .section-heading p,
   .section-heading h3,
   .section-heading h4 {
     margin: 0;
   }
 
-  .section-heading p {
-    margin-bottom: 0.2rem;
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .section-heading h3,
   .section-heading h4 {
     font-family: var(--font-editorial);
-    font-size: 1.25rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -772,10 +759,8 @@
 
   .callback-note span {
     color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .callback-note code {

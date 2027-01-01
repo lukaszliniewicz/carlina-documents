@@ -60,10 +60,8 @@
 
   .addon-manager-page .registry-summary span {
     color: var(--color-ink-soft);
-    font-size: 0.64rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .registry-summary strong {
@@ -200,10 +198,8 @@
 
   .addon-manager-page .lifecycle-operations > header span {
     color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .lifecycle-operations > header h2,
@@ -301,10 +297,8 @@
 
   .addon-manager-page .operation-title span {
     color: var(--color-ink-muted);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .operation-title h3 {
@@ -377,7 +371,6 @@
 
   .addon-manager-page .operation-transfer span {
     color: var(--color-ink-muted);
-    text-transform: uppercase;
   }
 
   .addon-manager-page .operation-transfer strong {
@@ -397,8 +390,7 @@
 
   .addon-manager-page .operation-admission > span {
     color: var(--color-ink-muted);
-    font-weight: 750;
-    text-transform: uppercase;
+    font-weight: 600;
   }
 
   .addon-manager-page .operation-admission > strong {
@@ -512,10 +504,8 @@
 
   .addon-manager-page .directory-toolbar label span {
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page select {
@@ -584,11 +574,8 @@
 
   .addon-manager-page .addon-directory > header p {
     margin-bottom: 0.2rem;
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .addon-manager-page .addon-directory > header h2 {
@@ -618,7 +605,7 @@
     width: 100%;
     min-height: 5.4rem;
     display: grid;
-    grid-template-columns: auto 3px minmax(0, 1fr) auto;
+    grid-template-columns: 3px minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.75rem;
     border: 0;
@@ -663,14 +650,6 @@
   .addon-manager-page .addon-row.selected {
     background: var(--color-clay-muted);
     box-shadow: inset 3px 0 0 var(--color-clay);
-  }
-
-  .addon-manager-page .addon-index {
-    align-self: start;
-    padding-top: 0.1rem;
-    color: var(--color-ink-muted);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.56rem;
   }
 
   .addon-manager-page .status-rule {
@@ -821,27 +800,22 @@
     min-width: 0;
   }
 
-  .addon-manager-page .detail-eyebrow,
   .addon-manager-page .detail-byline,
   .addon-manager-page .detail-header h2 {
     margin: 0;
   }
 
-  .addon-manager-page .detail-eyebrow,
-  .addon-manager-page .section-eyebrow {
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
+  .addon-manager-page .heading-note {
+    margin: 0.2rem 0;
+    color: var(--color-ink-muted);
+    font-size: 0.8rem;
   }
 
   .addon-manager-page .detail-header h2 {
-    margin-top: 0.35rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.8rem, 4vw, 3rem);
+    font-size: 1.3rem;
     font-weight: 500;
-    line-height: 1.04;
+    line-height: 1.2;
     overflow-wrap: anywhere;
   }
 
@@ -971,16 +945,6 @@
     border-right: 0;
   }
 
-  .addon-manager-page .section-number {
-    position: absolute;
-    top: 1rem;
-    right: 1rem;
-    color: var(--color-ink-muted);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.58rem;
-  }
-
-  .addon-manager-page .section-eyebrow,
   .addon-manager-page .detail-section h3 {
     margin: 0;
   }
@@ -989,7 +953,7 @@
     margin: 0.28rem 0 1rem;
     padding-right: 2rem;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -1067,9 +1031,7 @@
   .addon-manager-page .detail-section h4 {
     margin: 0.85rem 0 0.45rem;
     color: var(--color-ink-muted);
-    font-size: 0.61rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .addon-manager-page .permission-list {
@@ -1272,10 +1234,8 @@
   .addon-manager-page .runtime-card header p {
     margin-bottom: 0.18rem;
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .runtime-card header strong {
@@ -1548,10 +1508,8 @@
   .addon-manager-page .catalog-section-heading span,
   .addon-manager-page .catalog-review-header > div > span {
     color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .catalog-directory > header strong {
@@ -1643,7 +1601,7 @@
   .addon-manager-page .catalog-review-header h3 {
     margin-top: 0.18rem;
     font-family: var(--font-editorial);
-    font-size: 1.45rem;
+    font-size: 1.1rem;
     font-weight: 500;
   }
 
@@ -1671,10 +1629,8 @@
 
   .addon-manager-page .catalog-metadata dt {
     color: var(--color-ink-muted);
-    font-size: 0.53rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .addon-manager-page .catalog-metadata dd {
@@ -1828,7 +1784,7 @@
   .addon-manager-page .catalog-empty h3 {
     color: var(--color-ink);
     font-family: var(--font-editorial);
-    font-size: 1.15rem;
+    font-size: 1.1rem;
     font-weight: 500;
   }
 
@@ -2082,7 +2038,7 @@
     }
 
     .addon-manager-page .addon-row {
-      grid-template-columns: auto 3px minmax(0, 1fr);
+      grid-template-columns: 3px minmax(0, 1fr);
     }
 
     .addon-manager-page .addon-row__runtime {

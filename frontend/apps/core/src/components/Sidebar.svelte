@@ -117,7 +117,6 @@
   </div>
 
   <nav aria-label="Core destinations">
-    <p class="nav-label">Desk</p>
     <ul>
       {#each primary as item (item.id)}
         <li>
@@ -175,8 +174,7 @@
       </div>
     {/if}
 
-    <p class="nav-label utility-label">System</p>
-    <ul>
+    <ul class="utility-list">
       {#each utility as item (item.id)}
         <li>
           <a
@@ -276,9 +274,7 @@
 
   .brand__text small {
     color: var(--color-ink-muted);
-    font-size: 0.61rem;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   nav {
@@ -314,14 +310,14 @@
     margin: 0 0 0.45rem;
     padding: 0 0.65rem;
     color: var(--color-ink-muted);
-    font-size: 0.59rem;
-    font-weight: 750;
-    letter-spacing: 0.17em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
-  .utility-label {
-    margin-top: 1.5rem;
+  .utility-list {
+    margin-top: 1rem;
+    border-top: 1px solid var(--color-rule);
+    padding-top: 1rem;
   }
 
   .recent-chats {

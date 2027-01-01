@@ -198,9 +198,8 @@
 
 <div class="policy-page">
   <PageHeader
-    eyebrow="Settings / Assistant policy"
-    title="Pace, permission, memory"
-    description="Set the shared operating posture for new assistant turns: how far a turn may run, when side effects pause for review, and how much durable memory stays close at hand."
+    title="Policy"
+    description="How long a turn may run, when it stops for approval, and how much memory it carries. Applies to new turns."
   >
     {#snippet actions()}
       <Button
@@ -291,8 +290,7 @@
       <section class="policy-panel runtime-panel">
         <header class="panel-heading">
           <div>
-            <p>Runtime boundaries</p>
-            <h2>How a turn proceeds</h2>
+            <h2>Limits for each turn</h2>
           </div>
           <Badge
             tone={draft.approvalMode === "review" ? "success" : "warning"}
@@ -400,8 +398,7 @@
       <section class="policy-panel memory-panel">
         <header class="panel-heading">
           <div>
-            <p>Memory shelf</p>
-            <h2>What stays close</h2>
+            <h2>Memory</h2>
           </div>
           <Badge tone="neutral">Two tiers</Badge>
         </header>
@@ -716,14 +713,10 @@
   }
 
   .summary-strip p,
-  .panel-heading p,
   .category-index > div > p {
-    margin: 0 0 0.5rem;
-    color: var(--color-clay);
-    font-size: 0.61rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .summary-strip strong {
@@ -771,7 +764,7 @@
   .panel-heading h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.55rem, 2.5vw, 2.15rem);
+    font-size: 1.3rem;
     font-weight: 500;
   }
 
@@ -958,9 +951,7 @@
   .tier-map article > span {
     color: var(--color-clay);
     font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.6rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .tier-map strong {

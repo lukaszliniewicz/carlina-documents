@@ -202,10 +202,8 @@
   .brief-document > header small,
   .decision small {
     color: var(--color-clay);
-    font-size: 0.59rem;
-    font-weight: 780;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   summary strong {

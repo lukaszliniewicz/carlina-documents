@@ -638,9 +638,8 @@
 
 <div class="knowledge-page">
   <PageHeader
-    eyebrow={`Knowledge desk / ${summary.total} collections`}
     title="Knowledge"
-    description="Curate evidence, inspect how it was prepared, and retrieve the passages that matter—without stepping through provider payloads."
+    description="Add documents to collections and search them."
   >
     {#snippet actions()}
       <Button
@@ -915,7 +914,6 @@
               <section class="upload-studio" aria-labelledby="upload-title">
                 <header>
                   <div>
-                    <p>Source intake</p>
                     <h3 id="upload-title">Add documents</h3>
                   </div>
                   <span>
@@ -1023,7 +1021,6 @@
               <section class="items-panel" aria-labelledby="items-title">
                 <header class="section-heading">
                   <div>
-                    <p>Collection contents</p>
                     <h3 id="items-title">Sources</h3>
                   </div>
                   <span>{itemPage?.total ?? selectedCollection.item_count}</span>
@@ -1152,7 +1149,6 @@
               <aside class="activity-panel" aria-labelledby="activity-title">
                 <header class="section-heading">
                   <div>
-                    <p>Live operations</p>
                     <h3 id="activity-title">Activity</h3>
                   </div>
                   {#if activities.length}
@@ -1238,8 +1234,7 @@
     {:else}
       <div class="ask-layout">
         <section class="ask-composer" aria-labelledby="ask-title">
-          <p class="section-index">01 / Question</p>
-          <h2 id="ask-title">What do you need to find?</h2>
+          <h2 id="ask-title">Search</h2>
           <p>
             Search returns the most relevant prepared passages. It does not
             generate an answer or alter your collections.
@@ -1280,7 +1275,6 @@
         <aside class="search-scope" aria-labelledby="scope-title">
           <div class="scope-heading">
             <div>
-              <p class="section-index">02 / Scope</p>
               <h2 id="scope-title">Search collections</h2>
             </div>
             {#if vectorCollections.length}
@@ -1335,7 +1329,6 @@
         <section class="search-results" aria-labelledby="results-title">
           <header>
             <div>
-              <p class="section-index">03 / Evidence</p>
               <h2 id="results-title">Retrieved passages</h2>
             </div>
             {#if searchResults.length}
@@ -1614,10 +1607,8 @@
 
   .knowledge-summary span {
     color: var(--color-ink-soft);
-    font-size: 0.64rem;
-    font-weight: 750;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .knowledge-summary strong {
@@ -1660,15 +1651,10 @@
     background: var(--color-paper);
   }
 
-  .index-heading p,
-  .section-heading p,
-  .upload-studio header p {
-    margin: 0 0 0.17rem;
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+  .index-heading p {
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .index-heading strong,
@@ -1704,10 +1690,8 @@
   .upload-settings label > span,
   .ask-composer form label > span {
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   select,
@@ -1850,18 +1834,16 @@
     align-items: center;
     gap: 0.55rem;
     color: var(--color-clay);
-    font-size: 0.62rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .detail-title h2 {
     margin: 0.35rem 0 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.8rem, 3vw, 2.65rem);
-    font-weight: 460;
-    line-height: 1.05;
+    font-size: 1.3rem;
+    font-weight: 500;
+    line-height: 1.2;
   }
 
   .detail-title > p {
@@ -1922,10 +1904,8 @@
   .collection-metadata dt,
   .item-list dt {
     color: var(--color-ink-muted);
-    font-size: 0.56rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .collection-metadata dd {
@@ -2270,10 +2250,8 @@
     align-items: center;
     gap: 0.35rem;
     color: var(--color-lichen);
-    font-size: 0.6rem;
-    font-weight: 800;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .activity-error .activity-topline span {
@@ -2337,25 +2315,16 @@
     padding-top: 1rem;
   }
 
-  .section-index {
-    margin: 0 0 0.28rem;
-    color: var(--color-clay);
-    font-size: 0.6rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .ask-composer h2,
   .search-scope h2,
   .search-results h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 3vw, 2rem);
-    font-weight: 480;
+    font-size: 1.3rem;
+    font-weight: 500;
   }
 
-  .ask-composer > p:not(.section-index) {
+  .ask-composer > p {
     max-width: 42rem;
     margin: 0.45rem 0 1rem;
     color: var(--color-ink-muted);

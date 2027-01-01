@@ -1390,7 +1390,6 @@
 <div class="chat-page">
   <header class="chat-heading">
     <div class="chat-heading__identity">
-      <span class="chat-heading__eyebrow">Conversation</span>
       <h1>{pageTitle}</h1>
       {#if session}
         <p>
@@ -1588,10 +1587,8 @@
 
   .context-inspector-lazy-trigger span {
     writing-mode: vertical-rl;
-    font-size: 0.62rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .chat-page {
@@ -1633,14 +1630,6 @@
     column-gap: 0.65rem;
   }
 
-  .chat-heading__eyebrow {
-    grid-column: 1 / -1;
-    color: var(--color-clay);
-    font-size: 0.51rem;
-    font-weight: 750;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-  }
 
   .chat-heading h1 {
     overflow: hidden;
@@ -1771,17 +1760,14 @@
 
   .session-menu__toggle small {
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .session-menu__panel label span {
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .session-menu__panel > label:not(.session-menu__toggle) input {

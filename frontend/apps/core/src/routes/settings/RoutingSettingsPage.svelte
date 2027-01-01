@@ -131,9 +131,8 @@
 
 <div class="routing-settings-page">
   <PageHeader
-    eyebrow="Settings / Shared intelligence"
-    title="Model routing"
-    description="Set installation-wide defaults for Fast, Balanced, and Powerful work. They describe workload roles, never a selected provider."
+    title="Default models"
+    description="The models used for fast, balanced and powerful work when nothing else is chosen."
   />
 
   {#if error}
@@ -150,30 +149,11 @@
       <span></span><span></span><span></span>
     </section>
   {:else if dashboard}
-    <section class="routing-summary" aria-label="Shared routing summary">
-      <article>
-        <p>Available defaults</p>
-        <strong>{sharedRoutingModels.length}</strong>
-        <span>active shared chat models</span>
-      </article>
-      <article>
-        <p>Management</p>
-        <strong>{canManageDefaults ? "Admin" : "Read-only"}</strong>
-        <span>routing is installation-wide</span>
-      </article>
-      <article>
-        <p>Current roles</p>
-        <strong>{routingRoles.filter((role) => role.value).length}/3</strong>
-        <span>with a selected default</span>
-      </article>
-    </section>
-
     {#if canManageDefaults}
       <section class="routing-panel">
         <div class="section-heading">
           <div>
-            <p>Shared model routing</p>
-            <h2>Fast, balanced, and powerful defaults</h2>
+            <h2>Default models</h2>
             <span>
               New work resolves these roles to an active shared chat model. Existing
               runs retain the model recorded when they started.
@@ -215,8 +195,7 @@
       <section class="read-only-panel">
         <Icon name="shield" size={21} />
         <div>
-          <p>Shared routing</p>
-          <h2>Administrator-managed defaults</h2>
+          <h2>Default models</h2>
           <span>
             You can use personal models where available, but only administrators
             can change installation-wide Fast, Balanced, and Powerful defaults.
@@ -301,41 +280,6 @@
     animation: sweep 1.4s infinite linear;
   }
 
-  .routing-summary {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 1px;
-    border: 1px solid var(--color-rule-strong);
-    margin-top: 1.25rem;
-    background: var(--color-rule);
-  }
-
-  .routing-summary article {
-    min-width: 0;
-    padding: 1rem 1.1rem;
-    background: var(--color-surface);
-  }
-
-  .routing-summary p,
-  .section-heading p,
-  .read-only-panel > div > p {
-    margin: 0;
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
-  .routing-summary strong {
-    display: block;
-    margin-top: 0.35rem;
-    font-family: var(--font-editorial);
-    font-size: 1.7rem;
-    font-weight: 520;
-  }
-
-  .routing-summary span,
   .section-heading span,
   .read-only-panel > div > span {
     display: block;
@@ -361,7 +305,7 @@
   .read-only-panel h2 {
     margin: 0.25rem 0 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.55rem, 3vw, 2.1rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -378,9 +322,8 @@
     padding: 1.15rem;
     background: var(--color-surface);
     color: var(--color-ink-muted);
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .routing-grid label > span {
@@ -460,9 +403,8 @@
   .read-only-panel dt,
   .review-list dt {
     color: var(--color-ink-muted);
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .read-only-panel dd,
@@ -492,10 +434,6 @@
     .routing-settings-page {
       width: min(calc(100% - 1.5rem), 92rem);
       padding-top: 1rem;
-    }
-
-    .routing-summary {
-      grid-template-columns: 1fr;
     }
 
     footer {

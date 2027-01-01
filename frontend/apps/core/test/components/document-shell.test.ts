@@ -51,7 +51,7 @@ describe("Documents shell", () => {
     } });
     expect(screen.getAllByRole("link").map((link) => link.getAttribute("href")))
       .toEqual(["/settings", "/settings/models", "/settings/routing", "/settings/sharing", "/settings/addons"]);
-    expect(screen.getByRole("link", { name: "02 Models" }).getAttribute("aria-current"))
+    expect(screen.getByRole("link", { name: "Models" }).getAttribute("aria-current"))
       .toBe("page");
     expect(screen.queryByText("Policy")).toBeNull();
   });
@@ -65,7 +65,7 @@ describe("Documents shell", () => {
       .toBe("/settings/addons");
     expect(screen.queryByRole("link", { name: "Open extraction" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Open translation" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Model connections" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "Open model settings" }).getAttribute("href"))
       .toBe("/settings/models");
   });
 });

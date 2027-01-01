@@ -235,12 +235,15 @@
     white-space: nowrap;
   }
 
+  .event-card__status::first-letter {
+    text-transform: uppercase;
+  }
+
   .event-card__status {
+    display: inline-block;
     color: var(--color-ink-muted);
     font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.58rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .event-card__progress {

@@ -457,9 +457,8 @@
 
 <div class="operations-page">
   <PageHeader
-    eyebrow="Runtime operations"
-    title="Operations desk"
-    description="See what is moving, what needs a decision, and which services are carrying the work—without reading the machinery."
+    title="Operations"
+    description="Running jobs, approvals that wait for you, and the state of the services."
   >
     {#snippet actions()}
       <Button
@@ -584,8 +583,7 @@
           <section class="editorial-panel attention-panel">
             <header>
               <div>
-                <p>Editorial queue</p>
-                <h2>What needs a human</h2>
+                <h2>Waiting for approval</h2>
               </div>
               <button type="button" onclick={() => selectView("approvals")}>
                 All approvals <Icon name="arrow-right" size={14} />
@@ -625,8 +623,7 @@
           <section class="editorial-panel">
             <header>
               <div>
-                <p>Live ledger</p>
-                <h2>Recent runtime work</h2>
+                <h2>Recent jobs</h2>
               </div>
               <button type="button" onclick={() => selectView("jobs")}>
                 All jobs <Icon name="arrow-right" size={14} />
@@ -662,8 +659,7 @@
             <section class="editorial-panel service-panel">
               <header>
                 <div>
-                  <p>Service room</p>
-                  <h2>Worker health</h2>
+                  <h2>Workers</h2>
                 </div>
                 <button type="button" onclick={() => selectView("workers")}>
                   Inspect <Icon name="arrow-right" size={14} />
@@ -701,8 +697,7 @@
             <section class="editorial-panel docker-reading">
               <header>
                 <div>
-                  <p>Managed services</p>
-                  <h2>Docker availability</h2>
+                  <h2>Docker</h2>
                 </div>
                 <button type="button" onclick={() => selectView("containers")}>
                   Details <Icon name="arrow-right" size={14} />
@@ -805,8 +800,8 @@
               <article class="approval-detail">
                 <header>
                   <div>
-                    <p>{selectedApproval.subject_label}</p>
                     <h2>{selectedApproval.title}</h2>
+                    <p>{selectedApproval.subject_label}</p>
                     <span>{selectedApproval.summary}</span>
                   </div>
                   <StatusMark
@@ -1007,8 +1002,8 @@
                   {/if}
                 </div>
                 <div class="job-copy">
-                  <p>{job.source_label}</p>
                   <h2>{job.title}</h2>
+                  <p>{job.source_label}</p>
                   <span>{job.summary}</span>
                 </div>
                 <dl>
@@ -1071,8 +1066,8 @@
                     />
                   </span>
                   <div>
-                    <p>{worker.environment}</p>
                     <h2>{worker.name}</h2>
+                    <p>{worker.environment}</p>
                   </div>
                   <Badge tone={worker.healthy ? "success" : "warning"}>
                     {worker.status_label}
@@ -1177,8 +1172,8 @@
                   <span>{formatOperationsDate(schedule.next_run_at)}</span>
                 </div>
                 <div class="schedule-copy">
-                  <p>{schedule.addon_name}</p>
                   <h2>{schedule.title}</h2>
+                  <p>{schedule.addon_name}</p>
                   <span>{schedule.trigger || "Registered scheduler cadence"}</span>
                 </div>
                 <StatusMark
@@ -1245,7 +1240,6 @@
           <section class="docker-unavailable">
             <span><Icon name="stop" size={24} /></span>
             <div>
-              <p>Optional service tier</p>
               <h2>Docker Engine is not available</h2>
               <p>
                 Container-backed addons are offline, while application workers,
@@ -1269,11 +1263,11 @@
               <article>
                 <header>
                   <div>
+                    <h2>{container.name}</h2>
                     <p>
                       {container.legacy ? "Legacy service" : "Addon-managed service"}
                       · {container.addon_id} / {container.service_name}
                     </p>
-                    <h2>{container.name}</h2>
                   </div>
                   <StatusMark
                     status={container.status}
@@ -1572,10 +1566,8 @@
   .summary-grid small,
   .summary-reading small {
     color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .summary-grid strong,
@@ -1616,21 +1608,11 @@
     padding: 0.9rem 1rem;
   }
 
-  .editorial-panel header p,
   .approval-detail header p,
   .worker-grid header p,
   .schedule-copy p,
   .container-grid header p,
   .job-copy p,
-  .docker-unavailable > div > p:first-child {
-    margin: 0 0 0.22rem;
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .editorial-panel h2,
   .approval-detail h2,
   .worker-grid h2,
@@ -1640,7 +1622,7 @@
   .docker-unavailable h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.35rem;
+    font-size: 1.3rem;
     font-weight: 500;
     line-height: 1.1;
   }
@@ -2006,10 +1988,8 @@
   .worker-grid dt,
   .container-grid dt {
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    font-weight: 750;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .approval-facts dd,
@@ -2028,12 +2008,9 @@
   }
 
   .approval-section > p {
-    margin: 0 0 0.65rem;
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 800;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .effect-list {
@@ -2257,10 +2234,8 @@
 
   .schedule-date small {
     color: var(--color-clay);
-    font-size: 0.55rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .schedule-date strong {
@@ -2314,7 +2289,7 @@
     color: var(--color-ink-muted);
   }
 
-  .docker-unavailable > div > p:not(:first-child) {
+  .docker-unavailable > div > p {
     margin: 0.7rem 0 0;
     color: var(--color-ink-muted);
     font-size: 0.76rem;

@@ -181,10 +181,8 @@
 
   header small {
     color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 780;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   header strong {
@@ -294,8 +292,7 @@
 
   dt {
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   dd {

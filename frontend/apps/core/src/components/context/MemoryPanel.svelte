@@ -79,7 +79,6 @@
 >
   <header class="panel-heading">
     <div>
-      <p>Human-readable by default</p>
       <h3>Memory</h3>
     </div>
     <a href="/settings/policy">
@@ -203,19 +202,10 @@
     gap: 0.75rem;
   }
 
-  .panel-heading p {
-    margin: 0 0 0.15rem;
-    color: var(--color-clay);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-  }
-
   .panel-heading h3 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -324,10 +314,8 @@
     padding: 0.22rem 0.38rem;
     background: var(--color-lichen-muted);
     color: var(--color-lichen);
-    font-size: 0.5rem;
-    font-weight: 750;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .memory-list article > header > span.scope--personal {

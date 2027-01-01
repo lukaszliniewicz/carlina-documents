@@ -64,7 +64,6 @@
   {:else if detail}
     <header class="step-header">
       <div>
-        <small>Selected step</small>
         <h2>{detail.step.title}</h2>
       </div>
       <StatusMark status={detail.step.status} label={detail.step.status_label} />
@@ -302,19 +301,16 @@
     gap: 0.18rem;
   }
 
-  .step-header small,
   .problem > small {
     color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 780;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.35rem;
+    font-size: 1.3rem;
     font-weight: 530;
     line-height: 1.12;
   }
@@ -349,8 +345,7 @@
 
   dt {
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   dd {

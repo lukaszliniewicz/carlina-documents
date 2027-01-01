@@ -105,7 +105,7 @@
 <div class="mcp-panel" aria-label="MCP client setup">
   <div class="panel-heading">
     <div>
-      <h3>Connect your AI client</h3>
+      <h3>Connect an AI agent</h3>
       <p>Use a client that supports MCP over HTTP. It supplies the model for extraction and translation; Carlina saves, validates and exports the results.</p>
     </div>
     <Badge tone={connections?.gateway.ready ? "success" : "neutral"}>
@@ -165,7 +165,7 @@
 
   {#if activeConnections.length}
     <section class="connection-list" aria-label="Active MCP connections">
-      <h4>Your connections</h4>
+      <h4>Connected agents</h4>
       <p>Each connection can run document, translation and passive work as your account. Revoke a key to disconnect its client.</p>
       <ul>
         {#each activeConnections as key (key.key_id)}
@@ -186,7 +186,7 @@
   .mcp-panel { border: 1px solid var(--color-rule); background: var(--color-paper); padding: clamp(1.25rem, 3vw, 2rem); }
   .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.5rem; }
   h3, h4 { font-family: var(--font-editorial); font-weight: 550; margin: 0 0 0.5rem; }
-  h3 { font-size: 1.4rem; }
+  h3 { font-size: 1.1rem; }
   h4 { font-size: 1.05rem; }
   p { color: var(--color-ink-muted); font-size: 0.82rem; line-height: 1.65; margin-block: 0.5rem 1rem; max-width: 47rem; }
   label { display: block; font-size: 0.76rem; font-weight: 650; margin-block-end: 0.5rem; }

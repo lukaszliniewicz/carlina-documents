@@ -18,7 +18,6 @@
     definition: FrontendAutomationDefinition;
     selectedKey?: string | null;
     onselect?: (stepKey: string) => void;
-    eyebrow?: string;
     title?: string;
   }
 
@@ -26,7 +25,6 @@
     definition,
     selectedKey = null,
     onselect = () => {},
-    eyebrow = "Structure",
     title = "Workflow graph",
   }: Props = $props();
 
@@ -58,7 +56,6 @@
 <section class="graph-panel">
   <header>
     <div>
-      <p>{eyebrow}</p>
       <h2>{title}</h2>
     </div>
     <span>{graph.nodes.length.toString().padStart(2, "0")} steps</span>
@@ -119,19 +116,15 @@
     gap: 0.12rem;
   }
 
-  header p,
   header h2,
   header span {
     margin: 0;
   }
 
-  header p,
   header span {
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 730;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   header h2 {

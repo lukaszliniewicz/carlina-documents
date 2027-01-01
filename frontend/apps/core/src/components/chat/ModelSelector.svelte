@@ -368,11 +368,9 @@
   .model-selector__options section > p {
     margin: 0;
     padding: 0.45rem 0.4rem 0.25rem;
-    color: var(--color-clay);
-    font-size: 0.5rem;
-    font-weight: 750;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .model-selector__options button {

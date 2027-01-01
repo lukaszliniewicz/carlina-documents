@@ -564,9 +564,8 @@
 {:else}
   <div class="automations-page">
     <PageHeader
-      eyebrow="Workspaces / Repeatable work"
       title="Automations"
-      description="Shape reusable workflows, inspect addon recipes, and hand durable runs to Run Studio—without exposing the underlying state as raw JSON."
+      description="Create workflows, look at the recipes of addons, and start runs."
     >
       {#snippet actions()}
         <a
@@ -740,8 +739,8 @@
             {:else}
               <header class="detail-header">
                 <div>
-                  <p>{humanizeAutomation(templateDetail.scope)} template</p>
                   <h2>{templateDetail.title}</h2>
+                  <p>{humanizeAutomation(templateDetail.scope)} template</p>
                   <span>{templateDetail.description || "No purpose has been recorded yet."}</span>
                 </div>
                 <div>
@@ -809,15 +808,13 @@
                   definition={templateDetail.definition}
                   selectedKey={selectedStepKey}
                   onselect={(key) => (selectedStepKey = key)}
-                  eyebrow="Active version"
                   title="Dependency map"
                 />
 
                 <section class="step-reading">
                   <header>
                     <div>
-                      <p>Workflow notes</p>
-                      <h3>Steps and execution bindings</h3>
+                      <h3>Steps</h3>
                     </div>
                     <span>{templateDetail.definition.steps.length.toString().padStart(2, "0")}</span>
                   </header>
@@ -859,7 +856,6 @@
               <section class="version-history">
                 <header>
                   <div>
-                    <p>Recoverable history</p>
                     <h3>Template versions</h3>
                   </div>
                   <span>{templateDetail.version_count.toString().padStart(2, "0")}</span>
@@ -980,8 +976,8 @@
           <section class="template-detail workflow-detail" aria-live="polite">
             <header class="detail-header">
               <div>
-                <p>{humanizeAutomation(selectedWorkflow.addon_id)} / Addon workflow</p>
                 <h2>{selectedWorkflow.name}</h2>
+                <p>From the addon {humanizeAutomation(selectedWorkflow.addon_id)}</p>
                 <span>{selectedWorkflow.description || "No workflow description was declared."}</span>
               </div>
               <div>
@@ -1038,7 +1034,6 @@
 
             <div class="workflow-reading-grid">
               <section>
-                <p class="section-eyebrow">01 / Intended work</p>
                 <h3>Jobs and outputs</h3>
                 {#if selectedWorkflow.expected_jobs.length}
                   <div class="record-list">
@@ -1066,7 +1061,6 @@
               </section>
 
               <section>
-                <p class="section-eyebrow">02 / Safety boundary</p>
                 <h3>Requirements and approvals</h3>
                 <dl class="workflow-metrics">
                   <div>
@@ -1103,8 +1097,7 @@
             <section class="readiness-panel">
               <header>
                 <div>
-                  <p>Read-only validation</p>
-                  <h3>Runtime readiness</h3>
+                  <h3>Checks</h3>
                 </div>
                 {#if readiness}
                   <Badge tone={readiness.blocking_reasons.length ? "warning" : "success"}>
@@ -1174,7 +1167,6 @@
                 definition={selectedWorkflowDefinition}
                 selectedKey={selectedStepKey}
                 onselect={(key) => (selectedStepKey = key)}
-                eyebrow="Declared execution"
                 title="Workflow preview"
               />
             {/if}
@@ -1182,8 +1174,7 @@
             {#if selectedWorkflow.links.length}
               <section class="workflow-links">
                 <header>
-                  <p>Handoffs</p>
-                  <h3>Related destinations</h3>
+                  <h3>Links</h3>
                 </header>
                 <div>
                   {#each selectedWorkflow.links as link (`${link.kind}:${link.id}`)}
@@ -1230,8 +1221,7 @@
     {:else}
       <section class="runs-header">
         <div>
-          <p>Runtime handoff</p>
-          <h2>Recent automation runs</h2>
+          <h2>Recent runs</h2>
           <span>
             Templates and executable addon workflows become durable runs here,
             then open in Run Studio for graph, evidence, approvals, and artifacts.
@@ -1464,9 +1454,7 @@
   .automation-summary span,
   .automation-summary small {
     color: var(--color-ink-muted);
-    font-size: 0.56rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .automation-summary strong {
@@ -1488,10 +1476,8 @@
     background: transparent;
     color: var(--color-ink-muted);
     cursor: pointer;
-    font-size: 0.67rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .automation-tabs button:hover,
@@ -1516,9 +1502,7 @@
   .directory-toolbar p {
     margin: 0;
     color: var(--color-ink-muted);
-    font-size: 0.62rem;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .directory-toolbar strong {
@@ -1556,10 +1540,8 @@
   .template-directory > header span {
     margin: 0;
     color: var(--color-ink-muted);
-    font-size: 0.57rem;
-    font-weight: 740;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .template-directory > header span {
@@ -1688,19 +1670,15 @@
   }
 
   .detail-header p {
-    color: var(--color-clay);
-    font-size: 0.59rem;
-    font-weight: 760;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .detail-header h2 {
     margin-top: 0.22rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.7rem, 3vw, 2.7rem);
-    font-weight: 480;
-    letter-spacing: -0.025em;
+    font-size: 1.3rem;
+    font-weight: 500;
   }
 
   .detail-header > div:first-child > span {
@@ -1757,9 +1735,7 @@
 
   .template-metrics dt {
     color: var(--color-ink-muted);
-    font-size: 0.54rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .template-metrics dd {
@@ -1788,28 +1764,13 @@
     padding: 0.75rem 0.82rem;
   }
 
-  .step-reading header p,
   .step-reading header h3,
   .step-reading header span,
-  .version-history header p,
   .version-history header h3,
   .version-history header span,
-  .readiness-panel header p,
   .readiness-panel header h3,
-  .workflow-links header p,
   .workflow-links header h3 {
     margin: 0;
-  }
-
-  .step-reading header p,
-  .version-history header p,
-  .readiness-panel header p,
-  .workflow-links header p {
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 750;
-    letter-spacing: 0.11em;
-    text-transform: uppercase;
   }
 
   .step-reading header h3,
@@ -1958,24 +1919,15 @@
     padding: 0.9rem;
   }
 
-  .section-eyebrow,
   .workflow-reading-grid h3,
   .workflow-reading-grid h4 {
     margin: 0;
   }
 
-  .section-eyebrow {
-    color: var(--color-clay);
-    font-size: 0.55rem;
-    font-weight: 750;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-
   .workflow-reading-grid h3 {
     margin-top: 0.16rem;
     font-family: var(--font-editorial);
-    font-size: 1.15rem;
+    font-size: 1.1rem;
     font-weight: 530;
   }
 
@@ -2068,8 +2020,7 @@
 
   .workflow-metrics dt {
     color: var(--color-ink-muted);
-    font-size: 0.5rem;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .workflow-metrics dd {
@@ -2234,9 +2185,7 @@
 
   .workflow-links small {
     color: var(--color-ink-muted);
-    font-size: 0.5rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .workflow-links strong {
@@ -2261,24 +2210,15 @@
     max-width: 47rem;
   }
 
-  .runs-header p,
   .runs-header h2,
   .runs-header span {
     margin: 0;
   }
 
-  .runs-header p {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 750;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-  }
-
   .runs-header h2 {
     margin-top: 0.18rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.6rem, 3vw, 2.5rem);
+    font-size: 1.3rem;
     font-weight: 500;
   }
 
@@ -2348,7 +2288,7 @@
 
   .run-list h3 {
     font-family: var(--font-editorial);
-    font-size: 1.25rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -2379,8 +2319,7 @@
 
   .run-list dt {
     color: var(--color-ink-muted);
-    font-size: 0.49rem;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .run-list dd {
@@ -2486,10 +2425,8 @@
   .run-dialog label > span:first-child,
   .delete-dialog label > span {
     color: var(--color-ink-muted);
-    font-size: 0.59rem;
-    font-weight: 720;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .run-dialog input[type="text"],

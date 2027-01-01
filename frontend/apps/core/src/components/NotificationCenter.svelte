@@ -27,15 +27,6 @@
       <p>No new actions need your attention.</p>
     </div>
   </section>
-  <section class="release-note">
-    <p class="release-note__eyebrow">Interface</p>
-    <h3>Editorial shell active</h3>
-    <p>
-      Build {bootstrap.build.core.id?.slice(0, 7) ?? "local"} is serving the
-      new navigation foundation. Legacy destinations still open as complete
-      pages during the migration.
-    </p>
-  </section>
 </Dialog>
 
 <style>
@@ -75,20 +66,5 @@
     color: var(--color-ink-muted);
     font-size: 0.78rem;
     line-height: 1.55;
-  }
-
-  .release-note {
-    margin-top: 1.5rem;
-    border-left: 3px solid var(--color-clay);
-    padding: 0.2rem 0 0.2rem 1rem;
-  }
-
-  .release-note__eyebrow {
-    margin: 0 0 0.3rem;
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
   }
 </style>

@@ -103,8 +103,7 @@
   {#if error}
     <div class="addon-error" role="alert">
       <span><Icon name="activity" size={22} /></span>
-      <p class="eyebrow">Addon application unavailable</p>
-      <h1>{match?.addon.name ?? "Workspace"} could not open.</h1>
+      <h1>{match?.addon.name ?? "Workspace"} could not be opened</h1>
       <p>{error}</p>
       <a href={route}>Try loading the addon again</a>
     </div>
@@ -183,14 +182,6 @@
     color: var(--color-danger);
   }
 
-  .addon-error .eyebrow {
-    margin: 0.7rem 0 0;
-    color: var(--color-danger);
-    font-size: 0.65rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-  }
 
   .addon-error h1,
   .addon-error p {
@@ -199,11 +190,11 @@
 
   .addon-error h1 {
     font-family: var(--font-editorial);
-    font-size: clamp(2rem, 5vw, 3.4rem);
-    font-weight: 450;
+    font-size: 1.6rem;
+    font-weight: 500;
   }
 
-  .addon-error p:not(.eyebrow) {
+  .addon-error p {
     color: var(--color-ink-muted);
   }
 

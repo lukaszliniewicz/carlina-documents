@@ -266,10 +266,8 @@
     min-height: 1.25rem;
     margin-bottom: 0.22rem;
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   time {

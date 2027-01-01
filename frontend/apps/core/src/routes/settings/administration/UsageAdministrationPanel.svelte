@@ -120,7 +120,6 @@
 <section class="usage-panel" aria-labelledby="usage-heading">
   <header class="section-intro">
     <div>
-      <p>Model ledger</p>
       <h2 id="usage-heading">Usage and cost</h2>
     </div>
     <span>
@@ -214,8 +213,7 @@
       <section class="daily-ledger">
         <header>
           <div>
-            <p>Daily source ledger</p>
-            <h3>Where model work occurred</h3>
+            <h3>Usage by day and source</h3>
           </div>
           <span>{usage.daily.length} grouped readings</span>
         </header>
@@ -261,8 +259,7 @@
       </section>
 
       <aside class="source-summary">
-        <p>Source index</p>
-        <h3>Activity by origin</h3>
+        <h3>Usage by origin</h3>
         {#if sourceTotals.length}
           <ol>
             {#each sourceTotals as source, index (source.label)}
@@ -282,8 +279,7 @@
     <section class="member-ledger">
       <header>
         <div>
-          <p>Member ledger</p>
-          <h3>Who used model capacity</h3>
+          <h3>Usage by member</h3>
         </div>
         <span>Highest estimated cost first</span>
       </header>
@@ -326,27 +322,15 @@
     padding: 1.4rem;
   }
 
-  .section-intro p,
   .section-intro h2,
   .section-intro > span {
     margin: 0;
   }
 
-  .section-intro p,
-  .daily-ledger header p,
-  .source-summary > p:first-child,
-  .member-ledger header p {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .section-intro h2 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 2.7vw, 2rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -513,9 +497,7 @@
     padding: 0.9rem 1rem;
   }
 
-  .daily-ledger header p,
   .daily-ledger header h3,
-  .member-ledger header p,
   .member-ledger header h3 {
     margin: 0;
   }
@@ -523,9 +505,9 @@
   .daily-ledger header h3,
   .member-ledger header h3,
   .source-summary h3 {
-    margin-top: 0.2rem;
+    margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.2rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -602,11 +584,6 @@
       var(--color-surface);
   }
 
-  .source-summary > p:first-child,
-  .source-summary h3 {
-    margin: 0;
-  }
-
   .source-summary ol {
     margin: 1rem 0 0;
     padding: 0;
@@ -670,10 +647,8 @@
   .table-head {
     background: var(--color-surface);
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .empty-ledger {
@@ -693,7 +668,7 @@
 
   .empty-ledger h3 {
     font-family: var(--font-editorial);
-    font-size: 1.2rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 

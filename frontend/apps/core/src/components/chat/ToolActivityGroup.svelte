@@ -285,10 +285,8 @@
 
   .activity-frame__status {
     color: var(--color-ink-muted);
-    font-size: 0.54rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .activity-frame__details {

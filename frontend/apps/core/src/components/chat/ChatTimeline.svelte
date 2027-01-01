@@ -131,8 +131,7 @@
       </div>
     {:else if !items.length}
       <div class="welcome">
-        <p class="welcome__kicker">A new conversation</p>
-        <h1>What shall we work through?</h1>
+        <h1>New conversation</h1>
         <p>
           Begin with a question, a rough brief, or source material. Controls stay
           close to the writing surface and detail appears only when you ask for it.
@@ -231,26 +230,16 @@
     padding: clamp(2rem, 7vh, 6rem) 0;
   }
 
-  .welcome__kicker {
-    margin: 0 0 0.7rem;
-    color: var(--color-clay);
-    font-size: 0.66rem;
-    font-weight: 750;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-  }
-
   .welcome h1 {
     max-width: 36rem;
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(2.4rem, 6vw, 4.8rem);
-    font-weight: 450;
-    letter-spacing: -0.035em;
-    line-height: 0.98;
+    font-size: 1.6rem;
+    font-weight: 500;
+    line-height: 1.2;
   }
 
-  .welcome > p:not(.welcome__kicker) {
+  .welcome > p {
     max-width: 35rem;
     margin: 1.5rem 0 0;
     color: var(--color-ink-soft);
@@ -271,9 +260,7 @@
     padding: 0.55rem 0.75rem;
     background: var(--color-surface-muted);
     color: var(--color-ink-muted);
-    font-size: 0.62rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .thinking {

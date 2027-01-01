@@ -94,9 +94,8 @@
 </script>
 
 <PageHeader
-  eyebrow="System / Capability registry"
-  title="Addon desk"
-  description="Inspect what is installed, understand relationships and runtime health, and make deliberate lifecycle changes without reading manifest JSON."
+  title="Addons"
+  description="Install, update, turn on or remove addons, and check their state."
 >
   {#snippet actions()}
     <Button variant="outline" disabled={doctorLoading} onclick={ondoctor}>

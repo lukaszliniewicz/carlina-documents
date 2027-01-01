@@ -158,11 +158,11 @@
   {:else if selectedAddon}
     <header class="detail-header">
       <div>
-        <p class="detail-eyebrow">
+        <h2>{selectedAddon.name}</h2>
+        <p class="heading-note">
           {readableLabel(selectedAddon.kind ?? "toolkit")}
           / {selectedAddon.id}
         </p>
-        <h2>{selectedAddon.name}</h2>
         <p class="detail-byline">
           {#if selectedAddon.builtin_reconciliation_required}
             Installed {selectedAddon.builtin_reconciliation_required.installed_version}
@@ -283,9 +283,7 @@
 
     <div class="detail-grid">
       <section class="detail-section">
-        <div class="section-number">01</div>
-        <p class="section-eyebrow">Capability map</p>
-        <h3>Purpose and relationships</h3>
+        <h3>What it does</h3>
         <dl>
           <div>
             <dt>Package type</dt>
@@ -500,9 +498,7 @@
       </section>
 
       <section class="detail-section">
-        <div class="section-number">02</div>
-        <p class="section-eyebrow">Trust contract</p>
-        <h3>Execution and permissions</h3>
+        <h3>Permissions</h3>
         {#if effectiveCodeAccess(selectedAddon) === "host_process"}
           <p class="trust-warning">
             This is native trusted code with the same effective host
@@ -565,9 +561,7 @@
       </section>
 
       <section class="detail-section">
-        <div class="section-number">03</div>
-        <p class="section-eyebrow">Interface contract</p>
-        <h3>Delivery and build</h3>
+        <h3>Interface files</h3>
         {#if selectedAddon.ui_entries?.length}
           <ul class="permission-list">
             {#each selectedAddon.ui_entries as entry}
@@ -624,9 +618,7 @@
       </section>
 
       <section class="detail-section detail-section--wide">
-        <div class="section-number">04</div>
-        <p class="section-eyebrow">Runtime</p>
-        <h3>Declared units, workers, and schedules</h3>
+        <h3>Background work</h3>
         {#if selectedAddon.runtime_units?.length}
           <div class="runtime-unit-grid">
             {#each selectedAddon.runtime_units as unit}
@@ -769,9 +761,7 @@
       </section>
 
       <section class="detail-section">
-        <div class="section-number">05</div>
-        <p class="section-eyebrow">Observability</p>
-        <h3>Registered logs</h3>
+        <h3>Logs</h3>
         {#if selectedAddon.log_links.length}
           <div class="log-list">
             {#each selectedAddon.log_links as link (link.id)}
@@ -796,9 +786,7 @@
       </section>
 
       <section class="detail-section">
-        <div class="section-number">06</div>
-        <p class="section-eyebrow">Package administration</p>
-        <h3>Removal boundary</h3>
+        <h3>Remove</h3>
         {#if isAdmin}
           {#if selectedAddon.can_remove_code}
             <p class="danger-copy">

@@ -58,8 +58,7 @@
 >
   <header class="panel-heading">
     <div>
-      <p>Right now</p>
-      <h3>Workspace pulse</h3>
+      <h3>Overview</h3>
     </div>
     <span>{relativeTime(summary?.updated_at ?? null)}</span>
   </header>
@@ -236,21 +235,18 @@
     margin-bottom: 0.15rem;
   }
 
-  .panel-heading p,
   .attention small {
     margin: 0 0 0.15rem;
     color: var(--color-clay);
-    font-size: 0.54rem;
+    font-size: 0.75rem;
     font-style: normal;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    font-weight: 600;
   }
 
   .panel-heading h3 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 

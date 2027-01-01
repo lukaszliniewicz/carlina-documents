@@ -236,8 +236,7 @@
 <section class="retrieval-panel" aria-labelledby="retrieval-heading">
   <header class="section-intro">
     <div>
-      <p>Semantic infrastructure</p>
-      <h2 id="retrieval-heading">Retrieval structure</h2>
+      <h2 id="retrieval-heading">Retrieval</h2>
     </div>
     <span>
       Test embedding compatibility before structural changes, then rebuild the
@@ -484,8 +483,7 @@
     </form>
 
     <aside class="maintenance-panel">
-      <p>Index maintenance</p>
-      <h3>Rebuild every vector</h3>
+      <h3>Rebuild the index</h3>
       <p>
         Re-embeds all stored knowledge with the published configuration and
         asks addons with isolated stores to rebuild as well.
@@ -627,25 +625,15 @@
     padding: 1.4rem;
   }
 
-  .section-intro p,
   .section-intro h2,
   .section-intro > span {
     margin: 0;
   }
 
-  .section-intro p,
-  .maintenance-panel > p:first-child {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .section-intro h2 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 2.7vw, 2rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -893,20 +881,14 @@
       var(--color-surface);
   }
 
-  .maintenance-panel > p:first-child,
-  .maintenance-panel h3,
-  .maintenance-panel > p:nth-of-type(2) {
-    margin: 0;
-  }
-
   .maintenance-panel h3 {
-    margin-top: 0.3rem;
+    margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.4rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
-  .maintenance-panel > p:nth-of-type(2) {
+  .maintenance-panel > p {
     margin: 0.65rem 0 1rem;
     color: var(--color-ink-muted);
     font-size: 0.7rem;

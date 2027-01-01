@@ -64,7 +64,7 @@ describe("addon directory presentation", () => {
     });
 
     expect(container.querySelectorAll(".addon-row")).toHaveLength(25);
-    expect(screen.getByRole("heading", { name: "30 of 30" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "30 of 30 addons" })).toBeTruthy();
     expect(screen.queryByText("Addon 30")).toBeNull();
     const selected = screen.getByText("Addon 3").closest("button");
     expect(selected?.getAttribute("aria-pressed")).toBe("true");

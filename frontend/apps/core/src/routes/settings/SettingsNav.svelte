@@ -23,7 +23,7 @@
       { id: "policy", label: "Policy", href: "/settings/policy" },
     ] : []),
     { id: "models", label: "Models", href: "/settings/models" },
-    { id: "routing", label: "Routing", href: "/settings/routing" },
+    { id: "routing", label: "Default models", href: "/settings/routing" },
     { id: "sharing", label: "Sharing", href: "/settings/sharing" },
     { id: "addons", label: "Addons", href: "/settings/addons" },
     ...(isAdmin && !documents ? [
@@ -75,7 +75,7 @@
 
 <nav aria-label="Settings sections">
   <div class="settings-nav__heading">
-    <span>Settings desk</span>
+    <span>Settings</span>
     <p>{documents ? "Models, access, and document tools" : "Personal context, intelligence, access, and capabilities"}</p>
   </div>
   <div
@@ -83,7 +83,7 @@
     role="group"
     bind:this={links}
   >
-    {#each sections as section, index (section.id)}
+    {#each sections as section (section.id)}
       <a
         href={section.href}
         class:active={active === section.id}
@@ -91,7 +91,6 @@
         onclick={(event) => activate(section.href, event)}
         onkeydown={scrollLinks}
       >
-        <span>{String(index + 1).padStart(2, "0")}</span>
         {section.label}
         {#if section.id === "administration"}
           <Icon name="shield" size={14} />
@@ -125,10 +124,8 @@
 
   .settings-nav__heading span {
     color: var(--color-clay);
-    font-size: 0.62rem;
-    font-weight: 800;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .settings-nav__heading p {
@@ -160,12 +157,6 @@
 
   a:last-child {
     border-inline-end: 1px solid var(--color-rule);
-  }
-
-  a span {
-    color: var(--color-ink-muted);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.58rem;
   }
 
   a:hover {

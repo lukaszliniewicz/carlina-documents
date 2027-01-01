@@ -76,9 +76,8 @@
 
 <div class="profile-page">
   <PageHeader
-    eyebrow="Personal / Working context"
-    title="Profile & preferences"
-    description="Keep the context that should consistently shape your conversations and review how this installation protects it."
+    title="Profile"
+    description="Notes the assistant reads in every conversation, and how your data is protected."
   />
 
   {#if loading}
@@ -91,7 +90,6 @@
         <span class="profile-mark" aria-hidden="true">
           {profile.email.slice(0, 1).toUpperCase()}
         </span>
-        <p class="profile-label">Signed in as</p>
         <h2>{profile.email}</h2>
         <Badge tone={profile.is_admin ? "warning" : "neutral"}>
           {profile.is_admin ? "Administrator" : "Member"}
@@ -110,16 +108,14 @@
         void saveProfile();
       }}>
         <section class="field-section">
-          <div class="field-number">01</div>
           <div class="field-heading">
             <div>
-              <p>General preferences</p>
-              <h2>How should the assistant work with you?</h2>
+              <h2>Preferences</h2>
             </div>
             <span>{preferences.length.toLocaleString()} / {textLimit.toLocaleString()}</span>
           </div>
           <label for="profile-preferences">
-            Preferences
+            How the assistant should work with you
             <textarea
               id="profile-preferences"
               bind:value={preferences}
@@ -134,11 +130,9 @@
         </section>
 
         <section class="field-section">
-          <div class="field-number">02</div>
           <div class="field-heading">
             <div>
-              <p>Style reference</p>
-              <h2>What should your writing sound like?</h2>
+              <h2>Writing style</h2>
             </div>
             <span>{styleReference.length.toLocaleString()} / {textLimit.toLocaleString()}</span>
           </div>
@@ -158,11 +152,9 @@
         </section>
 
         <section class="field-section security-section">
-          <div class="field-number">03</div>
           <div class="field-heading security-heading">
             <div>
-              <p>Personal security</p>
-              <h2>How is protected data secured?</h2>
+              <h2>Data protection</h2>
             </div>
             <Badge tone={profile.security.persistent ? "success" : "danger"}>
               {profile.security.persistent ? "Persistent key" : "Key unavailable"}
@@ -250,6 +242,7 @@
   }
 
   .profile-mark {
+    margin-bottom: 0.9rem;
     width: 4.25rem;
     height: 4.25rem;
     display: grid;
@@ -261,20 +254,11 @@
     font-size: 1.75rem;
   }
 
-  .profile-label {
-    margin: 2rem 0 0.35rem;
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
-  }
-
   .profile-summary h2 {
     margin: 0 0 0.75rem;
     overflow-wrap: anywhere;
     font-family: var(--font-editorial);
-    font-size: clamp(1.25rem, 2.6vw, 1.8rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -304,15 +288,6 @@
     padding: clamp(1.25rem, 3vw, 2.3rem);
   }
 
-  .field-number {
-    position: absolute;
-    top: 1rem;
-    right: 1.1rem;
-    color: var(--color-rule-strong);
-    font-family: var(--font-editorial);
-    font-size: 0.72rem;
-  }
-
   .field-heading {
     display: flex;
     align-items: end;
@@ -322,19 +297,10 @@
     padding-right: 2rem;
   }
 
-  .field-heading p {
-    margin: 0 0 0.3rem;
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .field-heading h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.25rem, 2.5vw, 1.65rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -415,10 +381,8 @@
 
   .security-facts dt {
     color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .security-facts dd {

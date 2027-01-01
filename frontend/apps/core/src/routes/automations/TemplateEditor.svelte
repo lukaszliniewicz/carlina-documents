@@ -188,8 +188,8 @@
         <Icon name="arrow-left" size={14} />
         Automation library
       </button>
-      <p>{template ? `Template / Version ${template.active_version ?? "—"}` : "Template / New"}</p>
-      <h1>{template ? "Refine the workflow" : "Compose an automation"}</h1>
+      <h1>{template ? "Edit template" : "New template"}</h1>
+      {#if template?.active_version}<p>Version {template.active_version}</p>{/if}
       <span>
         Build a dependency-safe sequence without editing JSON. Every saved
         structural change becomes a recoverable version.
@@ -267,8 +267,7 @@
     <aside class="step-directory" aria-label="Workflow steps">
       <header>
         <div>
-          <p>Sequence</p>
-          <h2>{definition.steps.length.toString().padStart(2, "0")} steps</h2>
+          <h2>Steps ({definition.steps.length})</h2>
         </div>
         <Button size="sm" variant="outline" onclick={addStep}>
           <Icon name="plus" size={14} />
@@ -325,8 +324,8 @@
       {#if selectedStep}
         <header>
           <div>
-            <p>Step {String(selectedIndex + 1).padStart(2, "0")}</p>
             <h2>{selectedStep.title || "Untitled step"}</h2>
+            <p>Step {selectedIndex + 1} of {definition.steps.length}</p>
           </div>
           <Button
             size="sm"
@@ -496,7 +495,6 @@
       definition={{ ...definition, name: title, description }}
       {selectedKey}
       onselect={(key) => (selectedKey = key)}
-      eyebrow="Live preview"
       title="Dependency map"
     />
   </div>
@@ -562,19 +560,15 @@
   }
 
   .editor-header p {
-    color: var(--color-clay);
-    font-size: 0.61rem;
-    font-weight: 760;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .editor-header h1 {
     margin-top: 0.28rem;
     font-family: var(--font-editorial);
-    font-size: clamp(2rem, 4vw, 3.7rem);
-    font-weight: 460;
-    letter-spacing: -0.035em;
+    font-size: 1.6rem;
+    font-weight: 500;
   }
 
   .editor-header > div:first-child > span {
@@ -648,10 +642,8 @@
   .field > span,
   .dependencies legend {
     color: var(--color-ink-muted);
-    font-size: 0.59rem;
-    font-weight: 740;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .field input,
@@ -739,20 +731,15 @@
     padding: 0.78rem;
   }
 
-  .step-directory header p,
   .step-directory header h2,
   .step-inspector header p,
   .step-inspector header h2 {
     margin: 0;
   }
 
-  .step-directory header p,
   .step-inspector header p {
-    color: var(--color-clay);
-    font-size: 0.56rem;
-    font-weight: 760;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .step-directory header h2,

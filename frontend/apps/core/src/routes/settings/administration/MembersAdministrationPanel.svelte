@@ -148,8 +148,7 @@
 <section class="members-panel" aria-labelledby="members-heading">
   <header class="section-intro">
     <div>
-      <p>Account directory</p>
-      <h2 id="members-heading">Members and stewards</h2>
+      <h2 id="members-heading">Members</h2>
     </div>
     <span>
       Add accounts, maintain email addresses and administrative roles, and
@@ -225,8 +224,8 @@
             {member.email.slice(0, 1).toUpperCase()}
           </span>
           <div class="member-copy">
-            <p>{member.is_admin ? "Platform steward" : "Member account"}</p>
             <h3>{member.email}</h3>
+            <p>{member.is_admin ? "Administrator" : "Member"}</p>
             <div>
               <Badge tone={member.is_admin ? "warning" : "neutral"}>
                 {member.is_admin ? "Administrator" : "Member"}
@@ -433,25 +432,20 @@
     padding: 1.4rem;
   }
 
-  .section-intro p,
   .section-intro h2,
   .section-intro > span {
     margin: 0;
   }
 
-  .section-intro p,
   .member-copy p {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .section-intro h2 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 2.7vw, 2rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -669,7 +663,7 @@
 
   .empty-directory h3 {
     font-family: var(--font-editorial);
-    font-size: 1.25rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -776,11 +770,8 @@
   }
 
   .delete-reading p {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .delete-reading strong {
@@ -832,6 +823,5 @@
       grid-template-columns: repeat(2, auto);
       justify-content: end;
     }
-
   }
 </style>

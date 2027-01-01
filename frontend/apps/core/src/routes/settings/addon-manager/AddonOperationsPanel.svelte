@@ -48,8 +48,7 @@
   <section class="lifecycle-operations" aria-labelledby="lifecycle-operations-title">
     <header>
       <div>
-        <span>Durable lifecycle queue</span>
-        <h2 id="lifecycle-operations-title">Install and activation work</h2>
+        <h2 id="lifecycle-operations-title">Installations</h2>
         <p>
           {activeOperations.length
             ? `${activeOperations.length} operation${activeOperations.length === 1 ? " is" : "s are"} active.`
@@ -87,8 +86,8 @@
           >
             <header>
               <div class="operation-title">
-                <span>{addonOperationLabel(operation)} · attempt {operation.attempt}</span>
                 <h3>{operation.addon_id ?? "Unknown addon"}</h3>
+                <p>{addonOperationLabel(operation)} · attempt {operation.attempt}</p>
               </div>
               <Badge tone={addonOperationTone(operation)}>
                 {addonOperationStatusLabel(operation)}

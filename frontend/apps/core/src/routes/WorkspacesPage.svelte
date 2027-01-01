@@ -88,9 +88,8 @@
 
 <div class="workspace-page">
   <PageHeader
-    eyebrow="Directory / {available.length} available"
     title="Workspaces"
-    description="Purpose-built rooms for focused work. The directory stays light: an addon is loaded only after you choose to enter it."
+    description="Open one of the installed tools."
   >
     {#snippet actions()}
       <a class="studio-link" href="/automations" onclick={openAutomations}>
@@ -219,9 +218,7 @@
   .directory-tools p {
     margin: 0;
     color: var(--color-ink-muted);
-    font-size: 0.69rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .directory-tools strong {
@@ -248,10 +245,8 @@
   .workspace-group > header p,
   .workspace-group > header span {
     margin: 0;
-    font-size: 0.63rem;
-    font-weight: 750;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .workspace-group > header span {
@@ -336,9 +331,7 @@
     align-items: center;
     gap: 0.5rem;
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .workspace-status {

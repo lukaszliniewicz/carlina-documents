@@ -68,8 +68,7 @@
 {:else if error}
   <main class="shell-failure">
     <span class="shell-failure__mark"><Icon name="activity" size={22} /></span>
-    <p class="shell-failure__eyebrow">Frontend unavailable</p>
-    <h1>The workspace could not open.</h1>
+    <h1>The application could not start</h1>
     <p>{error}</p>
     <button class="shell-failure__link" type="button" onclick={() => window.location.reload()}>
       Try loading the workspace again

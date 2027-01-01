@@ -165,10 +165,8 @@
     border-bottom: 1px solid var(--color-rule);
     padding: 0 0.65rem;
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    font-weight: 720;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .viewer > header i {

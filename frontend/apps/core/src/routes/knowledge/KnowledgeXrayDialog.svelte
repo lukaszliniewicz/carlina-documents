@@ -75,8 +75,7 @@
     <div class="xray-grid">
       <section class="xray-pane xray-source-pane" aria-labelledby="xray-source-title">
         <header>
-          <p>01 / Extraction</p>
-          <h3 id="xray-source-title">Readable source</h3>
+          <h3 id="xray-source-title">Extracted text</h3>
         </header>
         <div class="xray-pane-body xray-source-body">
           {#if xray.raw_content}
@@ -89,8 +88,7 @@
 
       <section class="xray-pane xray-chunks-pane" aria-labelledby="xray-chunks-title">
         <header>
-          <p>02 / Retrieval</p>
-          <h3 id="xray-chunks-title">Semantic chunks</h3>
+          <h3 id="xray-chunks-title">Passages</h3>
         </header>
         <div class="xray-pane-body xray-chunks-body">
           {#if loading}
@@ -207,10 +205,8 @@
   .chunk-list dt {
     display: block;
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 750;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .xray-overview strong {
@@ -268,15 +264,6 @@
   .xray-pane > header {
     border-bottom: 1px solid var(--color-rule-strong);
     padding: 0.7rem 0.85rem;
-  }
-
-  .xray-pane > header p {
-    margin: 0 0 0.2rem;
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
   }
 
   .xray-pane > header h3 {
@@ -353,10 +340,8 @@
     justify-content: space-between;
     gap: 1rem;
     color: var(--color-lichen);
-    font-size: 0.62rem;
-    font-weight: 800;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .chunk-heading small {

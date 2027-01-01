@@ -43,9 +43,8 @@
 <div class="documents-home">
   <div class="documents-heading">
     <PageHeader
-      eyebrow="Documents"
-      title="From document to readable text"
-      description="Extract, repair and translate, with EPUB, DOCX and PDF exports. Your documents and results stay in this application's data folder."
+      title="Documents"
+      description="Extract, repair and translate documents, and export them as EPUB, DOCX or PDF. Everything stays in this application's data folder."
     />
   </div>
 
@@ -66,9 +65,7 @@
       <article>
         <div class="workflow-heading">
           <Icon name="book" size={22} />
-          <Badge tone={workflow.available ? "success" : "neutral"}>
-            {workflow.available ? "Tool available" : "Needs setup"}
-          </Badge>
+          {#if !workflow.available}<Badge>Needs setup</Badge>{/if}
         </div>
         <h2>{workflow.title}</h2>
         <p>{workflow.description}</p>
@@ -85,12 +82,12 @@
 
   <section class="model-options" aria-label="Model connections">
     <div>
-      <h2>Choose how the model works</h2>
+      <h2>Model connections</h2>
       <p>Connect an API provider for direct extraction and translation, or connect your AI client through MCP to run passive jobs.</p>
     </div>
     <div class="model-actions">
       <a href="/settings/models" onclick={(event) => open("/settings/models", event)}>
-        Model connections <Icon name="arrow-up-right" size={16} />
+        Open model settings <Icon name="arrow-up-right" size={16} />
       </a>
       <Button variant="outline" aria-expanded={mcpSetupOpen} aria-controls="mcp-setup" onclick={() => { mcpSetupOpen = !mcpSetupOpen; }}>Connect AI client</Button>
     </div>
@@ -120,7 +117,7 @@
   }
   article { border: 1px solid var(--color-rule); padding: clamp(1.25rem, 3vw, 2rem); }
   .workflow-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; color: var(--color-clay); }
-  h2 { font-family: var(--font-editorial); font-size: 1.45rem; font-weight: 550; margin-block: 1.25rem 0.5rem; }
+  h2 { font-family: var(--font-editorial); font-size: 1.3rem; font-weight: 550; margin-block: 1.25rem 0.5rem; }
   p { color: var(--color-ink-muted); font-size: 0.85rem; line-height: 1.65; margin-block: 0.5rem 1.5rem; }
   a { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--color-clay); font-size: 0.82rem; font-weight: 650; text-underline-offset: 0.25rem; }
   a:focus-visible { outline: 2px solid var(--color-clay); outline-offset: 4px; }

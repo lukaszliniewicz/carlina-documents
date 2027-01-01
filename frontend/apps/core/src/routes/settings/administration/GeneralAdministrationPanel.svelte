@@ -82,8 +82,7 @@
 <section class="general-panel" aria-labelledby="general-heading">
   <header class="section-intro">
     <div>
-      <p>Public footing</p>
-      <h2 id="general-heading">Address, policy, session continuity</h2>
+      <h2 id="general-heading">General</h2>
     </div>
     <span>
       Keep public links canonical and institutional policy readable without
@@ -121,10 +120,8 @@
       }}
     >
       <section class="editor-section">
-        <div class="section-number">01</div>
         <div class="field-heading">
           <div>
-            <p>Canonical address</p>
             <h3>Application URL</h3>
           </div>
           <Badge tone={applicationUrl.trim() ? "success" : "warning"}>
@@ -149,10 +146,8 @@
       </section>
 
       <section class="editor-section">
-        <div class="section-number">02</div>
         <div class="field-heading">
           <div>
-            <p>Published terms</p>
             <h3>Site policy</h3>
           </div>
           <span class:over-limit={policyTooLong}>
@@ -211,7 +206,6 @@
       <div class="security-mark">
         <Icon name="shield" size={24} />
       </div>
-      <p>Session signing</p>
       <h3>{current.session_security.label}</h3>
       <Badge
         tone={
@@ -273,26 +267,15 @@
     padding: 1.4rem;
   }
 
-  .section-intro p,
   .section-intro h2,
   .section-intro > span {
     margin: 0;
   }
 
-  .section-intro p,
-  .field-heading p,
-  .security-reading > p:first-of-type {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .section-intro h2 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 2.7vw, 2rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -319,14 +302,6 @@
     padding: clamp(1.15rem, 3vw, 2rem);
   }
 
-  .section-number {
-    position: absolute;
-    top: 1rem;
-    right: 1rem;
-    color: var(--color-rule-strong);
-    font-family: var(--font-editorial);
-    font-size: 0.7rem;
-  }
 
   .field-heading {
     display: flex;
@@ -337,7 +312,6 @@
     padding-right: 1.8rem;
   }
 
-  .field-heading p,
   .field-heading h3 {
     margin: 0;
   }
@@ -345,7 +319,7 @@
   .field-heading h3 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: 1.35rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -442,14 +416,10 @@
     color: var(--color-lichen);
   }
 
-  .security-reading > p:first-of-type {
-    margin: 1.4rem 0 0.3rem;
-  }
-
   .security-reading h3 {
-    margin: 0 0 0.65rem;
+    margin: 1.4rem 0 0.65rem;
     font-family: var(--font-editorial);
-    font-size: 1.4rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 

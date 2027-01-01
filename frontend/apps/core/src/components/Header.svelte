@@ -149,9 +149,7 @@
     min-width: 0;
     gap: 0.65rem;
     color: var(--color-ink-muted);
-    font-size: 0.69rem;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .breadcrumb strong {
@@ -218,11 +216,9 @@
   .picker-menu__panel > p {
     margin: 0;
     padding: 0.45rem 0.6rem;
-    color: var(--color-clay);
-    font-size: 0.55rem;
-    font-weight: 750;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .picker-menu__panel > button {

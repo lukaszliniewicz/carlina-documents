@@ -737,9 +737,8 @@
 
 <div class="model-settings-page">
   <PageHeader
-    eyebrow="Settings / Model control"
-    title="Models & intelligence"
-    description="Connect model providers, curate the models people can choose, and keep shared routing legible. Secret values stay write-only; this desk shows configuration state rather than credential material."
+    title="Models"
+    description="Connect model providers and choose the models people can use. Secret values stay write-only: you can replace a key, but not read it."
   >
     {#snippet actions()}
       <Button
@@ -771,35 +770,11 @@
       <span></span><span></span><span></span>
     </section>
   {:else if dashboard}
-    <section class="summary-strip" aria-label="Model settings summary">
-      <article>
-        <p>Providers</p>
-        <strong>{dashboard.summary.providers}</strong>
-        <span>{dashboard.summary.connected_providers} ready</span>
-      </article>
-      <article>
-        <p>Connections</p>
-        <strong>{dashboard.summary.connections}</strong>
-        <span>secret values remain sealed</span>
-      </article>
-      <article>
-        <p>Active models</p>
-        <strong>{dashboard.summary.active_models}</strong>
-        <span>{dashboard.summary.routing_models} routing choices</span>
-      </article>
-      <article>
-        <p>Shared access</p>
-        <strong>{dashboard.summary.delegations}</strong>
-        <span>credential delegations</span>
-      </article>
-    </section>
-
     <div class="desk-layout">
       <aside class="provider-directory">
         <div class="directory-heading">
           <div>
-            <p>Provider index</p>
-            <h2>Connections</h2>
+            <h2>Providers</h2>
           </div>
           <span>{filteredProviders.length}</span>
         </div>
@@ -817,9 +792,6 @@
               aria-pressed={provider.id === selectedProviderId}
               onclick={() => selectProvider(provider)}
             >
-              <span class="provider-index">
-                {String(providers.indexOf(provider) + 1).padStart(2, "0")}
-              </span>
               <span class="provider-copy">
                 <strong>{provider.name}</strong>
                 <small>
@@ -840,17 +812,14 @@
         {#if selectedProvider}
           <header class="provider-header">
             <div>
-              <div class="provider-kicker">
-                <Badge tone={providerTone(selectedProvider)}>
-                  {selectedProvider.status_label}
-                </Badge>
-                <span>{selectedProvider.scope_label}</span>
-              </div>
               <h2>{selectedProvider.name}</h2>
               <p>
-                {selectedProvider.kind_label} ·
+                {selectedProvider.scope_label} · {selectedProvider.kind_label} ·
                 {selectedProvider.discovery_label} catalogue
               </p>
+              <Badge tone={providerTone(selectedProvider)}>
+                {selectedProvider.status_label}
+              </Badge>
             </div>
             <div class="provider-header-actions">
               {#if selectedProvider.permissions.sync_models}
@@ -904,8 +873,7 @@
             <section class="workspace-section">
               <div class="section-heading">
                 <div>
-                  <p>Encrypted connection register</p>
-                  <h3>How requests reach {selectedProvider.name}</h3>
+                  <h3>API keys</h3>
                   <span>
                     API keys and service-account documents are never returned to
                     this page. Replace a secret by entering a new one.
@@ -923,8 +891,8 @@
                     <article class="connection-card">
                       <div class="connection-card__top">
                         <div>
-                          <p>{connection.scope_label}</p>
                           <h4>{connection.name}</h4>
+                          <p>{connection.scope_label}</p>
                         </div>
                         <Badge tone={connectionTone(connection)}>
                           {connection.active ? "Active" : "Standby"}
@@ -994,8 +962,7 @@
             <section class="workspace-section">
               <div class="section-heading">
                 <div>
-                  <p>Curated model catalogue</p>
-                  <h3>{selectedProvider.name} models</h3>
+                  <h3>Models</h3>
                   <span>
                     Capability labels guide routing. They should describe what
                     the provider actually accepts.
@@ -1605,55 +1572,19 @@
     animation: sweep 1.5s ease-in-out infinite;
   }
 
-  .summary-strip {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    border: 1px solid var(--color-rule-strong);
-    margin-top: 1.5rem;
-    background: var(--color-surface);
-  }
-
-  .summary-strip article {
-    min-width: 0;
-    border-right: 1px solid var(--color-rule);
-    padding: 1rem 1.15rem;
-  }
-
-  .summary-strip article:last-child {
-    border-right: 0;
-  }
-
-  .summary-strip p,
-  .directory-heading p,
-  .provider-kicker,
   .section-heading p,
   .connection-card__top p {
     margin: 0;
     color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
-  .summary-strip strong {
-    display: block;
-    margin: 0.35rem 0 0.1rem;
-    font-family: var(--font-editorial);
-    font-size: 2rem;
-    font-weight: 500;
-  }
-
-  .summary-strip span {
-    color: var(--color-ink-muted);
-    font-size: 0.65rem;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .desk-layout {
     display: grid;
     grid-template-columns: minmax(16rem, 0.27fr) minmax(0, 1fr);
     border: 1px solid var(--color-rule-strong);
-    border-top: 0;
+    margin-top: 1.5rem;
     background: var(--color-surface);
   }
 
@@ -1675,7 +1606,7 @@
   .directory-heading h2 {
     margin: 0.2rem 0 0;
     font-family: var(--font-editorial);
-    font-size: 1.35rem;
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -1698,7 +1629,7 @@
   .provider-list > button {
     width: 100%;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: start;
     gap: 0.7rem;
     border: 0;
@@ -1717,12 +1648,6 @@
 
   .provider-list > button.selected {
     box-shadow: inset 3px 0 0 var(--color-clay);
-  }
-
-  .provider-index {
-    color: var(--color-rule-strong);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.57rem;
   }
 
   .provider-copy {
@@ -1784,16 +1709,10 @@
       linear-gradient(120deg, var(--color-surface), var(--color-clay-muted));
   }
 
-  .provider-kicker {
-    display: flex;
-    align-items: center;
-    gap: 0.65rem;
-  }
-
   .provider-header h2 {
     margin: 0.55rem 0 0.15rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.8rem, 4vw, 2.8rem);
+    font-size: 1.3rem;
     font-weight: 500;
   }
 
@@ -1894,7 +1813,7 @@
   .section-heading h3 {
     margin: 0.25rem 0 0;
     font-family: var(--font-editorial);
-    font-size: 1.65rem;
+    font-size: 1.1rem;
     font-weight: 510;
   }
 
@@ -1931,7 +1850,7 @@
   .model-row h4 {
     margin: 0.25rem 0 0;
     font-family: var(--font-editorial);
-    font-size: 1.2rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -1954,9 +1873,8 @@
 
   dt {
     color: var(--color-ink-muted);
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   dd {
@@ -1990,9 +1908,8 @@
     display: grid;
     gap: 0.35rem;
     color: var(--color-ink-muted);
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   select,
@@ -2069,9 +1986,8 @@
     border: 1px solid var(--color-rule);
     padding: 0.28rem 0.42rem;
     color: var(--color-ink-muted);
-    font-size: 0.57rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .capability-list span.enabled {
@@ -2092,10 +2008,8 @@
     align-items: center;
     gap: 0.5rem;
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .image-detail-policy select {
@@ -2265,9 +2179,8 @@
   legend {
     padding: 0 0.35rem;
     color: var(--color-ink-muted);
-    font-size: 0.6rem;
-    font-weight: 700;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .small-check {
@@ -2305,18 +2218,6 @@
   }
 
   @media (max-width: 62rem) {
-    .summary-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .summary-strip article:nth-child(2) {
-      border-right: 0;
-    }
-
-    .summary-strip article:nth-child(-n + 2) {
-      border-bottom: 1px solid var(--color-rule);
-    }
-
     .desk-layout {
       display: block;
     }
@@ -2346,20 +2247,6 @@
   @media (max-width: 44rem) {
     .model-settings-page {
       padding: 1rem;
-    }
-
-    .summary-strip {
-      grid-template-columns: 1fr;
-    }
-
-    .summary-strip article,
-    .summary-strip article:nth-child(2) {
-      border-right: 0;
-      border-bottom: 1px solid var(--color-rule);
-    }
-
-    .summary-strip article:last-child {
-      border-bottom: 0;
     }
 
     .provider-header,

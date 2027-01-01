@@ -62,8 +62,8 @@
 >
   <header class="panel-heading">
     <div>
-      <p>{total} in this conversation</p>
       <h3>Runs</h3>
+      <p>{total} in this conversation</p>
     </div>
     <a href="/runs" onclick={(event) => onnavigate("/runs", event)}>
       All runtime <Icon name="arrow-up-right" size={13} />
@@ -195,18 +195,15 @@
   }
 
   .panel-heading p {
-    margin: 0 0 0.15rem;
-    color: var(--color-clay);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .panel-heading h3 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -283,9 +280,8 @@
     align-items: center;
     gap: 0.35rem;
     color: var(--color-ink-muted);
-    font-size: 0.55rem;
-    font-weight: 720;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .run-list article > header > span i {

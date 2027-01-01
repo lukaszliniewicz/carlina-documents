@@ -232,9 +232,8 @@
 
 <div class="logs-page">
   <PageHeader
-    eyebrow="Administration / Observability"
     title="Logs"
-    description="Read the original service output as plain text and move quickly between registered sources."
+    description="Output of the services, as plain text."
   />
 
   <div class="log-workbench" class:log-workbench--expanded={viewerExpanded}>
@@ -291,8 +290,8 @@
       {#if selectedSource}
         <header class="viewer-header">
           <div class="viewer-title">
-            <p>{selectedSource.category}</p>
             <h2>{selectedSource.name}</h2>
+            <p>{selectedSource.category}</p>
             <span>{selectedSource.description || selectedSource.id}</span>
           </div>
           <div class="viewer-actions">
@@ -620,19 +619,16 @@
   }
 
   .viewer-title p {
-    margin: 0 0 0.2rem;
-    color: var(--color-clay);
-    font-size: 0.57rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .viewer-title h2 {
     overflow: hidden;
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.45rem;
+    font-size: 1.3rem;
     font-weight: 520;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -669,9 +665,7 @@
     border-right: 1px solid var(--color-rule);
     padding: 0.55rem 0.9rem;
     color: var(--color-ink-muted);
-    font-size: 0.57rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .source-facts span:last-child {
@@ -701,9 +695,7 @@
   .entry-tools p {
     margin: 0;
     color: var(--color-ink-muted);
-    font-size: 0.61rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   .feedback {

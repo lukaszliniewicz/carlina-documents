@@ -450,8 +450,7 @@
   <section class="run-directory">
     <header class="directory-header">
       <div>
-        <p>Runtime / Run Studio</p>
-        <h1>Runs, without the machinery showing.</h1>
+        <h1>Runs</h1>
         <span>
           Review plans, follow active work, and open durable outputs from one place.
         </span>
@@ -560,8 +559,8 @@
       </button>
       <div class="run-heading">
         <div>
-          <p>Run Studio / {studio.run.kind.replace(/[_-]+/g, " ")}</p>
           <h1>{studio.run.title}</h1>
+          <p>{studio.run.kind.replace(/[_-]+/g, " ")}</p>
           <span>{studio.run.summary}</span>
         </div>
         <StatusMark status={studio.run.status} label={studio.run.status_label} />
@@ -715,8 +714,7 @@
             <section class="developer-view">
               <header>
                 <div>
-                  <small>Explicit technical view</small>
-                  <h2>Developer data</h2>
+                  <h2>Raw data</h2>
                   <p>
                     Raw run, step, and job records live only here. Credential-shaped
                     fields remain redacted.
@@ -795,14 +793,10 @@
     gap: 0.4rem;
   }
 
-  .directory-header p,
   .run-heading p {
-    margin: 0 0 0.55rem;
-    color: var(--color-clay);
-    font-size: 0.63rem;
-    font-weight: 780;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .directory-header h1,
@@ -815,8 +809,8 @@
 
   .directory-header h1 {
     max-width: 42rem;
-    font-size: clamp(2.15rem, 5vw, 4.6rem);
-    line-height: 0.98;
+    font-size: 1.6rem;
+    line-height: 1.2;
   }
 
   .directory-header span,
@@ -881,7 +875,7 @@
   .run-cards h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.4rem;
+    font-size: 1.3rem;
     font-weight: 530;
     line-height: 1.1;
   }
@@ -911,8 +905,7 @@
 
   dt {
     color: var(--color-ink-muted);
-    font-size: 0.53rem;
-    text-transform: uppercase;
+    font-size: 0.75rem;
   }
 
   dd {
@@ -970,8 +963,8 @@
   }
 
   .run-heading h1 {
-    font-size: clamp(2rem, 4.5vw, 4rem);
-    line-height: 0.98;
+    font-size: 1.6rem;
+    line-height: 1.2;
   }
 
   .run-metrics {
@@ -1155,14 +1148,6 @@
     gap: 0.2rem;
   }
 
-  .developer-view small {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 780;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-
   .developer-view h2 {
     margin: 0;
     font-family: var(--font-editorial);
@@ -1259,7 +1244,7 @@
   .route-error h2 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: clamp(1.5rem, 4vw, 2.8rem);
+    font-size: 1.6rem;
     font-weight: 520;
   }
 

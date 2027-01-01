@@ -130,7 +130,6 @@
 >
   <header class="panel-heading">
     <div>
-      <p>Direct prompt control</p>
       <h3>Context items</h3>
     </div>
     <button
@@ -189,7 +188,6 @@
     <section class="detail" aria-busy={detailLoading || detailLoadingMore}>
       <header>
         <div>
-          <p>Exact evidence preview</p>
           <h4>{detail?.item.title ?? "Loading context item…"}</h4>
         </div>
         <button type="button" aria-label="Close evidence preview" onclick={onclosedetail}>
@@ -381,20 +379,10 @@
     gap: 0.75rem;
   }
 
-  .panel-heading p,
-  .detail > header p {
-    margin: 0 0 0.15rem;
-    color: var(--color-clay);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-  }
-
   .panel-heading h3 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -616,11 +604,9 @@
     padding: 0.2rem 0.35rem;
     background: var(--color-surface-muted);
     color: var(--color-ink-muted);
-    font-size: 0.48rem;
-    font-weight: 730;
-    letter-spacing: 0.04em;
+    font-size: 0.75rem;
+    font-weight: 600;
     text-overflow: ellipsis;
-    text-transform: uppercase;
     white-space: nowrap;
   }
 

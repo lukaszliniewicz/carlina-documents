@@ -1253,10 +1253,8 @@
   }
 
   .composer__configuration span {
-    font-size: 0.53rem;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .composer__configuration strong {
@@ -1356,10 +1354,8 @@
 
   .configuration-panel > header span {
     color: var(--color-clay);
-    font-size: 0.55rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .configuration-panel > header strong {
@@ -1394,10 +1390,8 @@
   .panel-grid label > span,
   .panel-grid .panel-field > span {
     color: var(--color-ink-muted);
-    font-size: 0.61rem;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .panel-grid select,

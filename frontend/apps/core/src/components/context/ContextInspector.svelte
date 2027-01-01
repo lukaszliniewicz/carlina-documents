@@ -1050,8 +1050,7 @@
 
       <header class="context-inspector__header">
         <div>
-          <p>Conversation workspace</p>
-          <h2 id="context-inspector-title">Context Inspector</h2>
+          <h2 id="context-inspector-title">Context</h2>
         </div>
         <div>
           <button
@@ -1322,15 +1321,6 @@
     background: color-mix(in srgb, var(--color-paper) 92%, transparent);
   }
 
-  .context-inspector__header p {
-    margin: 0 0 0.15rem;
-    color: var(--color-clay);
-    font-size: 0.5rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
-  }
-
   .context-inspector__header h2 {
     margin: 0;
     font-family: var(--font-editorial);
@@ -1460,10 +1450,8 @@
   }
 
   .context-inspector__trigger span {
-    font-size: 0.52rem;
-    font-weight: 750;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .context-inspector__trigger i {
@@ -1561,7 +1549,6 @@
     .context-inspector__tabs button {
       min-height: 2.8rem;
     }
-
   }
 
   @media (prefers-reduced-motion: reduce) {

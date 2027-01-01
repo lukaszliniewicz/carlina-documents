@@ -180,10 +180,8 @@
 
   header small {
     color: var(--color-tobacco);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   header strong {

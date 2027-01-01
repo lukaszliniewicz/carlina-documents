@@ -37,8 +37,7 @@
 <section class="addon-directory" aria-label="Installed addons">
   <header>
     <div>
-      <p>Directory</p>
-      <h2>{addons.length} of {totalCount}</h2>
+      <h2>{addons.length} of {totalCount} addons</h2>
     </div>
     {#if hasFilters}
       <button class="clear-filters" onclick={onclear}>Clear filters</button>
@@ -46,14 +45,13 @@
   </header>
 
   <div class="addon-list">
-    {#each visibleAddons as addon, index (addon.id)}
+    {#each visibleAddons as addon (addon.id)}
       <button
         class="addon-row"
         class:selected={selectedId === addon.id}
         aria-pressed={selectedId === addon.id}
         onclick={() => onselect(addon.id)}
       >
-        <span class="addon-index">{String(index + 1).padStart(2, "0")}</span>
         <span
           class="status-rule"
           class:status-rule--active={addon.is_active && !addonNeedsAttention(addon)}

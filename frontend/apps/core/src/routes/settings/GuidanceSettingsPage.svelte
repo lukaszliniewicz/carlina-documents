@@ -163,9 +163,8 @@
 
 <div class="guidance-page">
   <PageHeader
-    eyebrow="Settings / Assistant guidance"
-    title="Voice, mandate, context"
-    description="Shape the shared institutional context and the three core roles that guide assistant work. The editor shows effective prose, while unchanged roles continue to inherit maintained house defaults."
+    title="Guidance"
+    description="The text about your organisation and the three core roles that the assistant works with. A role you have not changed follows the default."
   >
     {#snippet actions()}
       <Button
@@ -243,7 +242,6 @@
     <div class="guidance-layout">
       <section class="organization-panel">
         <header>
-          <p>Institutional margin</p>
           <h2>Organization profile</h2>
           <span>
             Shared context placed ahead of every assistant when enabled.
@@ -291,7 +289,6 @@
       <section class="prompt-panel">
         <header class="prompt-heading">
           <div>
-            <p>Core prompt folio</p>
             <h2>Assistant roles</h2>
           </div>
           <Badge tone={customizedCount ? "warning" : "neutral"}>
@@ -301,7 +298,7 @@
 
         <div class="prompt-desk">
           <nav aria-label="Assistant prompt roles">
-            {#each guidance.prompts as prompt, index (prompt.id)}
+            {#each guidance.prompts as prompt (prompt.id)}
               {@const usesDefault = guidancePromptUsesDefault(
                 promptDrafts[prompt.id] ?? "",
                 prompt.default_value,
@@ -315,9 +312,6 @@
                   notice = "";
                 }}
               >
-                <span class="prompt-index">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
                 <span class="prompt-copy">
                   <strong>{prompt.name}</strong>
                   <small>{usesDefault ? "House default" : "Custom edition"}</small>
@@ -331,7 +325,6 @@
             <div class="prompt-editor">
               <div class="prompt-editor__intro">
                 <div>
-                  <p>Selected role</p>
                   <h3>{selectedPrompt.name}</h3>
                   <span>{selectedPrompt.description}</span>
                 </div>
@@ -507,16 +500,10 @@
     border-inline-start: 1px solid var(--color-rule);
   }
 
-  .summary-strip p,
-  .organization-panel header p,
-  .prompt-heading p,
-  .prompt-editor__intro p {
-    margin: 0 0 0.35rem;
-    color: var(--color-clay);
-    font-size: 0.61rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
+  .summary-strip p {
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .summary-strip strong {
@@ -562,7 +549,7 @@
 
   .organization-panel h2,
   .prompt-heading h2 {
-    font-size: 1.55rem;
+    font-size: 1.3rem;
   }
 
   .organization-panel header span,
@@ -642,10 +629,8 @@
   .field-heading label,
   .prompt-editor > label {
     color: var(--color-ink-soft);
-    font-size: 0.67rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .field-heading span {
@@ -705,7 +690,7 @@
   .prompt-desk nav button {
     width: 100%;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.65rem;
     border: 0;
@@ -725,12 +710,6 @@
 
   .prompt-desk nav button.selected {
     box-shadow: inset 3px 0 0 var(--color-clay);
-  }
-
-  .prompt-index {
-    color: var(--color-rule-strong);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.58rem;
   }
 
   .prompt-copy {
@@ -791,7 +770,7 @@
   }
 
   .prompt-editor__intro h3 {
-    font-size: 1.25rem;
+    font-size: 1.1rem;
   }
 
   .prompt-editor > label {
@@ -875,7 +854,7 @@
 
   .unavailable-state h2 {
     margin-top: 0.8rem;
-    font-size: 1.6rem;
+    font-size: 1.3rem;
   }
 
   .unavailable-state p {

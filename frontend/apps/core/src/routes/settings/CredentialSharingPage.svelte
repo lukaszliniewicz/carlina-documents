@@ -219,9 +219,8 @@
 
 <div class="sharing-page">
   <PageHeader
-    eyebrow="Settings / Access"
-    title="Credential sharing"
-    description="Delegate a configured addon account without revealing its secret. Recipients receive permission to use the connection; passwords, tokens, and provider payloads remain sealed."
+    title="Sharing"
+    description="Let another member use one of your configured accounts. They can use the connection; secrets never appear here."
   >
     {#snippet actions()}
       <Button
@@ -260,35 +259,11 @@
       <span></span><span></span><span></span>
     </section>
   {:else if dashboard}
-    <section class="summary-strip" aria-label="Credential sharing summary">
-      <article>
-        <p>Available accounts</p>
-        <strong>{dashboard.summary.credentials}</strong>
-        <span>across {dashboard.summary.configured_providers} addons</span>
-      </article>
-      <article>
-        <p>Shared permissions</p>
-        <strong>{dashboard.summary.delegations}</strong>
-        <span>active delegations</span>
-      </article>
-      <article>
-        <p>Recipients</p>
-        <strong>{dashboard.summary.recipients}</strong>
-        <span>eligible members</span>
-      </article>
-      <article>
-        <p>Security model</p>
-        <strong class="summary-word">Sealed</strong>
-        <span>secrets never appear here</span>
-      </article>
-    </section>
-
     <div class="sharing-layout">
       <aside class="account-index">
         <div class="section-heading">
           <div>
-            <p class="kicker">Account index</p>
-            <h2>Configured sources</h2>
+            <h2>Your keys</h2>
           </div>
           <span>{configuredProviders.length}</span>
         </div>
@@ -339,8 +314,7 @@
       <main class="delegation-desk">
         <div class="desk-heading">
           <div>
-            <p class="kicker">Permission ledger</p>
-            <h2>Who can use what</h2>
+            <h2>Shared with</h2>
             <p>Each row is a scoped permission, not a copy of the credential.</p>
           </div>
           <SearchField
@@ -612,53 +586,8 @@
     to { background-position: -220% 0; }
   }
 
-  .summary-strip {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    border: 1px solid var(--color-rule-strong);
-    margin-top: 1.4rem;
-    background: var(--color-paper);
-  }
-
-  .summary-strip article {
-    min-height: 7.2rem;
-    display: grid;
-    align-content: center;
-    border-right: 1px solid var(--color-rule);
-    padding: 1rem 1.2rem;
-  }
-
-  .summary-strip article:last-child {
-    border-right: 0;
-  }
-
-  .summary-strip p,
-  .kicker {
-    margin: 0;
-    color: var(--color-clay);
-    font-size: 0.61rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
-  .summary-strip strong {
-    margin-block: 0.15rem;
-    font-family: var(--font-editorial);
-    font-size: 2rem;
-    font-weight: 500;
-  }
-
-  .summary-strip .summary-word {
-    font-size: 1.55rem;
-  }
-
-  .summary-strip span {
-    color: var(--color-ink-muted);
-    font-size: 0.72rem;
-  }
-
   .sharing-layout {
+    margin-top: 1.5rem;
     display: grid;
     grid-template-columns: minmax(17rem, 0.32fr) minmax(0, 1fr);
     border: 1px solid var(--color-rule-strong);
@@ -812,10 +741,8 @@
   .delegation-table__head {
     background: var(--color-paper);
     color: var(--color-ink-muted);
-    font-size: 0.61rem;
-    font-weight: 800;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .delegation-row {
@@ -896,10 +823,8 @@
     border-bottom: 1px solid var(--color-rule);
     padding: 0.55rem 1rem;
     color: var(--color-ink-muted);
-    font-size: 0.65rem;
-    font-weight: 750;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .choice-list label,
@@ -991,18 +916,6 @@
   }
 
   @media (max-width: 72rem) {
-    .summary-strip {
-      grid-template-columns: repeat(2, 1fr);
-    }
-
-    .summary-strip article:nth-child(2) {
-      border-right: 0;
-    }
-
-    .summary-strip article:nth-child(-n + 2) {
-      border-bottom: 1px solid var(--color-rule);
-    }
-
     .sharing-layout {
       grid-template-columns: 1fr;
     }
@@ -1046,20 +959,9 @@
   }
 
   @media (max-width: 36rem) {
-    .summary-strip,
     .provider-list,
     .delegation-row {
       grid-template-columns: 1fr;
-    }
-
-    .summary-strip article,
-    .summary-strip article:nth-child(2) {
-      border-right: 0;
-      border-bottom: 1px solid var(--color-rule);
-    }
-
-    .summary-strip article:last-child {
-      border-bottom: 0;
     }
 
     .provider-list article:nth-child(odd) {

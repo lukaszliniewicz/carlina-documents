@@ -171,8 +171,8 @@
         <header>
           <span aria-hidden="true">{previewInitials(detail.artifact)}</span>
           <div>
-            <p>{humanizeWorkspaceLabel(detail.artifact.preview_kind)}</p>
             <h3>{detail.artifact.label}</h3>
+            <p>{humanizeWorkspaceLabel(detail.artifact.preview_kind)}</p>
             <small>
               {formatWorkspaceBytes(detail.artifact.size_bytes)}
               {#if detail.artifact.version_number}
@@ -214,8 +214,7 @@
           <section class="review-panel">
             <header>
               <div>
-                <p>Editorial decision</p>
-                <h4>Review this artifact</h4>
+                <h4>Review</h4>
               </div>
               <span>{humanizeWorkspaceLabel(detail.artifact.review.status)}</span>
             </header>
@@ -266,8 +265,7 @@
           Object.keys(detail.artifact.metadata as object).length}
           <section class="detail-section">
             <header>
-              <p>About this artifact</p>
-              <h4>Metadata</h4>
+              <h4>Details</h4>
             </header>
             <StructuredData value={detail.artifact.metadata} maxRows={40} />
           </section>
@@ -275,8 +273,8 @@
 
         <section class="detail-section">
           <header>
-            <p>{detail.versions.length} retained</p>
             <h4>Version history</h4>
+            <p>{detail.versions.length} retained</p>
           </header>
           {#if detail.versions.length}
             <ol class="version-list">
@@ -313,8 +311,8 @@
 
         <section class="detail-section">
           <header>
-            <p>{detail.sources.length} linked</p>
             <h4>Sources</h4>
+            <p>{detail.sources.length} linked</p>
           </header>
           {#if detail.sources.length}
             <ul class="source-list">
@@ -352,8 +350,8 @@
 
         <section class="detail-section">
           <header>
-            <p>{detail.evidence.length} records</p>
             <h4>Evidence</h4>
+            <p>{detail.evidence.length} records</p>
           </header>
           {#if detail.evidence.length}
             <div class="evidence-list">
@@ -411,8 +409,8 @@
   {:else}
     <header class="panel-heading">
       <div>
-        <p>{total} in this conversation</p>
         <h3>Artifacts</h3>
+        <p>{total} in this conversation</p>
       </div>
       <span>Lazy previews</span>
     </header>
@@ -532,21 +530,17 @@
   }
 
   .panel-heading p,
-  .detail-section > header p,
-  .review-panel > header p {
-    margin: 0 0 0.15rem;
-    color: var(--color-clay);
-    font-size: 0.54rem;
-    font-weight: 750;
-    letter-spacing: 0.13em;
-    text-transform: uppercase;
+  .detail-section > header p {
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .panel-heading h3,
   .artifact-detail > header h3 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 1.22rem;
+    font-size: 1.1rem;
     font-weight: 540;
   }
 
@@ -820,12 +814,9 @@
   }
 
   .artifact-detail > header p {
-    margin: 0 0 0.12rem;
-    color: var(--color-clay);
-    font-size: 0.52rem;
-    font-weight: 720;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    margin: 0.2rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .artifact-detail > header h3 {
@@ -968,9 +959,8 @@
   .review-note p {
     margin: 0 0 0.25rem;
     color: var(--color-lichen);
-    font-size: 0.53rem;
-    font-weight: 720;
-    text-transform: uppercase;
+    font-size: 0.75rem;
+    font-weight: 600;
   }
 
   .review-note blockquote {

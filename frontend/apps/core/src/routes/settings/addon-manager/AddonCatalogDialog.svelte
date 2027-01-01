@@ -129,8 +129,8 @@
           {@const addon = selectedCatalogPackage}
           <header class="catalog-review-header">
             <div>
-              <span>{readableLabel(addon.kind)} · {addon.license}</span>
               <h3>{addon.name}</h3>
+              <p>{readableLabel(addon.kind)} · {addon.license}</p>
               <p>{addon.summary}</p>
             </div>
             <Badge
@@ -183,7 +183,6 @@
               <section class="catalog-change-review">
                 <div class="catalog-section-heading">
                   <div>
-                    <span>Update contract</span>
                     <h4>Changes since {addon.installed_version}</h4>
                   </div>
                   <Badge tone={addon.update_diff.requires_review ? "warning" : "success"}>
@@ -239,8 +238,7 @@
               <section>
                 <div class="catalog-section-heading">
                   <div>
-                    <span>Host access</span>
-                    <h4>Permissions and resources</h4>
+                    <h4>Permissions</h4>
                   </div>
                 </div>
                 {#if target.contract.permissions.length || target.contract.resources.length}
@@ -265,8 +263,7 @@
               <section>
                 <div class="catalog-section-heading">
                   <div>
-                    <span>Execution</span>
-                    <h4>Runtime units</h4>
+                    <h4>Background work</h4>
                   </div>
                 </div>
                 {#if target.contract.runtime_units.length}
@@ -288,7 +285,6 @@
               <section class="catalog-dependencies">
                 <div class="catalog-section-heading">
                   <div>
-                    <span>Third-party software</span>
                     <h4>Dependency license review</h4>
                   </div>
                 </div>

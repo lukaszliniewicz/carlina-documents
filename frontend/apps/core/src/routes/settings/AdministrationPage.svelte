@@ -104,9 +104,8 @@
 
 <div class="administration-page">
   <PageHeader
-    eyebrow="Settings / Administration"
-    title="The operating room"
-    description="Maintain the application’s public footing, retrieval structure, continuity, membership, and model-use ledger through bounded, human-readable controls."
+    title="Administration"
+    description="Address and policy, retrieval, backups, members and model use."
   >
     {#snippet actions()}
       <Button
@@ -163,14 +162,13 @@
     </section>
 
     <nav class="administration-nav" aria-label="Administration sections">
-      {#each views as item, index (item.id)}
+      {#each views as item (item.id)}
         <a
           href={administrationViewHref(item.id)}
           class:active={view === item.id}
           aria-current={view === item.id ? "page" : undefined}
           onclick={(event) => activateView(item.id, event)}
         >
-          <span>{String(index + 1).padStart(2, "0")}</span>
           <strong>{item.label}</strong>
           <small>{item.description}</small>
         </a>
@@ -247,9 +245,7 @@
 
   .reading-strip p {
     color: var(--color-clay);
-    font-weight: 800;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-weight: 600;
   }
 
   .reading-strip strong {
@@ -288,12 +284,6 @@
 
   .administration-nav a.active {
     box-shadow: inset 0 -3px 0 var(--color-clay);
-  }
-
-  .administration-nav span {
-    color: var(--color-clay);
-    font-family: ui-monospace, "Cascadia Code", monospace;
-    font-size: 0.57rem;
   }
 
   .administration-nav strong {

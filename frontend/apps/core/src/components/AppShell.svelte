@@ -606,7 +606,7 @@
   .route-message h1 {
     margin: 0;
     font-family: var(--font-editorial);
-    font-size: 2.4rem;
+    font-size: 1.6rem;
     font-weight: 500;
   }
 

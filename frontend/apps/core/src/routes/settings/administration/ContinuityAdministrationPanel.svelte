@@ -213,7 +213,6 @@
 <section class="continuity-panel" aria-labelledby="continuity-heading">
   <header class="section-intro">
     <div>
-      <p>Continuity ledger</p>
       <h2 id="continuity-heading">Backup and recovery</h2>
     </div>
     <span>
@@ -279,7 +278,6 @@
     <section class="backup-ledger">
       <header>
         <div>
-          <p>Recovery catalogue</p>
           <h3>Available backups</h3>
         </div>
         <Button
@@ -337,8 +335,7 @@
       <div class="migration-mark">
         <Icon name="shield" size={23} />
       </div>
-      <p>Migration boundary</p>
-      <h3>Plaintext export retired</h3>
+      <h3>Plain text export</h3>
       <p>{current.migration_policy.note}</p>
 
       <dl>
@@ -457,26 +454,15 @@
     padding: 1.4rem;
   }
 
-  .section-intro p,
   .section-intro h2,
   .section-intro > span {
     margin: 0;
   }
 
-  .section-intro p,
-  .backup-ledger header p,
-  .migration-reading > p:first-of-type {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
   .section-intro h2 {
     margin-top: 0.25rem;
     font-family: var(--font-editorial);
-    font-size: clamp(1.4rem, 2.7vw, 2rem);
+    font-size: 1.3rem;
     font-weight: 520;
   }
 
@@ -580,7 +566,6 @@
     padding: 1rem 1.15rem;
   }
 
-  .backup-ledger header p,
   .backup-ledger header h3 {
     margin: 0;
   }
@@ -588,7 +573,7 @@
   .backup-ledger header h3 {
     margin-top: 0.2rem;
     font-family: var(--font-editorial);
-    font-size: 1.3rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -681,7 +666,7 @@
 
   .empty-ledger h3 {
     font-family: var(--font-editorial);
-    font-size: 1.25rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
@@ -707,18 +692,14 @@
     color: var(--color-lichen);
   }
 
-  .migration-reading > p:first-of-type {
-    margin: 1.2rem 0 0.25rem;
-  }
-
   .migration-reading h3 {
-    margin: 0;
+    margin: 1.2rem 0 0;
     font-family: var(--font-editorial);
-    font-size: 1.4rem;
+    font-size: 1.1rem;
     font-weight: 520;
   }
 
-  .migration-reading > p:nth-of-type(2) {
+  .migration-reading > p {
     margin: 0.65rem 0 1.1rem;
     color: var(--color-ink-muted);
     font-size: 0.7rem;
@@ -798,11 +779,8 @@
   }
 
   .restore-reading p {
-    color: var(--color-clay);
-    font-size: 0.58rem;
-    font-weight: 800;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    color: var(--color-ink-muted);
+    font-size: 0.75rem;
   }
 
   .restore-reading strong {
