@@ -282,11 +282,23 @@ old revision; omitted `source_forms` retain previous forms, while a supplied lis
 replaces them. Anchored quotes are added to the known forms. Historical revisions
 and their occurrence evidence remain unchanged.
 
+One entry that repeats an existing term in the same sense refuses the whole batch:
+`glossary-concept-exists` or `glossary-human-locked`. The message names the entry and
+the `concept_id`. Drop the entry, revise that concept if it is not locked, or give
+another meaning its own `sense`, and send the batch again with a new idempotency key.
+
+A dossier never changes an entry that is locked or that you described with
+`glossary_propose`; its term then only becomes a suggestion for the owner. To correct
+such an entry, revise it in the glossary.
+
 Model entries are immediately usable **advice**, not fabricated human approval.
 Human-locked mappings remain authoritative. An already prepared/leased packet and
 its retries keep their exact glossary snapshot; a new edit applies only to later
 newly prepared packets. Never alter a frozen request, add glossary keys to the
 translation response, or create a new research dossier for each terminology delta.
+
+The owner may lock terms while you translate. A term with the authority
+`human_locked` in the terminology slot is binding from that packet on.
 
 ## Validation, progress and efficient recovery
 

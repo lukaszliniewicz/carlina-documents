@@ -754,6 +754,20 @@ def test_frozen_baseline_adapts_verified_locked_values_as_untrusted_context(app)
         )
         is baseline
     )
+    # A term the owner locks later belongs to the next operation. What the
+    # operation chose itself may not change.
+    _concept, _proposal, later = _locked(record, "Gadget", "Gadżet")
+    assert (
+        freeze_context_baseline(
+            operation,
+            record,
+            artifact_revisions=[artifact],
+            glossary_revisions=[locked, later],
+        )
+        is baseline
+    )
+    with pytest.raises(BlockContractError, match="baseline-selection-conflict"):
+        freeze_context_baseline(operation, record, glossary_revisions=[locked])
     slots = context_slots_from_baseline(baseline, record)
     glossary = next(slot for slot in slots if slot.slot_type == "glossary_constraints")
     assert (

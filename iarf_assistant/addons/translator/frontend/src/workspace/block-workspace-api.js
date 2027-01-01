@@ -472,6 +472,10 @@ export function createBlockWorkspaceClient(client, projectId) {
       if (!suggestionId || !["approve", "reject"].includes(action)) {
         throw new Error("Choose a valid glossary suggestion action.");
       }
+      const choices = {};
+      for (const key of ["kind", "verification", "accepted_target_forms", "concept_id", "sense"]) {
+        if (entry?.[key] !== undefined) choices[key] = entry[key];
+      }
       return client.fetchJson(`/addons/translator/api/projects/${encodedProjectId}/glossary-suggestions/${encodeURIComponent(suggestionId)}/resolve`, {
         method: "POST",
         signal,
@@ -484,7 +488,8 @@ export function createBlockWorkspaceClient(client, projectId) {
           expected_version: Number(entry?.version || 0),
           source_term: entry?.source_term == null ? null : String(entry.source_term),
           target_term: entry?.target_term == null ? null : String(entry.target_term),
-          notes: entry?.notes ? String(entry.notes) : null
+          notes: entry?.notes ? String(entry.notes) : null,
+          ...choices
         })
       });
     },

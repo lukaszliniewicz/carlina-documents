@@ -67,6 +67,29 @@
     }
   }
 
+  const plain = (value) => String(value || "").normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+
+  // Entries that already use this headword. A suggestion names no meaning, so
+  // the owner says which of them it revises, or that it is another one.
+  function entriesFor(sourceTerm) {
+    return [...entries, ...proposals.filter((proposal) => proposal.usage)]
+      .filter((item) => plain(item.source_term) === plain(sourceTerm));
+  }
+
+  $: meanings = editing?.suggestion_id && canLock ? entriesFor(editing.source_term) : [];
+  $: meaningChosen = !meanings.length
+    || (editing.meaning === "new" ? Boolean(editing.sense.trim()) : meanings.some((item) => item.concept_id === editing.meaning));
+
+  function chooseMeaning(meaning, item) {
+    editing = {
+      ...editing,
+      meaning,
+      kind: item?.usage?.kind || "term",
+      verification: item?.usage?.verification || "",
+      accepted_target_forms_text: (item?.usage?.accepted_target_forms || []).join("\n")
+    };
+  }
+
   function beginNew() {
     editing = {
       concept_id: "",
@@ -93,8 +116,12 @@
       accepted_target_forms_text: "",
       notes: suggestion.notes || "",
       kind: "term",
-      verification: ""
+      verification: "",
+      meaning: "",
+      sense: ""
     };
+    const same = entriesFor(suggestion.source_term).filter((item) => plain(item.target_term) === plain(suggestion.target_term));
+    if (same.length === 1) chooseMeaning(same[0].concept_id, same[0]);
   }
 
   function beginEdit(entry) {
@@ -127,9 +154,10 @@
 
   async function submit(event) {
     event.preventDefault();
-    if (busy || (!canLock && !canSuggest) || !editing) return;
+    if (busy || (!canLock && !canSuggest) || !editing || !meaningChosen) return;
+    const { meaning, sense, ...fields } = editing;
     const payload = {
-      ...editing,
+      ...fields,
       source_term: editing.source_term.trim(),
       target_term: editing.target_term.trim(),
       accepted_target_forms: canLock
@@ -142,6 +170,13 @@
       kind: canLock ? editing.kind : undefined,
       verification: canLock && editing.verification ? editing.verification : undefined
     };
+    if (editing.suggestion_id) {
+      delete payload.concept_id;
+      if (meanings.length) {
+        payload.concept_id = meaning === "new" ? null : meaning;
+        if (meaning === "new") payload.sense = sense.trim();
+      }
+    }
     const saved = editing.suggestion_id
       ? await onResolveSuggestion(editing.suggestion_id, "approve", payload)
       : canLock
@@ -161,7 +196,7 @@
       </p>
       <div class="panel-body">
       <div class="panel-intro">
-        <p>Locked terms guide the next translation run. Analysis and translation can add suggestions below. They guide later batches as advice; approval makes them authoritative for the next run.</p>
+        <p>Locked terms are binding in every translation run. A run under way keeps the ones it started with: terms you lock meanwhile reach its later batches, and changes to a locked term wait for the next run. Suggestions are advice until you approve them.</p>
         {#if canLock || canSuggest}
           <button type="button" class="btn" disabled={busy || !loaded} on:click={beginNew}>{canLock ? "Add term" : "Suggest term"}</button>
         {/if}
@@ -184,6 +219,27 @@
             {#if editing.suggestion_id}<span>Change anything necessary before promoting this suggestion into the locked glossary.</span>{/if}
             {#if canSuggest}<span>The owner will review this proposal before it can guide model work.</span>{/if}
           </div>
+          {#if meanings.length}
+            <fieldset class="meanings" disabled={busy}>
+              <legend>This term is already in the glossary</legend>
+              {#each meanings as item (item.concept_id)}
+                <label>
+                  <input type="radio" name="meaning" checked={editing.meaning === item.concept_id} on:change={() => chooseMeaning(item.concept_id, item)} />
+                  <span>{plain(item.target_term) === plain(editing.target_term) ? "Keep" : "Replace"} <strong>{item.target_term}</strong> ({item.usage?.sense || "general sense"})</span>
+                </label>
+              {/each}
+              <label>
+                <input type="radio" name="meaning" checked={editing.meaning === "new"} on:change={() => chooseMeaning("new")} />
+                <span>Add another meaning</span>
+              </label>
+              {#if editing.meaning === "new"}
+                <label class="sense">
+                  <span>Meaning <small>A few words that tell it apart</small></span>
+                  <input bind:value={editing.sense} required maxlength="1000" />
+                </label>
+              {/if}
+            </fieldset>
+          {/if}
           <label>
             <span>Source term</span>
             <input bind:value={editing.source_term} required maxlength="4096" disabled={busy} />
@@ -222,7 +278,7 @@
           </label>
           <div class="form-actions">
             <button type="button" class="btn secondary" disabled={busy} on:click={() => (editing = null)}>Cancel</button>
-            <button type="submit" class="btn primary" disabled={busy || !editing.source_term.trim() || !editing.target_term.trim() || (canLock && editing.kind === "do_not_translate" && editing.source_term.trim() !== editing.target_term.trim())}>{busy ? "Saving…" : editing.suggestion_id || editing.proposal_id ? "Approve for next run" : canLock ? "Save for next run" : "Send suggestion"}</button>
+            <button type="submit" class="btn primary" disabled={busy || !meaningChosen || !editing.source_term.trim() || !editing.target_term.trim() || (canLock && editing.kind === "do_not_translate" && editing.source_term.trim() !== editing.target_term.trim())}>{busy ? "Saving…" : editing.suggestion_id || editing.proposal_id ? "Approve term" : canLock ? "Save term" : "Send suggestion"}</button>
           </div>
         </form>
       {/if}
@@ -339,7 +395,11 @@
   label small { margin-left:.35rem; color:var(--color-ink-muted,#675f56); font-weight:400; }
   input, textarea { width:100%; box-sizing:border-box; border:1px solid var(--color-rule-strong,#968b7d); padding:.58rem .62rem; background:var(--color-surface,#faf8f3); color:var(--color-ink,#302d29); font:inherit; font-size:.82rem; }
   textarea { resize:vertical; line-height:1.45; }
-  .variants-field, .notes-field, .form-actions { grid-column:1/-1; }
+  .variants-field, .notes-field, .form-actions, .meanings { grid-column:1/-1; }
+  .meanings { display:grid; gap:.4rem; min-width:0; margin:0; border:1px solid var(--color-rule,#d0c8bc); padding:.55rem .7rem .7rem; }
+  .meanings legend { padding:0 .25rem; color:var(--color-ink-soft,#4d4842); font-size:.72rem; font-weight:700; }
+  .meanings label:not(.sense) { display:flex; align-items:baseline; gap:.45rem; font-size:.8rem; font-weight:400; }
+  .meanings input[type="radio"] { width:auto; flex:none; }
   .form-actions { display:flex; justify-content:flex-end; gap:.45rem; }
   .btn.secondary { background:var(--color-surface,#faf8f3); }
   .btn.primary { border-color:var(--color-umber,#5c5149); background:var(--color-umber,#5c5149); color:var(--color-surface,#faf8f3); }
@@ -368,5 +428,5 @@
   select { width:100%; box-sizing:border-box; border:1px solid var(--color-rule-strong,#968b7d); padding:.55rem .6rem; background:var(--color-surface,#faf8f3); color:var(--color-ink,#302d29); font:inherit; font-size:.82rem; }
   .form-hint { grid-column:1/-1; margin:0; color:var(--color-warning,#9a6a00); font-size:.74rem; }
   .reject-button { border:0; padding:.2rem; background:transparent; color:var(--color-danger,#a33); cursor:pointer; font:inherit; font-size:.69rem; }
-  @media (max-width:650px) { .panel-intro { flex-direction:column; } .glossary-form { grid-template-columns:1fr; } .form-heading, .variants-field, .notes-field, .form-actions { grid-column:1; } }
+  @media (max-width:650px) { .panel-intro { flex-direction:column; } .glossary-form { grid-template-columns:1fr; } .form-heading, .variants-field, .notes-field, .form-actions, .meanings { grid-column:1; } }
 </style>

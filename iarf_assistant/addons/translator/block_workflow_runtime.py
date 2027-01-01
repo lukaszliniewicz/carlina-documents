@@ -96,7 +96,11 @@ from .context_adapters import (
     contextual_memory_slot,
     contextual_segment_memory_slot,
 )
-from .context_baselines import context_slots_from_baseline, freeze_context_baseline
+from .context_baselines import (
+    context_slots_from_baseline,
+    freeze_context_baseline,
+    frozen_glossary_concepts,
+)
 from .embedding_projection import (
     TranslatorDenseVectorStore,
     active_embedding_generation,
@@ -1827,6 +1831,22 @@ def run_document_block_workflow(
         snapshot_current_glossary_entries,
     )
 
+    _frozen_concepts = frozen_glossary_concepts(baseline)
+
+    def live_glossary_entries() -> list[dict[str, Any]]:
+        """Read the terms for the next windows, without the frozen ones.
+
+        The baseline carries the locked terms the run started with and keeps
+        them, so a later edit of one waits for the next run. A term locked
+        since then is not in the baseline and reaches new windows from here.
+        """
+
+        return [
+            entry
+            for entry in snapshot_current_glossary_entries(source_plan)
+            if entry["concept_id"] not in _frozen_concepts
+        ]
+
     _glossary_memo: dict[tuple[int, tuple[str, ...]], Any] = {}
     # Scopes with durable attempts are issued: their snapshots always come
     # from the stored packet, never from today's glossary.
@@ -1837,9 +1857,7 @@ def run_document_block_workflow(
     # fit probe and by the newly admitted window's materialization in the
     # same safe iteration; refreshed before each lazy pass (hence after each
     # prior submission/continuation).
-    _glossary_snapshot: list[Any] = [
-        snapshot_current_glossary_entries(source_plan)
-    ]
+    _glossary_snapshot: list[Any] = [live_glossary_entries()]
 
     def live_glossary_for_window(candidate: Any) -> Any:
         """Recorded snapshot for issued scopes, live terminology otherwise.
@@ -2047,7 +2065,7 @@ def run_document_block_workflow(
             # glossary updates land between windows. The admitted packet below
             # refreshes once more before freezing, preserving the recorded
             # per-window snapshot semantics.
-            _glossary_snapshot[0] = snapshot_current_glossary_entries(source_plan)
+            _glossary_snapshot[0] = live_glossary_entries()
             _glossary_memo.clear()
             next_fixed = set(excluded_block_ids) | set(planned_ids)
             _plan_started = perf_counter()

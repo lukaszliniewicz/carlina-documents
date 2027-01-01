@@ -32,13 +32,15 @@ from ...extensions import db
 from .block_contract import BlockContractError, TranslationSourcePlan, canonical_json
 from .block_persistence import active_source_plan_pointer, require_active_source_plan
 from .block_workspace_api import load_block_source_plan
+from .analysis_contract import GlossaryPayload, normalized_term
 from .glossary_persistence import (
-    GlossaryPayload,
-    activate_glossary_revision,
-    approve_glossary_proposal,
+    CurrentGlossaryEntry,
     create_glossary_concept,
-    find_glossary_revisions_for_term,
-    glossary_lock_preview,
+    current_glossary_entries_for_term,
+    lock_glossary_proposal_as_owner,
+    normalized_sense,
+    owner_glossary_usage,
+    owner_target_forms,
     persist_analysis_glossary_proposals,
     persist_glossary_revision,
 )
@@ -1455,9 +1457,15 @@ def _materialize_dossier_suggestions(
     model = _model("TranslationGlossarySuggestion", optional=True)
     if model is None:
         return
+    seen: set[tuple[Any, Any, Any]] = set()
     for index, term in enumerate(terms):
         if term.get("target_term") is None:
             continue
+        # Merged research may name one term twice, for different passages.
+        same = (term["source_term"], term["target_term"], term["notes"])
+        if same in seen:
+            continue
+        seen.add(same)
         suggestion_id = str(
             uuid.uuid5(
                 uuid.NAMESPACE_URL,
@@ -3849,6 +3857,93 @@ def create_glossary_suggestion(
     return _suggestion_projection(row)
 
 
+# What the owner may state on approval beside the term itself. ``concept_id``
+# names the entry to revise, and null asks for a new one with its own ``sense``.
+_APPROVAL_FIELDS = frozenset(
+    {
+        "source_term",
+        "target_term",
+        "notes",
+        "kind",
+        "verification",
+        "accepted_target_forms",
+        "concept_id",
+        "sense",
+    }
+)
+_APPROVAL_MISTAKES = frozenset(
+    {"glossary-do-not-translate", "glossary-target-forms", "glossary-usage"}
+)
+
+
+def _approved_entry(
+    source_plan: Any, payload: Mapping[str, Any]
+) -> CurrentGlossaryEntry | None:
+    """Find the entry that an approval revises; None asks for a new one.
+
+    A suggestion carries no sense, so it can only be matched by its rendering.
+    When it would replace another rendering that somebody chose, the owner has
+    to say which entry is meant or that it is a meaning of its own.
+    """
+
+    entries = current_glossary_entries_for_term(source_plan, payload["source_term"])
+    curated = [entry for entry in entries if entry.curated]
+    bare = next((entry for entry in entries if not entry.curated), None)
+    if "concept_id" not in payload:
+        target = normalized_term(payload["target_term"])
+        same = [
+            entry
+            for entry in curated
+            if normalized_term(entry.payload.target_term) == target
+        ]
+        if len(same) == 1:
+            return same[0]
+        if curated:
+            raise ScholarlyReviewError("glossary-suggestion-meaning")
+        return bare
+    if payload["concept_id"] is None:
+        sense = normalized_sense(payload.get("sense", ""))
+        if curated and (not sense or any(entry.sense == sense for entry in curated)):
+            raise ScholarlyReviewError("glossary-suggestion-sense")
+        return bare
+    for entry in entries:
+        if entry.concept.id == payload["concept_id"]:
+            return entry
+    raise ScholarlyReviewError("glossary-suggestion-concept")
+
+
+def _approved_usage(
+    row: Any, entry: CurrentGlossaryEntry | None, payload: Mapping[str, Any]
+) -> dict[str, object] | None:
+    """Keep what the entry says about its use and add what the owner stated."""
+
+    prior = entry.payload.usage if entry else None
+    stated = {
+        key: payload.get(key)
+        for key in ("kind", "verification", "accepted_target_forms", "sense")
+    }
+    if prior is None and not any(stated.values()):
+        return None
+    forms = stated["accepted_target_forms"]
+    return owner_glossary_usage(
+        prior,
+        source_term=payload["source_term"],
+        target_term=payload["target_term"],
+        accepted_target_forms=(
+            None if forms is None else owner_target_forms(forms, payload["target_term"])
+        ),
+        kind=stated["kind"],
+        verification=stated["verification"],
+        sense=stated["sense"],
+        request={
+            "project_id": _get(row, "project_id"),
+            "source_plan_id": _get(row, "source_plan_id"),
+            "suggestion_id": _get(row, "id"),
+            "concept_id": entry.concept.id if entry else None,
+        },
+    )
+
+
 def resolve_glossary_suggestion(
     project: Any,
     suggestion_id: str,
@@ -3887,28 +3982,25 @@ def resolve_glossary_suggestion(
                 "notes": _get(row, "notes"),
             }
         )
-        if set(payload) != {"source_term", "target_term", "notes"}:
+        if (
+            not {"source_term", "target_term", "notes"} <= set(payload)
+            or set(payload) - _APPROVAL_FIELDS
+            or ("sense" in payload and payload.get("concept_id", "") is not None)
+        ):
             raise ScholarlyReviewError("glossary-suggestion-payload")
-        source_plan = db.session.get(
+        source_plan: Any = db.session.get(
             _model("TranslationSourcePlan"), _get(row, "source_plan_id")
         )
         try:
+            entry = _approved_entry(source_plan, payload)
             glossary_payload = GlossaryPayload(
                 source_term=payload["source_term"],
                 target_term=payload["target_term"],
                 notes=payload["notes"],
                 scope="document",
+                usage=_approved_usage(row, entry, payload),
             )
-            revisions = find_glossary_revisions_for_term(
-                source_plan, glossary_payload.source_term
-            )
-            concept = (
-                db.session.get(
-                    _model("TranslationGlossaryConcept"), revisions[-1].concept_id
-                )
-                if revisions
-                else create_glossary_concept(source_plan)
-            )
+            concept = entry.concept if entry else create_glossary_concept(source_plan)
             proposal = persist_glossary_revision(
                 source_plan,
                 concept,
@@ -3916,44 +4008,20 @@ def resolve_glossary_suggestion(
                 author_type="model",
                 revision_state="proposal",
             )
-            approval_model = getattr(
-                importlib.import_module("...models", package=__package__),
-                "RuntimeApprovalRequest",
-                None,
-            )
-            if approval_model is None:
-                raise ScholarlyReviewError("glossary-approval-unavailable")
-            approval = approval_model(
-                requester_user_id=project.user_id,
-                # The authenticated approval helper performs the owner CAS and
-                # writes approver_user_id itself.  Pre-populating this field
-                # would make the durable request look already consumed and is
-                # correctly rejected by that helper.
-                approver_user_id=None,
-                subject_type="translator.glossary-lock.v1",
-                subject_id=proposal.id,
-                preview_payload=glossary_lock_preview(
-                    source_plan, concept, proposal, glossary_payload
-                ),
-                status="pending",
-                resolved_at=None,
-            )
-            db.session.add(approval)
-            _flush()
-            locked = approve_glossary_proposal(
+            locked = lock_glossary_proposal_as_owner(
                 source_plan,
+                concept,
                 proposal,
-                approved_payload=glossary_payload,
-                approval=approval.id,
-            )
-            active_model = _model("TranslationGlossaryActive")
-            active = db.session.get(active_model, concept.id)
-            activate_glossary_revision(
-                locked, expected_version=int(_get(active, "version", default=0))
+                glossary_payload,
+                expected_active_version=entry.active_version if entry else 0,
             )
             accepted_revision_id = locked.id
         except ScholarlyReviewError:
             raise
+        except BlockContractError as exc:
+            if exc.code in _APPROVAL_MISTAKES:
+                raise ScholarlyReviewError(exc.code) from exc
+            raise ScholarlyReviewError("glossary-activation-failed") from exc
         except Exception as exc:
             raise ScholarlyReviewError("glossary-activation-failed") from exc
     now = utc_now_db()

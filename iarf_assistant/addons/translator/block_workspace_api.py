@@ -27,13 +27,10 @@ from .alignment_persistence import (
     rehydrate_alignment_revision,
     rehydrate_target_span_set,
 )
-from .analysis_contract import GlossaryPayload, glossary_usage_view, normalized_term, private_witness
+from .analysis_contract import GlossaryPayload, glossary_usage_view, normalized_term
 from .glossary_contract import (
     GLOSSARY_KINDS,
     GLOSSARY_VERIFICATION,
-    GlossaryKind,
-    GlossaryUsage,
-    GlossaryVerification,
 )
 from .block_contract import (
     DOCUMENT_BLOCK_ENGINE_CONTRACT,
@@ -58,8 +55,10 @@ from .compact_markup import (
 )
 from .glossary_persistence import (
     create_glossary_concept,
-    find_glossary_revisions_for_term,
+    current_glossary_entries_for_term,
     lock_glossary_proposal_as_owner,
+    owner_glossary_usage,
+    owner_target_forms,
     persist_glossary_revision,
     rehydrate_glossary_revision,
     verify_glossary_active,
@@ -1164,29 +1163,6 @@ def persist_human_glossary_entry(
     record = workspace_plan.record
     if author_user_id != record.project.user_id:
         raise BlockWorkspaceIntegrityError("glossary-owner")
-    variants: list[str] | None = None
-    if accepted_target_forms is not None:
-        if (
-            isinstance(accepted_target_forms, (str, bytes))
-            or not isinstance(accepted_target_forms, Sequence)
-            or len(accepted_target_forms) > 128
-        ):
-            raise BlockWorkspaceIntegrityError("glossary-target-forms")
-        variants = []
-        seen_variants: set[str] = set()
-        preferred_key = " ".join(target_term.casefold().split())
-        for raw_variant in accepted_target_forms:
-            if not isinstance(raw_variant, str):
-                raise BlockWorkspaceIntegrityError("glossary-target-forms")
-            variant = raw_variant.strip()
-            if not variant or len(variant) > 4096:
-                raise BlockWorkspaceIntegrityError("glossary-target-forms")
-            key = normalized_term(variant)
-            if key == preferred_key or key in seen_variants:
-                continue
-            seen_variants.add(key)
-            variants.append(variant)
-
     try:
         usage = None
         if concept_id is not None:
@@ -1197,49 +1173,30 @@ def persist_human_glossary_entry(
                 if origin is None or origin.concept_id != concept_id:
                     raise BlockContractError("glossary-proposal-conflict")
                 usage = rehydrate_glossary_revision(origin, record).usage
-        if variants is not None or kind is not None or verification is not None:
-            prior_usage = usage or {}
-            if variants is None:
-                variants = [
-                    form
-                    for form in cast(list[str], prior_usage.get("accepted_target_forms") or [])
-                    if normalized_term(form) != normalized_term(target_term)
-                ]
-            resolved_kind = cast(GlossaryKind, kind or prior_usage.get("kind", "term"))
-            if resolved_kind == "do_not_translate" and target_term != source_term:
-                raise BlockContractError("glossary-do-not-translate")
-            resolved_verification = cast(
-                GlossaryVerification | None,
-                verification if verification is not None else prior_usage.get("verification"),
-            )
-            fingerprint_request: dict[str, Any] = {
-                "project_id": record.project_id,
-                "source_plan_id": record.id,
-                "concept_id": concept_id,
-                "source_term": source_term,
-                "target_term": target_term,
-                "accepted_target_forms": variants,
-                "expected_active_version": expected_active_version,
-                "expected_proposal_id": expected_proposal_id,
-            }
-            if kind is not None:
-                fingerprint_request["kind"] = kind
-            if verification is not None:
-                fingerprint_request["verification"] = verification
-            usage = GlossaryUsage(
-                sense=str(prior_usage.get("sense", "")),
-                match_policy=prior_usage.get("match_policy", "preferred"),
-                source_forms=list(prior_usage.get("source_forms") or [source_term]),
-                accepted_target_forms=variants,
-                observations=list(prior_usage.get("observations") or []),
-                provenance="human-owner",
-                request_fingerprint=private_witness(
-                    fingerprint_request,
-                    purpose="translator-human-glossary-usage-v1",
+        if (
+            accepted_target_forms is not None
+            or kind is not None
+            or verification is not None
+        ):
+            usage = owner_glossary_usage(
+                usage,
+                source_term=source_term,
+                target_term=target_term,
+                accepted_target_forms=(
+                    None
+                    if accepted_target_forms is None
+                    else owner_target_forms(accepted_target_forms, target_term)
                 ),
-                kind=resolved_kind,
-                verification=resolved_verification,
-            ).model_dump()
+                kind=kind,
+                verification=verification,
+                request={
+                    "project_id": record.project_id,
+                    "source_plan_id": record.id,
+                    "concept_id": concept_id,
+                    "expected_active_version": expected_active_version,
+                    "expected_proposal_id": expected_proposal_id,
+                },
+            )
         payload = GlossaryPayload(
             source_term=source_term,
             target_term=target_term,
@@ -1271,15 +1228,20 @@ def persist_human_glossary_entry(
         if expected_active_version != 0 or expected_proposal_id is not None:
             raise BlockWorkspaceIntegrityError("glossary-active-conflict")
         requested_sense = " ".join(str((payload.usage or {}).get("sense", "")).casefold().split())
-        for revision in find_glossary_revisions_for_term(record, payload.source_term):
-            try:
-                existing_payload = rehydrate_glossary_revision(revision, record)
-            except Exception as exc:
-                raise BlockWorkspaceIntegrityError("glossary-corrupt") from exc
-            if " ".join(str((existing_payload.usage or {}).get("sense", "")).casefold().split()) == requested_sense:
-                raise BlockWorkspaceIntegrityError("glossary-duplicate")
         concept = None
         proposal = None
+        try:
+            current = current_glossary_entries_for_term(record, payload.source_term)
+        except Exception as exc:
+            raise BlockWorkspaceIntegrityError("glossary-corrupt") from exc
+        for entry in current:
+            if entry.sense != requested_sense:
+                continue
+            if entry.curated:
+                raise BlockWorkspaceIntegrityError("glossary-duplicate")
+            # A bare suggestion, perhaps a rejected one: the owner's entry takes
+            # its place.
+            concept = entry.concept
     else:
         concept = db.session.get(TranslationGlossaryConcept, concept_id)
         if (

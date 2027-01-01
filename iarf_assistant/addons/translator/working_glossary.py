@@ -34,7 +34,6 @@ from .glossary_contract import (
 from .glossary_persistence import (
     create_glossary_concept,
     create_glossary_proposals,
-    find_glossary_revisions_for_term,
     glossary_occurrence_index,
     lock_glossary_proposal_as_owner,
     persist_glossary_occurrences,
@@ -72,10 +71,6 @@ def _normalize_match(value: object) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
-
-
-def _same_sense(left: str, right: str) -> bool:
-    return _normalize_match(left) == _normalize_match(right)
 
 
 # Normalized (NFKC + casefold + whitespace) script ranges where words run
@@ -282,15 +277,46 @@ def _current_lemma_map(record: Any) -> dict[tuple[str, str], dict[str, str]]:
     return mapping
 
 
-def _map_collision_code(mapping: dict[tuple[str, str], dict[str, str]],
-                        *, key: tuple[str, str], self_concept_id: str | None) -> str | None:
+def _map_collision(mapping: dict[tuple[str, str], dict[str, str]],
+                   *, key: tuple[str, str], self_concept_id: str | None) -> tuple[str, str] | None:
+    """Return the code and the other concept that holds this lemma and sense."""
     others = {cid: auth for cid, auth in mapping.get(key, {}).items()
               if cid != self_concept_id}
-    if not others:
-        return None
-    if any(auth == "human_locked" for auth in others.values()):
-        return "glossary-human-locked"
-    return "glossary-concept-exists"
+    for concept_id, authority in others.items():
+        if authority == "human_locked":
+            return "glossary-human-locked", concept_id
+    return next((("glossary-concept-exists", concept_id) for concept_id in others), None)
+
+
+class GlossaryEntryConflict(BlockContractError):
+    """One entry of a batch names a term that another concept already holds."""
+
+    def __init__(self, code: str, detail: str):
+        super().__init__(code)
+        self.detail = detail
+
+
+def _entry_conflict(index: int, code: str, concept_id: str,
+                    batch: dict[str, int]) -> GlossaryEntryConflict:
+    """Say which entry is refused and what can be sent instead, without its text."""
+    if concept_id in batch:
+        return GlossaryEntryConflict(code, (
+            f"Entry {index + 1} names the same term in the same sense as entry "
+            f"{batch[concept_id] + 1} of this call. Nothing was saved. Merge the two, "
+            "or give another meaning its own sense."))
+    if code == "glossary-human-locked":
+        return GlossaryEntryConflict(code, (
+            f"Entry {index + 1}: the owner locked this term (concept_id {concept_id}). "
+            "Nothing was saved. Send the batch without the entry, or give another "
+            "meaning its own sense."))
+    revision = db.session.scalar(
+        select(func.max(TranslationGlossaryRevision.revision_number))
+        .where(TranslationGlossaryRevision.concept_id == concept_id))
+    return GlossaryEntryConflict(code, (
+        f"Entry {index + 1}: concept_id {concept_id}, revision {revision}, already holds "
+        "this term in this sense. Nothing was saved. Send the batch without the entry, "
+        "with that concept_id and expected_revision to change it, or with another sense "
+        "for another meaning."))
 
 
 def _map_upsert(mapping: dict[tuple[str, str], dict[str, str]], *,
@@ -473,22 +499,16 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
     # The caller still owns the outer commit. The snapshot below is taken
     # after require_active_source_plan(lock=True) holds the active-plan
     # write/row fence, so concurrent writers serialize on that fence.
-    link_map = _dossier_links_map(record)
-    rejected_keys = _rejected_suggestion_keys(record)
-    # CURRENT NFKC concept map: legacy casefold-only digests miss fullwidth /
-    # canonical equivalents, so compare the verified current entries (owner +
-    # source-plan scoped, exact rejected links hidden, human locks included)
-    # on NFKC + casefold + whitespace lemma AND sense. Stored hashes/profiles
-    # and historical receipts are unchanged.
+    # Duplicates are decided by the verified current entries alone (owner +
+    # source-plan scoped, exact rejected links hidden, human locks included),
+    # on NFKC + casefold + whitespace lemma AND sense. A headword that was
+    # corrected is free again, and the map also covers the earlier entries of
+    # this batch. Stored hashes/profiles and historical receipts are unchanged.
     current_map = _current_lemma_map(record)
-
-    def _blocked(revision: Any) -> bool:
-        # Hidden exact rejected links do not block fresh proposals; visible
-        # dossier terms and working proposals still enforce duplicates.
-        return not _is_hidden_link(revision, record, link_map, rejected_keys)
 
     with db.session.begin_nested():
         seen_concepts: set[str] = set()
+        batch: dict[str, int] = {}
         for index, term in enumerate(terms):
             if term.concept_id is not None:
                 if term.concept_id in seen_concepts:
@@ -528,29 +548,17 @@ def propose_glossary(project: Any, *, source_plan_id: str, entries: Sequence[Any
             else:
                 if term.expected_revision != 0:
                     raise BlockContractError("glossary-revision-conflict")
-                for revision in find_glossary_revisions_for_term(record, term.source_term):
-                    if not _blocked(revision):
-                        continue
-                    payload = rehydrate_glossary_revision(revision, record)
-                    if _same_sense(_sense(payload), term.sense):
-                        raise BlockContractError("glossary-concept-exists")
                 concept = create_glossary_concept(record)
             # CURRENT NFKC duplicate fence (legacy digests miss equivalents).
             # Same lemma + same sense on another concept is blocked; different
             # senses stay allowed. Locked collisions report human-locked.
             _lemma = _normalize_match(term.source_term)
             _sense_key = _normalize_match(term.sense)
-            _code = _map_collision_code(current_map, key=(_lemma, _sense_key),
+            _collision = _map_collision(current_map, key=(_lemma, _sense_key),
                                         self_concept_id=term.concept_id)
-            if _code is not None:
-                raise BlockContractError(_code)
-            # Do not accidentally merge concepts when editing a lemma/sense.
-            for revision in find_glossary_revisions_for_term(record, term.source_term):
-                if not _blocked(revision):
-                    continue
-                if revision.concept_id != concept.id and _same_sense(
-                        _sense(rehydrate_glossary_revision(revision, record)), term.sense):
-                    raise BlockContractError("glossary-concept-exists")
+            if _collision is not None:
+                raise _entry_conflict(index, *_collision, batch)
+            batch[concept.id] = index
             forms = term.source_forms
             if forms is None:
                 forms = list((previous.usage or {}).get("source_forms", [])) if previous is not None else []
@@ -605,14 +613,18 @@ def snapshot_current_glossary_entries(record: Any) -> list[dict[str, Any]]:
 
 def build_glossary_slot(record: Any, plan: Any, window: Any, *,
                         entries: list[dict[str, Any]] | None = None) -> ContextSlot | None:
-    """Bounded relevant terminology, already-inflected forms kept as evidence."""
+    """Bounded relevant terminology, already-inflected forms kept as evidence.
+
+    ``entries`` is a snapshot chosen by the caller. Without one, only model
+    proposals are used, because locks belong to the baseline.
+    """
     block_ids = set(window.block_ids)
     text = _normalize_match(" ".join(
         block.projection for block in plan.blocks if block.id in block_ids))
     selected = []
-    for entry in (entries if entries is not None else _entries(record)):
-        if entry["authority"] != "model_advisory":
-            continue  # authoritative human locks belong to the frozen baseline
+    if entries is None:
+        entries = [entry for entry in _entries(record) if entry["authority"] == "model_advisory"]
+    for entry in entries:
         if any(_contains_form(text, form) for form in entry["source_forms"]):
             item = {key: entry[key] for key in (
                 "concept_id", "revision_id", "source_term", "target_term", "sense",
@@ -624,6 +636,8 @@ def build_glossary_slot(record: Any, plan: Any, window: Any, *,
             selected.append(item)
     if not selected:
         return None
+    # When a window has more terms than fit, the owner's come first.
+    selected.sort(key=lambda item: item["authority"] != "human_locked")
     total = len(selected)
     selected = selected[:MAX_WINDOW_TERMS]
     while selected:

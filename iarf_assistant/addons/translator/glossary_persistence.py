@@ -33,6 +33,7 @@ from .block_persistence import (
     rehydrate_source_plan,
     verify_source_plan_binding,
 )
+from .glossary_contract import GlossaryKind, GlossaryUsage, GlossaryVerification
 from .integrity_receipts import make_receipt, verify_receipt
 from .models import (
     TranslationContextArtifactRevision,
@@ -792,6 +793,88 @@ def approve_glossary_proposal(
     return row
 
 
+def owner_target_forms(value: object, target_term: str) -> list[str]:
+    """Check the owner's accepted renderings; drop repeats and the preferred one."""
+
+    if (
+        isinstance(value, (str, bytes))
+        or not isinstance(value, Sequence)
+        or len(value) > 128
+    ):
+        raise BlockContractError("glossary-target-forms")
+    seen = {" ".join(target_term.casefold().split())}
+    forms: list[str] = []
+    for raw in cast(Sequence[object], value):
+        form = raw.strip() if isinstance(raw, str) else ""
+        if not form or len(form) > 4096:
+            raise BlockContractError("glossary-target-forms")
+        key = normalized_term(form)
+        if key not in seen:
+            seen.add(key)
+            forms.append(form)
+    return forms
+
+
+def owner_glossary_usage(
+    prior: Mapping[str, Any] | None,
+    *,
+    source_term: str,
+    target_term: str,
+    accepted_target_forms: list[str] | None,
+    kind: str | None,
+    verification: str | None,
+    request: Mapping[str, object],
+    sense: str | None = None,
+) -> dict[str, object]:
+    """Describe the use of a term after an owner's edit.
+
+    Whatever the owner does not state is kept from ``prior``, the entry being
+    edited. ``request`` identifies the edit in the retained fingerprint.
+    """
+
+    prior = prior or {}
+    if accepted_target_forms is None:
+        accepted_target_forms = [
+            form
+            for form in prior.get("accepted_target_forms") or []
+            if normalized_term(form) != normalized_term(target_term)
+        ]
+    resolved_kind = kind or prior.get("kind", "term")
+    if resolved_kind == "do_not_translate" and target_term != source_term:
+        raise BlockContractError("glossary-do-not-translate")
+    source_forms = list(prior.get("source_forms") or [])
+    if source_term not in source_forms:
+        source_forms = [source_term, *source_forms][:128]
+    fingerprint: dict[str, object] = {
+        **request,
+        "source_term": source_term,
+        "target_term": target_term,
+        "accepted_target_forms": accepted_target_forms,
+    }
+    for name, value in (("kind", kind), ("verification", verification), ("sense", sense)):
+        if value is not None:
+            fingerprint[name] = value
+    try:
+        return GlossaryUsage(
+            sense=str(prior.get("sense", "")) if sense is None else sense,
+            match_policy=prior.get("match_policy", "preferred"),
+            source_forms=source_forms,
+            accepted_target_forms=accepted_target_forms,
+            observations=list(prior.get("observations") or []),
+            provenance="human-owner",
+            request_fingerprint=private_witness(
+                fingerprint, purpose="translator-human-glossary-usage-v1"
+            ),
+            kind=cast(GlossaryKind, resolved_kind),
+            verification=cast(
+                GlossaryVerification | None,
+                prior.get("verification") if verification is None else verification,
+            ),
+        ).model_dump()
+    except ValueError as exc:
+        raise BlockContractError("glossary-usage") from exc
+
+
 def lock_glossary_proposal_as_owner(
     source_plan: TranslationSourcePlanRecord,
     concept: TranslationGlossaryConcept,
@@ -1097,6 +1180,66 @@ def find_glossary_revisions_for_term(
     return rows
 
 
+@dataclass(frozen=True, slots=True)
+class CurrentGlossaryEntry:
+    """What a concept says now: its active lock or else its latest revision."""
+
+    concept: TranslationGlossaryConcept
+    payload: GlossaryPayload
+    active_version: int
+
+    @property
+    def curated(self) -> bool:
+        """Whether the owner locked it or an agent described its use."""
+        return self.active_version > 0 or self.payload.usage is not None
+
+    @property
+    def sense(self) -> str:
+        return normalized_sense((self.payload.usage or {}).get("sense", ""))
+
+
+def normalized_sense(value: object) -> str:
+    return " ".join(str(value).casefold().split())
+
+
+def current_glossary_entries_for_term(
+    source_plan: TranslationSourcePlanRecord, term: str
+) -> tuple[CurrentGlossaryEntry, ...]:
+    """Return every concept that uses this headword now, one per sense.
+
+    A concept whose headword was corrected since is left out, although its
+    earlier revisions still carry the old one.
+    """
+
+    record = _record(source_plan)
+    lemma = normalized_term(term)
+    found = find_glossary_revisions_for_term(record, term)
+    entries = []
+    for concept_id in dict.fromkeys(revision.concept_id for revision in found):
+        active = db.session.get(TranslationGlossaryActive, concept_id)
+        if active is not None:
+            revision = verify_glossary_active(active)
+        else:
+            revision = (
+                TranslationGlossaryRevision.query.filter_by(concept_id=concept_id)
+                .order_by(TranslationGlossaryRevision.revision_number.desc())
+                .first()
+            )
+        concept = db.session.get(TranslationGlossaryConcept, concept_id)
+        if concept is None or revision is None:
+            raise BlockContractError("glossary-proposal-concept")
+        payload = rehydrate_glossary_revision(revision, record)
+        if normalized_term(payload.source_term) == lemma:
+            entries.append(
+                CurrentGlossaryEntry(
+                    concept=concept,
+                    payload=payload,
+                    active_version=active.version if active is not None else 0,
+                )
+            )
+    return tuple(entries)
+
+
 def persist_analysis_glossary_proposals(
     source_plan: TranslationSourcePlanRecord,
     proposals: Sequence[Mapping[str, object]],
@@ -1105,13 +1248,15 @@ def persist_analysis_glossary_proposals(
 
     Analysis remains advisory: this function never creates an approval request
     or an active glossary pointer.  Exact retries reuse the existing proposal,
-    while a human-locked concept always wins over later model output.
-    Targetless findings stay in the encrypted analysis evidence until a model
-    or owner supplies an actual translation.
+    and each revision is returned once.  A term that the owner locked or an
+    agent curated is left as it is, in all its senses: the finding stays in the
+    analysis evidence, and a dossier also shows it as a suggestion.  Targetless
+    findings stay in the encrypted analysis evidence until a model or owner
+    supplies an actual translation.
     """
 
     record = _record(source_plan)
-    persisted: list[TranslationGlossaryRevision] = []
+    persisted: dict[str, TranslationGlossaryRevision] = {}
     expected_keys = {
         "source_term",
         "target_term",
@@ -1144,51 +1289,36 @@ def persist_analysis_glossary_proposals(
             notes=notes if notes else None,
             scope="document",
         )
-        revisions = find_glossary_revisions_for_term(record, payload.source_term)
-        concept_ids = {revision.concept_id for revision in revisions}
-        if len(concept_ids) > 1:
-            raise BlockContractError("glossary-proposal-ambiguous")
-
-        # A verified active human decision is authoritative.  Do not append a
-        # competing model suggestion to that concept.
-        active = (
-            db.session.get(TranslationGlossaryActive, next(iter(concept_ids)))
-            if concept_ids
-            else None
-        )
-        if active is not None:
-            verify_glossary_active(active)
+        entries = current_glossary_entries_for_term(record, payload.source_term)
+        if any(entry.curated for entry in entries):
             continue
-
+        concept_ids = {entry.concept.id for entry in entries}
         matching = [
             revision
-            for revision in revisions
-            if rehydrate_glossary_revision(revision, record) == payload
+            for revision in find_glossary_revisions_for_term(
+                record, payload.source_term
+            )
+            if revision.concept_id in concept_ids
+            and rehydrate_glossary_revision(revision, record) == payload
             and revision.author_type == "model"
             and revision.revision_state == "proposal"
         ]
-        if matching:
-            persisted.append(matching[-1])
-            continue
-
-        concept = (
-            db.session.get(TranslationGlossaryConcept, next(iter(concept_ids)))
-            if concept_ids
-            else create_glossary_concept(record, scope=payload.scope)
-        )
-        if concept is None:
-            raise BlockContractError("glossary-proposal-concept")
-        persisted.append(
-            persist_glossary_revision(
+        revision = (
+            matching[-1]
+            if matching
+            else persist_glossary_revision(
                 record,
-                concept,
+                entries[0].concept
+                if entries
+                else create_glossary_concept(record, scope=payload.scope),
                 payload=payload,
                 author_type="model",
                 revision_state="proposal",
             )
         )
+        persisted[revision.id] = revision
     db.session.flush()
-    return tuple(persisted)
+    return tuple(persisted.values())
 
 
 @dataclass(frozen=True, slots=True)
@@ -1548,13 +1678,17 @@ def record_glossary_impact(
 
 
 __all__ = [
+    "CurrentGlossaryEntry",
     "activate_glossary_revision",
     "approve_glossary_proposal",
     "create_glossary_concept",
     "create_glossary_proposals",
+    "current_glossary_entries_for_term",
     "find_glossary_revisions_for_term",
     "glossary_lock_preview",
     "lock_glossary_proposal_as_owner",
+    "owner_glossary_usage",
+    "owner_target_forms",
     "persist_analysis_glossary_proposals",
     "GlossaryOccurrenceIndex",
     "glossary_occurrence_index",

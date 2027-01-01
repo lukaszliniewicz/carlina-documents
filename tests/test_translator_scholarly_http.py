@@ -331,6 +331,37 @@ def test_role_matrix_and_no_execute_endpoint(app, project, monkeypatch):
         assert resolve_response.status_code == 403
 
 
+def test_an_approval_forwards_only_what_the_owner_stated(app, project, monkeypatch):
+    monkeypatch.setattr(http, "_project", lambda _value: project)
+    monkeypatch.setattr(http.db.session, "commit", lambda: None)
+    received: list[dict[str, object]] = []
+
+    def resolve(_project, _id, _version, _decision, *, approved_payload, actor):
+        received.append(approved_payload)
+        return {"id": "s-1", "state": "accepted", "version": 2}
+
+    monkeypatch.setattr(http.scholarly_review, "resolve_glossary_suggestion", resolve)
+    term = {"source_term": "Gemeinde", "target_term": "municipality", "notes": None}
+    choices = {
+        "kind": "term",
+        "verification": "coined",
+        "accepted_target_forms": ["municipalities"],
+        "concept_id": None,
+        "sense": "administrative",
+    }
+    url = f"/addons/translator/api/projects/{PROJECT_ID}/glossary-suggestions/s-1/resolve"
+    with patch.object(http, "current_user", SimpleNamespace(is_authenticated=True, id=7)):
+        client = app.test_client()
+        for extra, status in ((choices, 200), ({}, 200), ({"state": "x"}, 400)):
+            response = client.post(
+                url,
+                json={"action": "approve", "expected_version": 1, **term, **extra},
+                headers=_origin_headers(),
+            )
+            assert response.status_code == status, response.get_json()
+    assert received == [{**term, **choices}, term]
+
+
 def test_viewer_can_inspect_redacted_research_conclusions(app, project, monkeypatch):
     monkeypatch.setattr(http, "_project", lambda _value: project)
     observed: list[bool] = []

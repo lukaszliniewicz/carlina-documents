@@ -701,12 +701,12 @@ describe("BlockWorkspaceApp presentation", () => {
     await fireEvent.click(await view.findByRole("button", { name: /^Glossary/ }));
     await waitFor(() => expect(view.container.textContent).toContain("Moduł"));
     await fireEvent.click(view.getByRole("button", { name: "Edit" }));
-    await fireEvent.click(view.getByRole("button", { name: "Save for next run" }));
+    await fireEvent.click(view.getByRole("button", { name: "Save term" }));
 
     await waitFor(() => expect(view.container.textContent).toContain("Widżet"));
     expect(glossaryReads).toBe(2);
     expect(view.getByRole("alert").textContent).toContain("latest version is shown");
-    expect(view.queryByRole("button", { name: "Save for next run" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Save term" })).toBeNull();
   });
 
   it("keeps analysis terminology advisory until the owner reviews it", async () => {
@@ -765,7 +765,7 @@ describe("BlockWorkspaceApp presentation", () => {
     expect(target.value).toBe("sygnał");
     await fireEvent.input(target, { target: { value: "znak sygnałowy" } });
     await fireEvent.input(notes, { target: { value: "Reviewed wording." } });
-    await fireEvent.click(view.getByRole("button", { name: "Approve for next run" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approve term" }));
 
     await waitFor(() => expect(view.container.textContent).toContain("znak sygnałowy"));
     expect(view.container.textContent).toContain("Locked terms");
@@ -839,7 +839,7 @@ describe("BlockWorkspaceApp presentation", () => {
     await fireEvent.click(await view.findByRole("button", { name: /^Glossary/ }));
     await waitFor(() => expect(view.container.textContent).toContain("Reviewer proposal."));
     await fireEvent.click(view.getByRole("button", { name: "Review" }));
-    await fireEvent.click(view.getByRole("button", { name: "Approve for next run" }));
+    await fireEvent.click(view.getByRole("button", { name: "Approve term" }));
 
     await waitFor(() => expect(glossaryReads).toBe(2));
     await waitFor(() => expect(view.container.textContent).toContain("Locked terms"));
@@ -849,7 +849,9 @@ describe("BlockWorkspaceApp presentation", () => {
       expected_version: 1,
       source_term: "Merkabah",
       target_term: "Merkawa",
-      notes: "Reviewer proposal."
+      notes: "Reviewer proposal.",
+      kind: "term",
+      accepted_target_forms: []
     });
   });
 });

@@ -1322,9 +1322,26 @@ Newly prepared windows select bounded relevant model terminology. Windows that
 are already prepared or leased, including retries, reuse their retained lexical
 snapshot. Human-locked constraints remain authoritative; a model cannot
 overwrite or fabricate a human lock. Saving advice does not rewrite the frozen
-research baseline or earlier translations. Completion, cancellation and restart
-keep project terminology. The older `translator_get(include_glossary=true)`
-review projection remains supported.
+research baseline or earlier translations.
+
+An operation keeps the locked terms of its baseline until it ends. A term the
+owner locks meanwhile, newly or by approving a proposal, reaches later windows
+through the live terminology slot with the authority `human_locked`; a change to
+a term in the baseline waits for the next operation. Neither stops the run.
+
+Analysis and dossiers add a plain proposal only for a headword that has no locked
+or described entry, in any sense. Otherwise the entry stays as it is, and the
+dossier's term remains a suggestion for the owner. Approving a suggestion revises
+the entry that has the same translation and keeps its sense, forms, kind and
+verification unless the owner states others. Where it would replace another
+translation, the resolve route asks for `concept_id` (`glossary-suggestion-meaning`):
+the entry to revise, or null with a `sense` for a meaning of its own.
+
+Duplicates are judged by current entries, so a headword that was corrected is free
+again. A refused batch names the entry and the concept that holds the term.
+
+Completion, cancellation and restart keep project terminology. The older
+`translator_get(include_glossary=true)` review projection remains supported.
 
 Adaptive sizing keeps the optional pinned preparatory dossier separate from the
 live lemma, sense and forms glossary. Lookup uses a script-aware,

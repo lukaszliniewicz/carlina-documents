@@ -51,7 +51,7 @@ describe("BlockGlossaryPanel", () => {
     await fireEvent.input(variants, {
       target: { value: "Free Religious\nFree-Religious Society" }
     });
-    await fireEvent.click(view.getByRole("button", { name: "Save for next run" }));
+    await fireEvent.click(view.getByRole("button", { name: "Save term" }));
 
     expect(onSave).toHaveBeenCalledOnce();
     expect(onSave.mock.calls[0][0]).toEqual(expect.objectContaining({
@@ -80,10 +80,57 @@ describe("BlockGlossaryPanel", () => {
     expect(view.getByLabelText("Verification").value).toBe("unverified");
     await fireEvent.change(view.getByLabelText("Kind"), { target: { value: "do_not_translate" } });
     expect(view.getByText(/uses the source term as its translation/)).toBeTruthy();
-    expect(view.getByRole("button", { name: "Save for next run" }).disabled).toBe(true);
+    expect(view.getByRole("button", { name: "Save term" }).disabled).toBe(true);
     await fireEvent.change(view.getByLabelText("Kind"), { target: { value: "name" } });
     await fireEvent.change(view.getByLabelText("Verification"), { target: { value: "verified" } });
-    await fireEvent.click(view.getByRole("button", { name: "Save for next run" }));
+    await fireEvent.click(view.getByRole("button", { name: "Save term" }));
     expect(onSave.mock.calls[0][0]).toEqual(expect.objectContaining({ concept_id: "c-2", kind: "name", verification: "verified" }));
+  });
+
+  describe("approving a suggestion for a term that is already there", () => {
+    const usage = { sense: "religious", match_policy: "exact", source_forms: ["Gemeinde"], accepted_target_forms: ["congregations"], observations: [], provenance: "agent", kind: "name", verification: "verified" };
+    const proposal = { proposal_id: "p-1", concept_id: "c-1", source_term: "Gemeinde", target_term: "congregation", notes: null, scope: "document", proposed_at: null, usage };
+    const open = async (target_term, proposals = [proposal]) => {
+      const onResolveSuggestion = vi.fn().mockResolvedValue(true);
+      const suggestion = { id: "s-1", version: 1, source_term: "gemeinde", target_term, notes: null, state: "pending", created_at: "", author: { type: "external", label: "Research" } };
+      const view = render(BlockGlossaryPanel, { props: { entries: [], proposals, suggestions: [suggestion], loaded: true, accessRole: "owner", onResolveSuggestion } });
+      await fireEvent.click(view.getAllByRole("button", { name: "Review" })[0]);
+      const approve = view.getByRole("button", { name: "Approve term" });
+      return { view, approve, sent: () => onResolveSuggestion.mock.calls[0][2] };
+    };
+
+    it("keeps the entry with the same translation and what it says", async () => {
+      const { view, approve, sent } = await open("Congregation");
+      expect(view.getByRole("radio", { name: "Keep congregation (religious)" }).checked).toBe(true);
+      expect(view.getByLabelText("Verification").value).toBe("verified");
+      await fireEvent.click(approve);
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", kind: "name", verification: "verified", accepted_target_forms: ["congregations"] }));
+      expect(sent()).not.toHaveProperty("sense");
+    });
+
+    it("waits for a choice before it replaces another translation", async () => {
+      const { view, approve, sent } = await open("municipality");
+      expect(approve.disabled).toBe(true);
+      await fireEvent.click(view.getByRole("radio", { name: "Replace congregation (religious)" }));
+      expect(approve.disabled).toBe(false);
+      await fireEvent.click(approve);
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", target_term: "municipality" }));
+    });
+
+    it("adds another meaning once it has a label", async () => {
+      const { view, approve, sent } = await open("municipality");
+      await fireEvent.click(view.getByRole("radio", { name: "Add another meaning" }));
+      expect(approve.disabled).toBe(true);
+      await fireEvent.input(view.getByRole("textbox", { name: /^Meaning/ }), { target: { value: " administrative " } });
+      await fireEvent.click(approve);
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: null, sense: "administrative", kind: "term", accepted_target_forms: [] }));
+    });
+
+    it("asks nothing when only the analysis mentioned the term", async () => {
+      const { view, approve, sent } = await open("municipality", [{ ...proposal, usage: undefined }]);
+      expect(view.queryByRole("radio")).toBeNull();
+      await fireEvent.click(approve);
+      expect(sent()).not.toHaveProperty("concept_id");
+    });
   });
 });

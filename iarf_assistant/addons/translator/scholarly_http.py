@@ -934,14 +934,18 @@ def scholarly_create_glossary_suggestion(project_id: str):
     return jsonify({"suggestion": glossary_suggestion(result)}), 201
 
 
+_APPROVAL_CHOICES = ("kind", "verification", "accepted_target_forms", "concept_id", "sense")
+
+
 def scholarly_resolve_glossary_suggestion(project_id: str, suggestion_id: str):
     role_error = _role_required("owner")
     if role_error is not None:
         return role_error
     body = _json_body_optional(
         required={"action", "expected_version"},
-        optional={"source_term", "target_term", "notes"},
-        maximum_bytes=16 * 1024,
+        optional={"source_term", "target_term", "notes", *_APPROVAL_CHOICES},
+        # Up to 128 accepted renderings may come with an approval.
+        maximum_bytes=64 * 1024,
     )
     if not isinstance(body, dict):
         return body
@@ -950,6 +954,7 @@ def scholarly_resolve_glossary_suggestion(project_id: str, suggestion_id: str):
     approved = None
     if any(key in body for key in ("source_term", "target_term", "notes")):
         approved = {key: body.get(key) for key in ("source_term", "target_term", "notes")}
+        approved.update({key: body[key] for key in _APPROVAL_CHOICES if key in body})
     result, error = _call_service(
         lambda: scholarly_review.resolve_glossary_suggestion(
             g.project,

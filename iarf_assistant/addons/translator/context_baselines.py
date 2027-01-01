@@ -596,6 +596,42 @@ def _durable_operation(operation: TranslationOperation) -> TranslationOperation:
     return durable
 
 
+# The owner may lock terms, and memory may be rebuilt, while an operation waits.
+# Both belong to the next operation; this one keeps the state it froze.
+_CHANGES_DURING_A_RUN = frozenset({"glossary_locked", "translation_memory"})
+
+
+def _same_selection(
+    baseline: TranslationContextBaseline, manifest: Mapping[str, object]
+) -> bool:
+    """Compare what the operation itself chose: analysis, research and dossier."""
+
+    def chosen(value: Mapping[str, object]) -> dict[str, object]:
+        items = cast(list[Mapping[str, object]], value["items"])
+        return {
+            **value,
+            "items": [
+                item for item in items if item["kind"] not in _CHANGES_DURING_A_RUN
+            ],
+        }
+
+    return chosen(baseline.manifest_json) == chosen(manifest)
+
+
+def frozen_glossary_concepts(baseline: TranslationContextBaseline) -> frozenset[str]:
+    """Return the concepts whose locked terms this baseline carries."""
+
+    revision_ids = [
+        item.glossary_revision_id
+        for item in cast(Any, baseline.items)
+        if item.item_kind == "glossary_locked"
+    ]
+    rows = db.session.query(TranslationGlossaryRevision.concept_id).filter(
+        TranslationGlossaryRevision.id.in_(revision_ids)
+    )
+    return frozenset(concept_id for (concept_id,) in rows)
+
+
 def freeze_context_baseline(
     operation: TranslationOperation,
     source_plan: TranslationSourcePlanRecord,
@@ -608,6 +644,8 @@ def freeze_context_baseline(
     verified_plan: CanonicalSourcePlan | None = None,
     verification_context: ResearchVerificationContext | None = None,
 ) -> TranslationContextBaseline:
+    """Freeze the context of one operation, or return what it froze before."""
+
     selected_research_runs = tuple(completed_research_runs)
     if len(selected_research_runs) > 1 or (
         selected_research_runs and research_dossier_revision is not None
@@ -769,10 +807,7 @@ def freeze_context_baseline(
     ).one_or_none()
     if existing is not None:
         rehydrate_context_baseline(existing, record, verified_plan=plan)
-        if (
-            existing.manifest_hash != manifest_hash
-            or existing.manifest_json != manifest
-        ):
+        if not _same_selection(existing, manifest):
             raise BlockContractError("baseline-selection-conflict")
         return existing
     _ensure_database_transaction()
@@ -859,7 +894,7 @@ def freeze_context_baseline(
             verified_plan=plan,
             verification_context=verification_context,
         )
-        if winner.manifest_hash != manifest_hash or winner.manifest_json != manifest:
+        if not _same_selection(winner, manifest):
             raise BlockContractError("baseline-selection-conflict") from exc
         return winner
     return row
@@ -1354,5 +1389,6 @@ def context_slots_from_baseline(
 __all__ = [
     "context_slots_from_baseline",
     "freeze_context_baseline",
+    "frozen_glossary_concepts",
     "rehydrate_context_baseline",
 ]
