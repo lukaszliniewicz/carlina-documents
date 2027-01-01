@@ -10,6 +10,7 @@
   $: partial = state === "partial";
   $: tone = partial ? "partial" : ["failed", "error", "cancelled"].includes(state) ? "error" : active ? "busy" : "ok";
   $: failure = operation?.block_failure || null;
+  $: rejectionCodes = Array.isArray(failure?.validation_codes) ? failure.validation_codes : [];
   $: recoveryGuidance = {
     translate_remaining: "Start a new translation for the remaining blocks; completed windows are preserved.",
     rebase_required: "The source or dependencies changed. Rebase the workspace before translating again.",
@@ -25,6 +26,9 @@
       {#if operation.message}<span>{operation.message}</span>{/if}
       {#if partial}
         <span class="partial-guidance" data-testid="block-operation-guidance">{recoveryGuidance}</span>
+        {#if rejectionCodes.length}
+          <span class="partial-guidance" data-testid="block-operation-reason">The last answer was rejected: {rejectionCodes.join(", ")}</span>
+        {/if}
       {/if}
     </div>
     <div class="operation-actions">

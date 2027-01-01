@@ -9,6 +9,7 @@ alignment, and paired CAS activation.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -118,6 +119,10 @@ _PARTIAL_FAILURE_KEYS = frozenset(
         "remaining_dispatches",
     }
 )
+# Recorded together, and only when the answer of a window was rejected.
+_PARTIAL_REJECTION_KEYS = frozenset({"validation_codes", "validator"})
+_PARTIAL_REJECTION_VALIDATOR = "target_response_normalization"
+_MAX_PARTIAL_REJECTION_CODES = 21
 _PARTIAL_FAILURE_STATES = frozenset(
     {
         "provider_failed",
@@ -259,7 +264,10 @@ def _safe_partial_failure(operation: Any) -> dict[str, Any] | None:
     ):
         return None
     failure = result.get("block_failure")
-    if not isinstance(failure, Mapping) or set(failure) != _PARTIAL_FAILURE_KEYS:
+    if not isinstance(failure, Mapping) or set(failure) not in (
+        _PARTIAL_FAILURE_KEYS,
+        _PARTIAL_FAILURE_KEYS | _PARTIAL_REJECTION_KEYS,
+    ):
         raise BlockWorkspaceIntegrityError("operation-failure-projection")
     attempt_id = failure.get("attempt_id")
     if not isinstance(attempt_id, str) or not attempt_id or len(attempt_id) > 128:
@@ -300,7 +308,7 @@ def _safe_partial_failure(operation: Any) -> dict[str, Any] | None:
         or not 0 <= remaining <= 2
     ):
         raise BlockWorkspaceIntegrityError("operation-failure-projection")
-    return {
+    projection: dict[str, Any] = {
         "attempt_id": attempt_id,
         "window_order": window_order,
         "affected_block_ids": list(block_ids),
@@ -309,6 +317,22 @@ def _safe_partial_failure(operation: Any) -> dict[str, Any] | None:
         "recovery_action": action,
         "remaining_dispatches": remaining,
     }
+    if "validator" in failure:
+        codes = failure["validation_codes"]
+        if (
+            failure["validator"] != _PARTIAL_REJECTION_VALIDATOR
+            or not isinstance(codes, list)
+            or len(codes) > _MAX_PARTIAL_REJECTION_CODES
+            or any(
+                not isinstance(code, str)
+                or re.fullmatch(r"[a-z0-9_-]{1,128}", code) is None
+                for code in codes
+            )
+        ):
+            raise BlockWorkspaceIntegrityError("operation-failure-projection")
+        projection["validation_codes"] = list(codes)
+        projection["validator"] = _PARTIAL_REJECTION_VALIDATOR
+    return projection
 
 
 def _safe_operation(operation: Any) -> dict[str, Any]:

@@ -1534,6 +1534,57 @@ def test_partial_operation_projection_exposes_only_safe_block_failure():
     assert "provider_response" not in payload
 
 
+def _rejected_window(**details):
+    return SimpleNamespace(
+        kind="document_block_translate",
+        state="partial",
+        result_json={
+            "contract_version": "translator-block-partial-v1",
+            "block_failure": {
+                "attempt_id": "attempt-2",
+                "window_order": 2,
+                "affected_block_ids": ["block-2"],
+                "dispatch_state": "normalization_failed",
+                "failure_kind": "normalization_failed",
+                "recovery_action": "translate_remaining",
+                "remaining_dispatches": 0,
+                **details,
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "codes", [[], ["window-response-json"], [f"code-{index}" for index in range(21)]]
+)
+def test_rejected_window_shows_why_the_answer_was_rejected(codes):
+    failure = _block_workspace._safe_partial_failure(
+        _rejected_window(
+            validation_codes=codes, validator="target_response_normalization"
+        )
+    )
+
+    assert failure["validation_codes"] == codes
+    assert failure["validator"] == "target_response_normalization"
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"validation_codes": ["window-response-json"]},
+        {"validator": "target_response_normalization"},
+        {"validation_codes": "code", "validator": "target_response_normalization"},
+        {"validation_codes": ["Private text"], "validator": "target_response_normalization"},
+        {"validation_codes": ["code"] * 22, "validator": "target_response_normalization"},
+        {"validation_codes": ["code"], "validator": "other"},
+        {"provider_response": "private output"},
+    ],
+)
+def test_rejected_window_refuses_details_outside_the_contract(details):
+    with pytest.raises(_block_workspace.BlockWorkspaceIntegrityError):
+        _block_workspace._safe_partial_failure(_rejected_window(**details))
+
+
 def test_manual_candidate_activation_is_paired_and_keeps_parent_lineage(app):
     project = _project()
     plan, record = _plan(project, "<html><body><p>Hello.</p></body></html>")

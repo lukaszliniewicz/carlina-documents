@@ -24,6 +24,22 @@ describe("BlockOperationState", () => {
     expect(view.getByTestId("block-operation-guidance").textContent).toContain("Start a new translation");
   });
 
+  it("says why an answer was rejected", () => {
+    const operation = (codes) => ({
+      id: "operation-1",
+      state: "partial",
+      block_failure: { recovery_action: "translate_remaining", validation_codes: codes }
+    });
+    const view = render(BlockOperationState, { props: { operation: operation(["window-response-json", "missing-note"]) } });
+    expect(view.getByTestId("block-operation-reason").textContent).toBe(
+      "The last answer was rejected: window-response-json, missing-note"
+    );
+    view.unmount();
+
+    const silent = render(BlockOperationState, { props: { operation: operation([]) } });
+    expect(silent.queryByTestId("block-operation-reason")).toBeNull();
+  });
+
   it("keeps cancellation visibly active and prevents duplicate stop requests", async () => {
     const onStop = vi.fn();
     const running = render(BlockOperationState, {

@@ -2145,6 +2145,11 @@ def test_conductor_returns_safe_partial_after_two_window_normalization_failures(
         "validation_codes": ["window-response-json"],
         "validator": "target_response_normalization",
     }
+    # The workspace must accept exactly what the workflow records.
+    stored = SimpleNamespace(
+        kind=operation.kind, state="partial", result_json=partial.result
+    )
+    assert _workspace_api._safe_partial_failure(stored) == failure
     assert db.session.query(TranslationTargetBlockActive).count() == 1
     assert db.session.query(TranslationWindowAttempt).count() == 3
 
