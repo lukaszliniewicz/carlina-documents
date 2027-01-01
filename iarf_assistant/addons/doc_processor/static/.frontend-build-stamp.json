@@ -1,12 +1,12 @@
 {
   "addon_id": "doc_processor",
-  "addon_version": "2.11.0",
+  "addon_version": "2.12.0",
   "build_command": [
     "npm",
     "run",
     "build"
   ],
-  "built_at": "2026-11-29T06:27:33Z",
+  "built_at": "2027-01-01T03:33:53Z",
   "frontend_api_range": "^1.0",
   "lockfile_hash": "4d9f71c349b8583611052cc777786eb1ee0048cf5cc42e31d761a753525f7b46",
   "lockfile_paths": [
@@ -17,7 +17,7 @@
     "static/dist/workspace.css"
   ],
   "schema_version": 3,
-  "source_hash": "09d582dcfbb2d172fcc3eecf44cebcd51f42771514627c91bbf8a124da4e2a23",
+  "source_hash": "0a47ea74fef2668a7312de1b38cc6dc2d112c7df57d61812dbebce54e67d975d",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",

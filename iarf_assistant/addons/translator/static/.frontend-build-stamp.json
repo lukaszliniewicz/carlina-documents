@@ -1,12 +1,12 @@
 {
   "addon_id": "translator",
-  "addon_version": "2.14.0",
+  "addon_version": "2.15.0",
   "build_command": [
     "npm",
     "run",
     "build"
   ],
-  "built_at": "2026-11-29T21:35:42Z",
+  "built_at": "2027-01-01T03:23:48Z",
   "frontend_api_range": "^1.0",
   "lockfile_hash": "4d9f71c349b8583611052cc777786eb1ee0048cf5cc42e31d761a753525f7b46",
   "lockfile_paths": [
@@ -19,7 +19,7 @@
     "static/dist/WorkspaceGate.css"
   ],
   "schema_version": 3,
-  "source_hash": "f09cbcc12a8fddb3a7fe59f8c473f29f7e885fc3a98774886feddf78af44d4c4",
+  "source_hash": "f30641deec135ee555a96ef9f1e34e39b0153793e7cbb653b1488e619875956e",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",
