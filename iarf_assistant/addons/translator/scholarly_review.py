@@ -3993,6 +3993,8 @@ def resolve_glossary_suggestion(
         )
         try:
             entry = _approved_entry(source_plan, payload)
+            if entry and approved_payload is None and payload["notes"] is None:
+                payload["notes"] = entry.payload.notes
             glossary_payload = GlossaryPayload(
                 source_term=payload["source_term"],
                 target_term=payload["target_term"],

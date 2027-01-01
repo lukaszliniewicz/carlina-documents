@@ -353,7 +353,7 @@ def test_a_dossier_does_not_undo_a_corrected_headword(glossary):
 def test_an_approval_keeps_what_the_entry_already_says(glossary):
     (entry,) = glossary.save(_curated())
     before = glossary.entries()
-    glossary.research(("Gemeinde", "congregation", "agreed", 0))
+    glossary.research(("Gemeinde", "congregation", None, 0))
     glossary.approve()
 
     assert glossary.entries() == before

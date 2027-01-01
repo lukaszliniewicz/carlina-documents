@@ -89,10 +89,10 @@ describe("BlockGlossaryPanel", () => {
 
   describe("approving a suggestion for a term that is already there", () => {
     const usage = { sense: "religious", match_policy: "exact", source_forms: ["Gemeinde"], accepted_target_forms: ["congregations"], observations: [], provenance: "agent", kind: "name", verification: "verified" };
-    const proposal = { proposal_id: "p-1", concept_id: "c-1", source_term: "Gemeinde", target_term: "congregation", notes: null, scope: "document", proposed_at: null, usage };
+    const proposal = { proposal_id: "p-1", concept_id: "c-1", source_term: "Gemeinde", target_term: "congregation", notes: "As in the charter.", scope: "document", proposed_at: null, usage };
     const open = async (target_term, proposals = [proposal]) => {
       const onResolveSuggestion = vi.fn().mockResolvedValue(true);
-      const suggestion = { id: "s-1", version: 1, source_term: "gemeinde", target_term, notes: null, state: "pending", created_at: "", author: { type: "external", label: "Research" } };
+      const suggestion = { id: "s-1", version: 1, source_term: "gemeinde", target_term, notes: "Seen in chapter 2.", state: "pending", created_at: "", author: { type: "external", label: "Research" } };
       const view = render(BlockGlossaryPanel, { props: { entries: [], proposals, suggestions: [suggestion], loaded: true, accessRole: "owner", onResolveSuggestion } });
       await fireEvent.click(view.getAllByRole("button", { name: "Review" })[0]);
       const approve = view.getByRole("button", { name: "Approve term" });
@@ -104,7 +104,8 @@ describe("BlockGlossaryPanel", () => {
       expect(view.getByRole("radio", { name: "Keep congregation (religious)" }).checked).toBe(true);
       expect(view.getByLabelText("Verification").value).toBe("verified");
       await fireEvent.click(approve);
-      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", kind: "name", verification: "verified", accepted_target_forms: ["congregations"] }));
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: "c-1", kind: "name", verification: "verified", accepted_target_forms: ["congregations"], notes: "As in the charter.\nSeen in chapter 2." }));
+      expect(view.getByRole("status").textContent.trim()).toBe("0 locked · 2 suggested");
       expect(sent()).not.toHaveProperty("sense");
     });
 
@@ -123,7 +124,7 @@ describe("BlockGlossaryPanel", () => {
       expect(approve.disabled).toBe(true);
       await fireEvent.input(view.getByRole("textbox", { name: /^Meaning/ }), { target: { value: " administrative " } });
       await fireEvent.click(approve);
-      expect(sent()).toEqual(expect.objectContaining({ concept_id: null, sense: "administrative", kind: "term", accepted_target_forms: [] }));
+      expect(sent()).toEqual(expect.objectContaining({ concept_id: null, sense: "administrative", kind: "term", accepted_target_forms: [], notes: "Seen in chapter 2." }));
     });
 
     it("asks nothing when only the analysis mentioned the term", async () => {

@@ -81,9 +81,12 @@
     || (editing.meaning === "new" ? Boolean(editing.sense.trim()) : meanings.some((item) => item.concept_id === editing.meaning));
 
   function chooseMeaning(meaning, item) {
+    // Show the entry's note too: what the form leaves out is replaced.
+    const notes = [item?.notes, editing.suggested_notes].filter(Boolean);
     editing = {
       ...editing,
       meaning,
+      notes: [...new Set(notes)].join("\n"),
       kind: item?.usage?.kind || "term",
       verification: item?.usage?.verification || "",
       accepted_target_forms_text: (item?.usage?.accepted_target_forms || []).join("\n")
@@ -118,7 +121,8 @@
       kind: "term",
       verification: "",
       meaning: "",
-      sense: ""
+      sense: "",
+      suggested_notes: suggestion.notes || ""
     };
     const same = entriesFor(suggestion.source_term).filter((item) => plain(item.target_term) === plain(suggestion.target_term));
     if (same.length === 1) chooseMeaning(same[0].concept_id, same[0]);
@@ -155,7 +159,7 @@
   async function submit(event) {
     event.preventDefault();
     if (busy || (!canLock && !canSuggest) || !editing || !meaningChosen) return;
-    const { meaning, sense, ...fields } = editing;
+    const { meaning, sense, suggested_notes: _suggestedNotes, ...fields } = editing;
     const payload = {
       ...fields,
       source_term: editing.source_term.trim(),
@@ -189,7 +193,11 @@
 <section class="glossary-panel" aria-label="Document terminology">
       <p class="panel-meta" role="status">
         {#if loaded}
-          {entries.length} locked{#if proposals.length + suggestions.length} · {proposals.length + suggestions.length} suggested{/if}{#if unverifiedCount} · {unverifiedCount} unverified{/if}
+          {[
+            `${entries.length} locked`,
+            proposals.length + suggestions.length ? `${proposals.length + suggestions.length} suggested` : "",
+            unverifiedCount ? `${unverifiedCount} unverified` : ""
+          ].filter(Boolean).join(" · ")}
         {:else}
           {busy ? "Loading terminology…" : "Terminology has not loaded yet."}
         {/if}
@@ -399,7 +407,7 @@
   .meanings { display:grid; gap:.4rem; min-width:0; margin:0; border:1px solid var(--color-rule,#d0c8bc); padding:.55rem .7rem .7rem; }
   .meanings legend { padding:0 .25rem; color:var(--color-ink-soft,#4d4842); font-size:.72rem; font-weight:700; }
   .meanings label:not(.sense) { display:flex; align-items:baseline; gap:.45rem; font-size:.8rem; font-weight:400; }
-  .meanings input[type="radio"] { width:auto; flex:none; }
+  .meanings input[type="radio"] { width:auto; flex:none; accent-color:var(--color-umber,#5c5149); }
   .form-actions { display:flex; justify-content:flex-end; gap:.45rem; }
   .btn.secondary { background:var(--color-surface,#faf8f3); }
   .btn.primary { border-color:var(--color-umber,#5c5149); background:var(--color-umber,#5c5149); color:var(--color-surface,#faf8f3); }
