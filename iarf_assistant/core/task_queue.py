@@ -6,6 +6,7 @@ import threading
 import time
 import traceback
 import uuid
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -16,7 +17,11 @@ from ..database_utils import is_database_locked
 from .logging_observability import LogSourceRegistry
 from .persistence.sqlite import sqlite_busy_timeout_ms
 from .runtime_state import mirror_task_queue_status
-from .safe_sqlite_store import JsonSQLiteStore, SafeSQLiteStoreError
+from .safe_sqlite_store import (
+    JsonSQLiteQueue,
+    JsonSQLiteStore,
+    SafeSQLiteStoreError,
+)
 
 logger = logging.getLogger(__name__)
 # How long a job waits when its state could not be stored.
@@ -24,6 +29,14 @@ STATUS_RETRY_SECONDS = 30.0
 STATUS_WRITE_SECONDS = 60.0
 # How long a submission waits for the queue when it wakes a job.
 WAKE_SECONDS = 1.0
+CLAIM_SECONDS = 300
+# A job that ended so many workers is not given to another one.
+MAX_LOST_WORKERS = 3
+# The computer slept when a short rest took this much longer. Every worker then
+# needs time to renew what it holds before others may take it over.
+SLEPT_SECONDS = 30.0
+RENEWAL_SECONDS = 60
+TAKE_OVER_WAIT_SECONDS = 90.0
 _MAX_RUNTIME_OWNER_ID = 2**63 - 1
 _MAX_RUNTIME_OWNER_DIGITS = len(str(_MAX_RUNTIME_OWNER_ID))
 
@@ -94,6 +107,19 @@ def _storable(text: str) -> str:
 
 class JobCancelledError(RuntimeError):
     """Raised by workers/handlers when a queued job is cancelled by user request."""
+
+
+class WorkerLostError(RuntimeError):
+    """A job ended one worker after the other, and is not tried again."""
+
+    code = "worker_lost"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The worker process ended several times during this job, perhaps for want "
+            "of memory. Close other programs or make the job smaller, then start it "
+            "again."
+        )
 
 
 class JobRetryLaterError(RuntimeError):
@@ -472,15 +498,45 @@ def wake_waiting_job(instance_path: str, addon_id: str, job_id: str) -> bool:
     is no error: the job's own timer remains.
     """
 
-    path = _queue_store_path(instance_path, addon_id)
+    return bool(
+        _with_queue(instance_path, addon_id, lambda queue: queue.expedite(job_id))
+    )
+
+
+def queue_has_entries(instance_path: str, addon_id: str) -> bool:
+    """Say whether an add-on has jobs that run, wait or are parked."""
+
+    return bool(_with_queue(instance_path, addon_id, JsonSQLiteQueue.has_entries))
+
+
+def free_claimed_jobs(instance_path: str | Path) -> int:
+    """Give back the jobs that the workers of an earlier run still held.
+
+    Only the process that owns the data folder may call this, before it starts any
+    worker. The jobs would otherwise wait until the time of each claim is over.
+    """
+
+    queues = Path(instance_path) / "task_queues"
+    addon_ids = [path.parent.name for path in queues.glob("*/queue-v2.sqlite3")]
+    freed = (
+        _with_queue(instance_path, name, JsonSQLiteQueue.forget_claims)
+        for name in addon_ids
+    )
+    return sum(count or 0 for count in freed)
+
+
+def _with_queue[T](
+    instance_path: str | Path, addon_id: str, action: Callable[[JsonSQLiteQueue], T]
+) -> T | None:
+    path = _queue_store_path(str(instance_path), addon_id)
     if not path.is_file():
-        return False
+        return None
     try:
         with closing(JsonSQLiteStore(path, timeout=WAKE_SECONDS)) as store:
-            return store.queue("pending_jobs").expedite(job_id)
+            return action(store.queue("pending_jobs"))
     except (sqlite3.Error, SafeSQLiteStoreError, OSError):
-        logger.debug("A waiting job of '%s' was not woken.", addon_id, exc_info=True)
-        return False
+        logger.warning("The queue of '%s' could not be read.", addon_id, exc_info=True)
+        return None
 
 
 class WorkerNode:
@@ -531,9 +587,22 @@ class WorkerNode:
 
         return decorator
 
+    # What else has to be recorded about a job that ended too many workers.
+    _lost_job = None
+    _others_first_until = 0.0
+    _clock_drift = math.inf
+
+    def on_lost_job(self, func):
+        """Register ``func(task_name, payload, task_queue, job_id, error)``."""
+
+        self._lost_job = func
+        return func
+
     def start(self):
         """Starts the blocking polling loop."""
         self._get_task_queue()
+        # It may replace a worker that crashed while the computer slept.
+        self._let_others_renew()
         print(
             f"WorkerNode started. Listening for tasks. Idle timeout: {self.idle_timeout}s"
         )
@@ -558,7 +627,7 @@ class WorkerNode:
             claim_token = None
             try:
                 if hasattr(task_queue.queue, "claim"):
-                    claim_token, job = task_queue.queue.claim(lease_seconds=300)
+                    claim_token, job = self._claim(task_queue.queue)
                 else:
                     # Compatibility for test/third-party queue adapters. Core
                     # production queues always use leased claim/ack delivery.
@@ -584,7 +653,7 @@ class WorkerNode:
                         # Scheduling observation is advisory. Preserve the
                         # normal idle path if an adapter cannot provide it.
                         pass
-                time.sleep(sleep_seconds)
+                self._rest(sleep_seconds)
                 waiting_for_stale_claim = False
                 try:
                     active_claims = getattr(task_queue.queue, "active_claims", None)
@@ -619,7 +688,7 @@ class WorkerNode:
                     expired_stale_claim = False
                 if waiting_for_stale_claim or expired_stale_claim:
                     continue
-                if delayed_work:
+                if delayed_work or self._waits_to_take_over(task_queue.queue):
                     idle_time = 0
                     continue
                 idle_time += 0.5
@@ -648,7 +717,10 @@ class WorkerNode:
             retry_delay = None
             try:
                 try:
-                    self._process_job(task_queue, job)
+                    if self._ended_too_many(task_queue, claim_token, job):
+                        self._give_up(task_queue, job)
+                    else:
+                        self._process_job(task_queue, job)
                     handled = True
                 except (JobRetryLaterError, ExternalWorkPending) as exc:
                     retry_delay = exc.delay_seconds
@@ -722,11 +794,94 @@ class WorkerNode:
                     task_queue.queue.append(job)
                     time.sleep(min(retry_delay, 5))
 
+    def _claim(self, queue):
+        # Most systems stop the monotonic clock during sleep, also during a job.
+        drift = time.time() - time.monotonic()
+        if drift - self._clock_drift > SLEPT_SECONDS:
+            self._let_others_renew()
+        self._clock_drift = drift
+        if time.monotonic() < self._others_first_until:
+            return queue.claim(lease_seconds=CLAIM_SECONDS, take_over=False)
+        return queue.claim(lease_seconds=CLAIM_SECONDS)
+
+    def _rest(self, seconds: float) -> None:
+        before = time.time()
+        time.sleep(seconds)
+        if time.time() - before > seconds + SLEPT_SECONDS:
+            self._let_others_renew()
+
+    def _waits_to_take_over(self, queue) -> bool:
+        """Say whether a claim may lapse for good while this worker stands back."""
+
+        has_entries = getattr(queue, "has_entries", None)
+        return (
+            time.monotonic() < self._others_first_until
+            and callable(has_entries)
+            and bool(has_entries())
+        )
+
+    def _let_others_renew(self) -> None:
+        self._others_first_until = time.monotonic() + TAKE_OVER_WAIT_SECONDS
+
+    @staticmethod
+    def _ended_too_many(task_queue, claim_token: str | None, job) -> bool:
+        deliveries = getattr(task_queue.queue, "deliveries", None)
+        if claim_token is None or deliveries is None:
+            return False
+        lost = deliveries(claim_token)
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        status = task_queue.get_status(job_id) if isinstance(job_id, str) else None
+        given_up = isinstance(status, dict) and (
+            status.get("given_up") is True and status.get("status") == "queued"
+        )
+        if lost <= MAX_LOST_WORKERS and not given_up:
+            return False
+        # A cancelled job only has to end, and it ends as cancelled.
+        return lost > 2 * MAX_LOST_WORKERS or not (
+            isinstance(job_id, str) and task_queue.is_cancel_requested(job_id)
+        )
+
+    def _give_up(self, task_queue, job) -> None:
+        """Record a job as failed without running it once more."""
+
+        job_id = job.get("job_id") if isinstance(job, dict) else None
+        if not isinstance(job_id, str) or not job_id:
+            return
+        status = task_queue.get_status(job_id)
+        if isinstance(status, dict) and status.get("status") in {
+            "completed",
+            "failed",
+            "cancelled",
+        }:
+            return
+        error = WorkerLostError()
+        if self._lost_job is not None:
+            self._tell_add_on(self._lost_job, task_queue, job, job_id, error)
+        self._record_failure(task_queue, job_id, error)
+
+    def _tell_add_on(self, record, task_queue, job, job_id: str, error) -> None:
+        """Let the add-on note the end of a job, or its book would wait for it."""
+
+        from .mcp_jobs import is_store_conflict
+
+        try:
+            record(job.get("task_name"), job.get("payload"), task_queue, job_id, error)
+        except Exception as exc:
+            if not is_store_conflict(exc):
+                logging.exception("Could not record the end of job %s", job_id)
+                return
+            # It is told again later. The mark keeps the job from running again.
+            task_queue.set_status(job_id, {"given_up": True})
+            raise JobRetryLaterError(
+                "Waiting to record that the worker process ended.",
+                delay_seconds=STATUS_RETRY_SECONDS,
+            ) from exc
+
     @staticmethod
     def _renew_queue_claim(queue, claim_token: str, stop_event: threading.Event):
-        while not stop_event.wait(60):
+        while not stop_event.wait(RENEWAL_SECONDS):
             try:
-                if not queue.renew_claim(claim_token, lease_seconds=300):
+                if not queue.renew_claim(claim_token, lease_seconds=CLAIM_SECONDS):
                     return
             except Exception:
                 # The claim is still held, so the next round can extend it.

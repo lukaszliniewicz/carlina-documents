@@ -27,13 +27,22 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from carlina.core.utc import utc_iso, utc_now_db
 
+from ...core.mcp_jobs import (
+    MCP_ACTIVE_EXECUTION_STATUSES,
+    OPEN_PASSIVE_WORK,
+    McpWorkError,
+    passive_work_is_pending,
+    transition_execution,
+)
 from ...extensions import db
+from ...models import McpExecution, McpWorkItem
 from .block_contract import BlockContractError
 from .block_persistence import (
     _ensure_database_transaction,
     rehydrate_source_plan,
     require_active_source_plan,
 )
+from .lease_patience import lease_patience
 from .models import TranslationOperation, TranslationProject, TranslationSourcePlan
 
 OPERATION_STATES = frozenset(
@@ -541,6 +550,7 @@ def expire_stale_operation(
         current not in {"running", "cancel_requested"}
         or record.lease_expires_at is None
         or record.lease_expires_at > current_now
+        or (current == "running" and _waits_for_agents(record))
     ):
         return None
     # Snapshot the provably-exact MCP binding before the version-fenced CAS.
@@ -618,9 +628,49 @@ def expire_stale_operation(
             expected_queue_job_id=expected_queue_job_id,
             now=current_now,
         )
+    end_agent_run(record, expected_execution_id, target)
     db.session.flush()
     db.session.refresh(record)
     return record
+
+
+def _waits_for_agents(record: TranslationOperation) -> bool:
+    """Say whether an agent still has, or can still claim, a part of this work.
+
+    The answer continues the operation, however long it takes.
+    """
+
+    return passive_work_is_pending(
+        work_item_id=None,
+        queue_job_id=record.queue_job_id or "",
+        addon_id="translator",
+        owner_user_id=int(record.owner_user_id),
+        resource_kind="project",
+        resource_id=str(record.project_id),
+    )
+
+
+def end_agent_run(
+    record: TranslationOperation, execution_id: str, target: str
+) -> None:
+    """Close the agent run of an ended operation: nobody would use its answers."""
+
+    execution = db.session.get(McpExecution, execution_id) if execution_id else None
+    if (
+        execution is None
+        or execution.status not in MCP_ACTIVE_EXECUTION_STATUSES
+        or execution.owner_user_id != record.owner_user_id
+        or execution.addon_id != "translator"
+        or str(execution.resource_id) != str(record.project_id)
+        or not record.queue_job_id
+        or execution.queue_job_id != record.queue_job_id
+    ):
+        return
+    try:
+        transition_execution(execution, target)
+    except McpWorkError:
+        # Its own request changed it in this moment, and that one counts.
+        logger.info("The agent run %s ended by itself.", execution_id)
 
 
 def _clear_reaped_mcp_binding(
@@ -721,7 +771,11 @@ def reconcile_expired_active_operation(
             error_code="queue_delivery_lost",
         )
         return find_active_operation(project_id, owner_user_id=owner_user_id)
-    if active.lease_expires_at is None or active.lease_expires_at > current_now:
+    if (
+        active.lease_expires_at is None
+        or active.lease_expires_at > current_now
+        or lease_patience.waiting()
+    ):
         return active
     expire_stale_operation(active, now=current_now)
     return find_active_operation(project_id, owner_user_id=owner_user_id)
@@ -1468,12 +1522,24 @@ def _expired_lease_candidate_ids(*, now: datetime, limit: int) -> list[str]:
     """Return at most ``limit`` expired running/cancelling operation ids."""
 
     bounded = max(1, min(int(limit), OPERATION_MAINTENANCE_CANDIDATE_LIMIT))
+    # These stay as they are. Many of them would otherwise keep all others out.
+    waits_for_agents = (
+        select(McpWorkItem.id)
+        .join(McpExecution, McpExecution.id == McpWorkItem.execution_id)
+        .where(
+            *OPEN_PASSIVE_WORK,
+            McpExecution.addon_id == "translator",
+            McpExecution.queue_job_id == TranslationOperation.queue_job_id,
+        )
+        .exists()
+    )
     query = (
         select(TranslationOperation.id)
         .where(
             TranslationOperation.state.in_(("running", "cancel_requested")),
             TranslationOperation.lease_expires_at.is_not(None),
             TranslationOperation.lease_expires_at <= now,
+            or_(TranslationOperation.state == "cancel_requested", ~waits_for_agents),
         )
         .order_by(TranslationOperation.lease_expires_at.asc())
         .limit(bounded)
@@ -1481,6 +1547,14 @@ def _expired_lease_candidate_ids(*, now: datetime, limit: int) -> list[str]:
     with db.engine.connect() as connection:
         rows = connection.execute(query).all()
     return [str(row[0]) for row in rows if row and row[0]]
+
+
+def maintain_operation_leases(application: Any) -> None:
+    """Reap expired leases every minute, but not right after a start or a sleep."""
+
+    lease_patience.tick()
+    if not lease_patience.waiting():
+        reap_expired_operation_leases(application)
 
 
 def reap_expired_operation_leases(

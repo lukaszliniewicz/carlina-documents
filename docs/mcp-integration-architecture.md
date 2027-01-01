@@ -175,9 +175,12 @@ The root migration adds:
 
 Claims are filtered by owner and add-on scope. A claim may be restricted to one
 exact execution, and it uses a conditional update so that exactly one claimant
-wins. A release, renewal or submission must present the exact unexpired current
-lease token and fence. Expired work can be reclaimed, and stale claimants cannot
-publish. Cancellation first resolves the race between the authoritative product
+wins. A release, renewal or submission must present the exact current lease token
+and fence. Expired work can be claimed again. Until somebody does, its claimant
+may still renew the lease or submit the answer, so a long answer is not lost to a
+few minutes. Afterwards the old token is refused. Reading and releasing need an
+unexpired lease. A claim that waits for work stops when its client closes the
+connection, so no packet is leased to an agent that has gone. Cancellation first resolves the race between the authoritative product
 cancellation and the terminal state. It then atomically moves the execution and
 all unfinished work to a terminal state. Repeating an identical completed
 response is idempotent, while different late content is recorded and rejected.
@@ -452,6 +455,20 @@ checkpoint. Handlers decide this with `is_store_conflict`. The worker loop keeps
 its process and its claim when a status cannot be written, and repeats the record
 of a finished job for up to a minute. A tool call answers `database_busy` and can
 be repeated unchanged.
+
+A worker that crashes does not stop a run either. The web process looks at its
+worker pools every ten seconds (`supervise_workers`), replaces crashed workers and
+starts some when an add-on has jobs but no worker. It waits longer after every
+crash, up to ten minutes, and it leaves a pool alone that was stopped on purpose.
+A job stays with its worker until another one claims it, and the next start of the
+application frees what was left. The queue counts how many workers ended with a
+job. After three it is not run again: an agent extraction is suspended with
+`worker_lost` and can be resumed, and other jobs fail with a message that says so.
+
+Nor does a sleeping computer. After a sleep, workers first renew what they hold
+before others may take it over. The Translator waits six minutes before it ends
+operations whose lease lapsed, and it never ends one that waits for an agent. When
+it does end one, it closes its agent run too.
 
 `carlina_job_get` exposes recovery eligibility, the reason, the counts of
 preserved work and pages, and the next call. Use

@@ -24,7 +24,7 @@ import psutil
 from filelock import FileLock, Timeout
 
 _RECOVERABLE_RENDER_CODES = frozenset(
-    {"WorkerExited", "WorkerTimeout", "WorkerControlError", "PoolWaitTimeout"}
+    {"WorkerExited", "WorkerTimeout", "WorkerControlError"}
 )
 _RENDER_PHASES = frozenset(
     {
@@ -455,17 +455,13 @@ def _coordinate_cap(directory: Path, workers: int) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _acquire_admission(lock: FileLock, deadline: float, cancel) -> None:
+def _acquire_admission(lock: FileLock, cancel) -> None:
     while True:
         _check_cancel(cancel)
-        if time.monotonic() >= deadline:
-            raise RenderError("PoolWaitTimeout", phase="pool_wait")
         try:
             lock.acquire(timeout=0)
             return
         except Timeout:
-            if time.monotonic() >= deadline:
-                raise RenderError("PoolWaitTimeout", phase="pool_wait")
             time.sleep(0.1)
 
 
@@ -476,18 +472,23 @@ def _launch_one(
     stage: Path,
     settings: dict,
     cancel,
-    deadline: float,
     metrics: dict,
     *,
     wait_if_busy: bool,
     worker_script: Path,
 ):
+    """Start a renderer as soon as one of the shared slots is free.
+
+    Other books may need the slots for a long time. That is no failure, so the
+    time limit begins when this book has its slot.
+    """
+
     admission = FileLock(str(directory / "admission.lock"), timeout=0)
     started_wait = time.monotonic()
     startup = None
     attempt_count = 0
     while True:
-        _acquire_admission(admission, deadline, cancel)
+        _acquire_admission(admission, cancel)
         proc = None
         worker = None
         try:
@@ -503,6 +504,7 @@ def _launch_one(
             if slot is not None:
                 metrics["pool_wait_seconds"] += time.monotonic() - started_wait
                 startup = time.monotonic()
+                deadline = startup + config.timeout_seconds
                 slot_path = directory / f"slot-{slot}.lock"
                 while True:
                     proc = None
@@ -555,8 +557,6 @@ def _launch_one(
                 return None
         finally:
             admission.release()
-        if time.monotonic() >= deadline:
-            raise RenderError("PoolWaitTimeout", phase="pool_wait")
         _check_cancel(cancel)
         time.sleep(0.1)
     try:
@@ -705,28 +705,21 @@ def prepared_pages(
                 failure = None
                 try:
                     chunk = [_validate_request(item) for item in raw_chunk]
-                    deadline = time.monotonic() + config.timeout_seconds
                     for _ in range(min(config.workers, len(chunk))):
-                        try:
-                            worker = _launch_one(
-                                coordinate,
-                                config,
-                                Path(source_path),
-                                stage,
-                                settings,
-                                should_cancel,
-                                deadline,
-                                metrics,
-                                wait_if_busy=not workers,
-                                worker_script=worker_script,
-                            )
-                            if worker is None:
-                                break
-                            workers.append(worker)
-                        except RenderError as exc:
-                            if str(exc) == "PoolWaitTimeout" and workers:
-                                break
-                            raise
+                        worker = _launch_one(
+                            coordinate,
+                            config,
+                            Path(source_path),
+                            stage,
+                            settings,
+                            should_cancel,
+                            metrics,
+                            wait_if_busy=not workers,
+                            worker_script=worker_script,
+                        )
+                        if worker is None:
+                            break
+                        workers.append(worker)
                     while next_dispatch < min(len(workers), len(chunk)):
                         worker = workers[next_dispatch]
                         worker["pending"] = (next_dispatch, chunk[next_dispatch])

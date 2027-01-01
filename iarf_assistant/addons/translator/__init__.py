@@ -11,7 +11,7 @@ from iarf_assistant.extensions import db
 
 from .api_client import TranslatorClient
 from .embedding_reclaimer import reconcile_embedding_vector_tables
-from .operations import reap_expired_operation_leases
+from .operations import maintain_operation_leases
 from .routes import blueprint
 from .source_providers import resolve_capability_provider, resolve_source_provider
 
@@ -138,7 +138,7 @@ class TranslatorAddon(AddonBase):
         # is needed.  Jobs run in the web scheduler, never the worker pool,
         # and the existing worker-process guard above prevents recursion.
         scheduler.add_job(
-            reap_expired_operation_leases,
+            maintain_operation_leases,
             "date",
             run_date=datetime.now(UTC),
             args=[self.context.application],
@@ -148,7 +148,7 @@ class TranslatorAddon(AddonBase):
             coalesce=True,
         )
         scheduler.add_job(
-            reap_expired_operation_leases,
+            maintain_operation_leases,
             "interval",
             minutes=1,
             args=[self.context.application],

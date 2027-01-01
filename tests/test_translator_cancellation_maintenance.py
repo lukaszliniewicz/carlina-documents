@@ -8,6 +8,7 @@ registration behavior.
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from datetime import timedelta
 from importlib import import_module
@@ -643,9 +644,7 @@ def test_scheduler_registers_startup_and_periodic_with_stable_ids(app):
     context = SimpleNamespace(application=app, ensure_worker_pool=MagicMock())
     addon.context = context
     scheduler = MagicMock()
-    with patch(
-        f"{_translator_pkg.__name__}.is_worker_process", return_value=False
-    ):
+    with patch(f"{_translator_pkg.__name__}.is_worker_process", return_value=False):
         addon.on_register_jobs(scheduler)
     context.ensure_worker_pool.assert_called_once_with("worker.py", num_workers=3)
     registered = {call.kwargs["id"]: call for call in scheduler.add_job.call_args_list}
@@ -864,9 +863,7 @@ def test_cancelled_converge_rejects_wrong_delivery_and_keeps_terminal_duplicates
     done = ops.finish_operation(done, "completed", result={"ok": True})
     db.session.commit()
     ran = []
-    guarded_done = worker_module._guard_project_job(
-        lambda p, _q, _j: ran.append(True)
-    )
+    guarded_done = worker_module._guard_project_job(lambda p, _q, _j: ran.append(True))
     result = guarded_done(
         {"project_id": project.id, "operation_id": done.id, "user_id": owner.id},
         _queue(),
@@ -1021,9 +1018,7 @@ def test_maintenance_soft_budget_resumes_partial_work_next_tick(app, monkeypatch
 
     real_monotonic = _time.monotonic
     scripted = iter([0.0, 0.0, 0.0, 0.0, 19.0, 19.0, 19.0, 1000.0])
-    monkeypatch.setattr(
-        _time, "monotonic", lambda: next(scripted, real_monotonic())
-    )
+    monkeypatch.setattr(_time, "monotonic", lambda: next(scripted, real_monotonic()))
     real_retry = _db_utils.run_transaction_with_retry
     seen_timeouts = []
 
@@ -1228,9 +1223,9 @@ def test_cancelled_expiry_exact_mismatch_never_clears(app):
         is False
     )
     db.session.expire_all()
-    assert (
-        db.session.get(TranslationProject, project.id).settings or {}
-    ).get("mcp_execution_id") == "exec-new"
+    assert (db.session.get(TranslationProject, project.id).settings or {}).get(
+        "mcp_execution_id"
+    ) == "exec-new"
 
     # Sanity: the matching expected value does clear when no active remains.
     terminal = db.session.get(TranslationOperation, operation_id)
@@ -1448,3 +1443,199 @@ def test_cancelled_expiry_enables_new_usable_execution(app):
     db.session.commit()
     assert claimed.state == "running"
     assert claimed.queue_job_id == "job-resume-new"
+
+
+# --- Work that agents still hold, and leases that lapsed during a sleep ---
+
+
+def _passive_operation(app, key, *, packet=True):
+    """An operation whose agent run is bound to it, with a lapsed lease."""
+
+    from carlina.core.utc import utc_now_db as _now
+
+    jobs = import_module(f"{_ROOT}.core.mcp_jobs")
+    owner = _owner(f"{key}@example.test")
+    project = _project(owner, key)
+    execution = jobs.create_execution(
+        owner.id, "translator", "project", project.id, {}, mode="passive"
+    )
+    project.settings = {"execution_mode": "passive", "mcp_execution_id": execution.id}
+    operation = _operation(project, key)
+    operation = ops.claim_operation(operation.id, f"job-{key}")
+    jobs.bind_execution_queue_job(execution, f"job-{key}")
+    if packet:
+        jobs.get_or_create_work(execution.id, {"prompt": "one"})
+    operation.lease_expires_at = _now() - timedelta(hours=1)
+    db.session.commit()
+    return jobs, execution.id, operation.id
+
+
+def test_an_operation_that_waits_for_agents_is_not_reaped(app):
+    _jobs, execution_id, operation_id = _passive_operation(app, "parked")
+    assert ops.reap_expired_operation_leases(app).reaped == 0
+    operation = db.session.get(TranslationOperation, operation_id)
+    assert operation.state == "running"
+    assert (
+        ops.reconcile_expired_active_operation(
+            operation.project_id, operation.owner_user_id
+        )
+        is operation
+    )
+    assert db.session.get(app_models.McpExecution, execution_id).status == "queued"
+
+
+def test_a_reaped_operation_closes_its_agent_run(app):
+    _jobs, execution_id, operation_id = _passive_operation(
+        app, "abandoned", packet=False
+    )
+    assert ops.reap_expired_operation_leases(app).failed == 1
+    db.session.expire_all()
+    assert db.session.get(TranslationOperation, operation_id).state == "failed"
+    assert db.session.get(app_models.McpExecution, execution_id).status == "failed"
+
+
+def test_lapsed_leases_get_time_after_a_start_and_after_a_sleep(app, monkeypatch):
+    clock = SimpleNamespace(now=1000.0)
+    patience_module = import_module(f"{_translator}.lease_patience")
+    patience = patience_module.LeasePatience(clock=lambda: clock.now)
+    reaped = []
+    monkeypatch.setattr(ops, "lease_patience", patience)
+    monkeypatch.setattr(ops, "reap_expired_operation_leases", reaped.append)
+
+    def minutes(count):
+        for _ in range(count):
+            clock.now += 60
+            ops.maintain_operation_leases(app)
+        return len(reaped)
+
+    assert not patience.waiting()  # A process without the scheduler never waits.
+    assert minutes(6) == 0
+    assert minutes(3) == 3
+    clock.now += 3600
+    assert patience.waiting()  # Also before the scheduler runs again.
+    assert minutes(6) == 3
+    assert minutes(1) == 4
+    # Somebody paused the scheduled job: lapsed leases do not wait for it forever.
+    for minute in range(1, 30):
+        clock.now += 60
+        assert patience.waiting() is (4 <= minute < 10)
+
+
+def test_a_request_does_not_reap_while_workers_come_back(app, monkeypatch):
+    from carlina.core.utc import utc_now_db as _now
+
+    project = _project(_owner("woken@example.test"), "Woken")
+    operation = ops.claim_operation(_operation(project, "woken").id, "job-woken")
+    operation.lease_expires_at = _now() - timedelta(seconds=1)
+    db.session.commit()
+    monkeypatch.setattr(ops, "lease_patience", SimpleNamespace(waiting=lambda: True))
+    assert (
+        ops.reconcile_expired_active_operation(project.id, project.user_id) is operation
+    )
+    monkeypatch.setattr(ops, "lease_patience", SimpleNamespace(waiting=lambda: False))
+    assert ops.reconcile_expired_active_operation(project.id, project.user_id) is None
+
+
+def test_a_job_that_ended_its_workers_says_so_at_the_project(app):
+    task_queue = import_module(f"{_ROOT}.core.task_queue")
+    _jobs, execution_id, operation_id = _passive_operation(app, "lost")
+    operation = db.session.get(TranslationOperation, operation_id)
+    payload = {"operation_id": operation_id, "user_id": operation.owner_user_id}
+    give_up = worker_module.worker._lost_job
+    error = task_queue.WorkerLostError()
+
+    give_up("translate_document_blocks", payload, _queue(), "another-job", error)
+    assert db.session.get(TranslationOperation, operation_id).state == "running"
+
+    give_up("translate_document_blocks", payload, _queue(), "job-lost", error)
+    db.session.expire_all()
+    operation = db.session.get(TranslationOperation, operation_id)
+    assert (operation.state, operation.error_code) == ("failed", "worker_lost")
+    assert "worker process ended" in operation.message
+    assert db.session.get(app_models.McpExecution, execution_id).status == "failed"
+
+
+def test_a_lost_job_leaves_the_run_that_follows_it_alone(app, monkeypatch):
+    task_queue = import_module(f"{_ROOT}.core.task_queue")
+    _jobs, execution_id, operation_id = _passive_operation(app, "followed")
+    operation = db.session.get(TranslationOperation, operation_id)
+    payload = {"operation_id": operation_id, "user_id": operation.owner_user_id}
+    project_id = operation.project_id
+    real = worker_module.run_transaction_with_retry
+
+    def after_a_new_run(session, persist, **options):
+        ended = session.get(TranslationOperation, operation_id)
+        ops.finish_operation(ended, "failed", message="Ended elsewhere.")
+        project = session.get(TranslationProject, project_id)
+        project.settings = {
+            **(project.settings or {}),
+            "mcp_execution_id": "the-next-run",
+            "execution_mode": "passive",
+        }
+        session.commit()
+        return real(session, persist, **options)
+
+    monkeypatch.setattr(worker_module, "run_transaction_with_retry", after_a_new_run)
+    worker_module.worker._lost_job(
+        "translate_document_blocks",
+        payload,
+        _queue(),
+        "job-followed",
+        task_queue.WorkerLostError(),
+    )
+    db.session.expire_all()
+    settings = db.session.get(TranslationProject, project_id).settings
+    assert settings["mcp_execution_id"] == "the-next-run"
+    assert settings["execution_mode"] == "passive"
+
+
+def test_a_lost_job_that_was_being_cancelled_ends_as_cancelled(app):
+    task_queue = import_module(f"{_ROOT}.core.task_queue")
+    _jobs, execution_id, operation_id = _passive_operation(app, "stopped")
+    operation = ops.request_cancellation(
+        db.session.get(TranslationOperation, operation_id)
+    )
+    db.session.commit()
+    worker_module.worker._lost_job(
+        "translate_document_blocks",
+        {"operation_id": operation_id, "user_id": operation.owner_user_id},
+        _queue(),
+        "job-stopped",
+        task_queue.WorkerLostError(),
+    )
+    db.session.expire_all()
+    assert db.session.get(TranslationOperation, operation_id).state == "cancelled"
+    assert db.session.get(app_models.McpExecution, execution_id).status == "cancelled"
+
+
+def test_a_lost_job_waits_for_a_busy_database(app, monkeypatch):
+    task_queue = import_module(f"{_ROOT}.core.task_queue")
+    _jobs, execution_id, operation_id = _passive_operation(app, "busy")
+    operation = db.session.get(TranslationOperation, operation_id)
+    payload = {"operation_id": operation_id, "user_id": operation.owner_user_id}
+
+    def locked(*_arguments, **_options):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(worker_module, "run_transaction_with_retry", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        worker_module.worker._lost_job(
+            "translate_document_blocks",
+            payload,
+            _queue(),
+            "job-busy",
+            task_queue.WorkerLostError(),
+        )
+    db.session.expire_all()
+    assert db.session.get(app_models.McpExecution, execution_id).status == "queued"
+
+
+def test_operations_that_wait_for_agents_do_not_keep_others_from_ending(app):
+    from carlina.core.utc import utc_now_db as _now
+
+    _passive_operation(app, "waiting")
+    project = _project(_owner("ending@example.test"), "Ending")
+    operation = ops.claim_operation(_operation(project, "ending").id, "job-ending")
+    operation.lease_expires_at = _now() - timedelta(seconds=1)
+    db.session.commit()
+    assert ops._expired_lease_candidate_ids(now=_now(), limit=1) == [operation.id]

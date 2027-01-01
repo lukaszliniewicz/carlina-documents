@@ -263,10 +263,11 @@ source repair affects only later snapshot capture.
 
 Passive Translator claims and renewals without an explicit lease duration use a
 30-60 minute allowance, based on frozen output-token allowances and bounded by
-the existing one-hour maximum. Other products keep five-minute defaults.
-Explicit requests of 30-3600 seconds override the policy, and an implicit
-renewal never shortens a longer existing lease. Token, owner, version, expiry
-and cancellation fences remain mandatory.
+the existing one-hour maximum. Document packets use 15-60 minutes, two for each
+page image; other products keep five-minute defaults. Explicit requests of
+30-3600 seconds override the policy, and an implicit renewal never shortens a
+longer existing lease. Token, owner, version and cancellation fences remain
+mandatory, and a lapsed lease ends when somebody else claims the work.
 
 A work submission's `status=accepted` is an acceptance receipt, not a target
 commit. `receipt_state=schema_validated` and `product_commit_confirmed=false`

@@ -41,6 +41,7 @@ from .executor_profile import (
     ExecutorProfileInput,
     require_executor_profile,
 )
+from .mcp_client_presence import ClientPresence, client_has_left
 from .mcp_work_projection import (
     DEFAULT_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
@@ -1404,7 +1405,7 @@ def _register_job_tools(server, app: Flask) -> None:
 
         try:
             return await _in_app(app, run)
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
     @server.tool(
@@ -1457,7 +1458,7 @@ def _register_job_tools(server, app: Flask) -> None:
 
         try:
             return await _in_app(app, run)
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
     @server.tool(
@@ -1536,7 +1537,7 @@ def _register_job_tools(server, app: Flask) -> None:
 
         try:
             return await _in_app(app, run)
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
     @server.tool(
@@ -1545,8 +1546,9 @@ def _register_job_tools(server, app: Flask) -> None:
             "Atomically lease the oldest pending passive model-completion packet, "
             "for one required exact execution_id; cross-execution leasing is not allowed. "
             "Supports wait_seconds for long-polling until work is ready. "
-            "Omit lease_seconds for packet-aware defaults: Translator receives 30-60 minutes; "
-            "other products retain five minutes. Explicit durations from 30 to 3600 seconds override this. "
+            "Omit lease_seconds for packet-aware defaults: Translator receives 30-60 minutes, "
+            "document packets 15-60 minutes by their number of page images, other products five minutes. "
+            "Explicit durations from 30 to 3600 seconds override this. "
             "Images arrive as native content blocks. request.response_format is the output schema. "
             "For PDF vision work, the executing model must read those images and author the extraction directly; "
             "text-layer/OCR/helper-generated drafts require explicit user permission, even with later visual review. "
@@ -1624,6 +1626,9 @@ def _register_job_tools(server, app: Flask) -> None:
 
         deadline = time.monotonic() + timeout
         while True:
+            if await client_has_left():
+                # Nobody would receive the packet, and it would stay leased.
+                return _no_work_result(normalized_execution_id, "unknown")
             try:
                 claim, status = await _in_app(app, run)
                 if claim is None:
@@ -1725,12 +1730,12 @@ def _register_job_tools(server, app: Flask) -> None:
 
         try:
             return await _in_app(app, run)
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
     @server.tool(
         name="carlina_work_renew",
-        description="Renew the exact current passive-work lease before it expires.",
+        description="Renew the exact current passive-work lease, best before it expires. A lapsed lease can still be renewed while nobody else has claimed the work.",
     )
     async def work_renew(
         work_item_id: str,
@@ -1754,7 +1759,7 @@ def _register_job_tools(server, app: Flask) -> None:
             if isinstance(renewal, Mapping):
                 return dict(renewal)
             raise TypeError("The renewed MCP work projection is invalid.")
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
     @server.tool(
@@ -1800,7 +1805,7 @@ def _register_job_tools(server, app: Flask) -> None:
             if not include_response:
                 result.pop("response", None)
             return result
-        except BaseException as exc:
+        except Exception as exc:
             raise _tool_failure(exc) from exc
 
 
@@ -2383,7 +2388,7 @@ def create_mcp_application(app: Flask, *, host: str, port: int):
             "carlina_job_get and continue until its terminal outcome."
         )
 
-    return server.streamable_http_app(
+    application = server.streamable_http_app(
         streamable_http_path="/mcp",
         json_response=True,
         # Modern 2026-07-28 requests are sessionless regardless. Keeping the
@@ -2393,6 +2398,8 @@ def create_mcp_application(app: Flask, *, host: str, port: int):
         max_request_body_size=16 * 1024 * 1024,
         host=host,
     )
+    application.add_middleware(ClientPresence)
+    return application
 
 
 __all__ = [

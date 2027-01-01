@@ -750,8 +750,9 @@ data directory. Each child opens its own document and calls MuPDF on its main
 thread. Child-held OS file locks enforce the quota across book jobs and release
 it on exit. Linux children arm an OS parent-death signal, and a parent-identity
 check closes the startup race. Other platforms use control-pipe EOF, and a native
-call holding the GIL can delay that fallback until it returns. Admission is
-cancellable, and startup and page work have deadlines. A failed worker produces
+call holding the GIL can delay that fallback until it returns. Startup and page
+work have deadlines. Waiting for a free slot has none, because other books may
+render for a long time, but it can be cancelled. A failed worker produces
 an error instead of falling back to uncapped rendering. A conflicting worker
 limit is rejected while any old slot remains active.
 

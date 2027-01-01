@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 
 from carlina.runtime_environment import mark_worker_environment
 from iarf_assistant.core.app_paths import resolve_app_paths
@@ -36,10 +37,16 @@ def build_worker_node(
     )
 
 
+def _leave(_signal_number: int, _frame: object) -> None:
+    raise SystemExit(128 + signal.SIGTERM)
+
+
 def run_worker_node(worker: WorkerNode) -> None:
     """Create the Flask application explicitly and run one worker node."""
 
     mark_worker_environment(os.environ, addon_id=worker.addon_id)
+    # An ordinary exit gives the job back, so that the next worker has it at once.
+    signal.signal(signal.SIGTERM, _leave)
 
     from iarf_assistant.app import create_app
 

@@ -2041,6 +2041,11 @@ def start_main(argv: list[str] | None = None) -> int:
                     + "; ".join(details)
                     + "."
                 )
+            if not skipped_reason and server_runtime_role != RUNTIME_ROLE_WEB:
+                from iarf_assistant.core.task_queue import free_claimed_jobs
+
+                if freed := free_claimed_jobs(paths.instance_dir):
+                    print(f"Freed {freed} job(s) that an earlier run had begun.")
             bootstrap_timings_ms["orphan_worker_cleanup"] = round(
                 (time.perf_counter() - phase_started_at) * 1000,
                 3,

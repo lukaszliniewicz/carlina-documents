@@ -68,6 +68,7 @@ from . import scholarly_review
 from .source_providers import resolve_capability_provider
 from .text_left_out import text_left_out
 from iarf_assistant.addons.translator.operations import (
+    ACTIVE_OPERATION_STATES,
     TranslationOperationCancellation,
     TranslationOperationConflict,
     TranslationOperationNotRunnable,
@@ -75,6 +76,7 @@ from iarf_assistant.addons.translator.operations import (
     acknowledge_same_delivery_cancellation,
     claim_operation,
     canonical_request_fingerprint,
+    end_agent_run,
     finish_operation,
     get_operation,
     raise_if_cancellation_requested,
@@ -265,30 +267,65 @@ def _clear_mcp_execution_binding(project_id: str) -> None:
     flag_modified(project, "settings")
 
 
+def _record_operation_failure(
+    operation, exc: Exception, *, execution_id: str = ""
+) -> None:
+    """End an operation, and the agent run that is given, in one transaction.
+
+    If it has ended already, the project may have a new run by now.
+    """
+
+    message, code = operation_failure(exc)
+    operation_model, operation_id = type(operation), operation.id
+
+    def persist(session) -> None:
+        current = session.get(operation_model, operation_id, populate_existing=True)
+        if current is None or current.state not in ACTIVE_OPERATION_STATES:
+            return
+        ended = finish_operation(
+            current,
+            "failed",
+            message=message,
+            error_code=code,
+            error_detail=_safe_error(exc),
+        )
+        _clear_mcp_execution_binding(current.project_id)
+        end_agent_run(current, execution_id, str(ended.state))
+
+    run_transaction_with_retry(
+        db.session, persist, operation_name="translator_operation_failure"
+    )
+
+
 def _publish_operation_failure(operation, task_queue, job_id: str, exc: Exception):
-    public_message, public_code = operation_failure(exc)
     if operation is not None:
-        operation_model, operation_id = type(operation), operation.id
-
-        def persist(session) -> None:
-            current = session.get(operation_model, operation_id)
-            finish_operation(
-                current,
-                "failed",
-                message=public_message,
-                error_code=public_code,
-                error_detail=_safe_error(exc),
-            )
-            _clear_mcp_execution_binding(current.project_id)
-
         try:
-            run_transaction_with_retry(
-                db.session, persist, operation_name="translator_operation_failure"
-            )
+            _record_operation_failure(operation, exc)
         except Exception:
             db.session.rollback()
             logger.exception("Unable to persist translator operation failure")
+    public_message, _code = operation_failure(exc)
     task_queue.set_status(job_id, {"status": "failed", "message": public_message})
+
+
+@worker.on_lost_job
+def give_up_operation(
+    _task_name: str, payload: dict, task_queue, job_id: str, error: Exception
+) -> None:
+    """Say at the project itself that its job ended one worker after the other."""
+
+    operation = get_operation(
+        str(payload.get("operation_id") or ""), owner_user_id=payload.get("user_id")
+    )
+    if (
+        operation is not None
+        and operation.queue_job_id == job_id
+        and operation.state in ACTIVE_OPERATION_STATES
+    ):
+        project = db.session.get(TranslationProject, operation.project_id)
+        settings = project.settings if project is not None else None
+        execution_id = str((settings or {}).get("mcp_execution_id") or "")
+        _record_operation_failure(operation, error, execution_id=execution_id)
 
 
 def _queue_cancelled(task_queue, job_id: str) -> bool:

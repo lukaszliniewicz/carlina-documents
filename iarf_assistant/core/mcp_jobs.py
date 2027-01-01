@@ -123,9 +123,17 @@ _BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _CLAIM_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
+# Packets that an agent still has or can claim, joined with their runs.
+OPEN_PASSIVE_WORK = (
+    McpWorkItem.state.in_(("pending", "leased")),
+    McpExecution.mode == "passive",
+    McpExecution.status.in_(MCP_ACTIVE_EXECUTION_STATUSES),
+)
+
+
 def passive_work_is_pending(
     *,
-    work_item_id: str,
+    work_item_id: str | None,
     queue_job_id: str,
     addon_id: str,
     owner_user_id: int,
@@ -133,6 +141,8 @@ def passive_work_is_pending(
     resource_id: str,
 ) -> bool:
     """Read an exact queue suspension hint without loading encrypted packets.
+
+    Without a ``work_item_id``, any open packet of this delivery counts.
 
     This is an optimization for sequential workers, not an authorization or
     completion receipt. Missing, completed, cancelled or mismatched hints fall
@@ -147,23 +157,22 @@ def passive_work_is_pending(
         or addon_id not in MCP_ADDON_IDS
         or any(
             not isinstance(value, str) or not value
-            for value in (work_item_id, queue_job_id, resource_kind, resource_id)
+            for value in (queue_job_id, resource_kind, resource_id)
         )
+        or not (work_item_id is None or (isinstance(work_item_id, str) and work_item_id))
     ):
         return False
     query = (
         select(McpWorkItem.id)
         .join(McpExecution, McpExecution.id == McpWorkItem.execution_id)
         .where(
-            McpWorkItem.id == work_item_id,
-            McpWorkItem.state.in_(("pending", "leased")),
+            *([McpWorkItem.id == work_item_id] if work_item_id is not None else []),
+            *OPEN_PASSIVE_WORK,
             McpExecution.queue_job_id == queue_job_id,
             McpExecution.owner_user_id == owner_user_id,
             McpExecution.addon_id == addon_id,
             McpExecution.resource_kind == resource_kind,
             McpExecution.resource_id == resource_id,
-            McpExecution.mode == "passive",
-            McpExecution.status.in_(MCP_ACTIVE_EXECUTION_STATUSES),
         )
         .limit(1)
     )
@@ -570,10 +579,13 @@ def _validate_lease_seconds(value: Any) -> int:
 def _packet_lease_seconds(addon_id: str, request: Any) -> int:
     """Conservative external-generation allowance, not a runtime prediction.
 
-    Preserve the historical five-minute default for other products. Translation
-    packets get 30-60 minutes according to their frozen output allowance. An
-    explicit client duration always overrides this policy.
+    Document packets get two minutes for each page image, and between 15 and 60
+    minutes. Translation packets get 30-60 minutes according to their frozen
+    output allowance, other products five minutes. An explicit client duration
+    always overrides this policy.
     """
+    if addon_id == "doc_processor":
+        return min(MAX_LEASE_SECONDS, max(900, 120 * _image_count(request)))
     if addon_id != "translator":
         return 300
     parameters = request.get("parameters", {}) if isinstance(request, dict) else {}
@@ -582,6 +594,14 @@ def _packet_lease_seconds(addon_id: str, request: Any) -> int:
     budgets = [parameters.get(name) for name in ("max_tokens", "max_output_tokens", "max_completion_tokens")]
     output_tokens = max((value for value in budgets if type(value) is int and value > 0), default=0)
     return min(MAX_LEASE_SECONDS, max(1800, 300 + (output_tokens + 7) // 8))
+
+
+def _image_count(value: Any) -> int:
+    if isinstance(value, dict):
+        if value.get("type") == "image_url":
+            return 1
+        return sum(_image_count(item) for item in value.values())
+    return sum(_image_count(item) for item in value) if isinstance(value, list) else 0
 
 
 def _validate_worker_id(value: Any) -> str:
@@ -2341,7 +2361,7 @@ def get_leased_work(principal: McpPrincipal, work_item_id: str, lease_token: str
         record.state != "leased" or record.lease_token != token
         or record.lease_expires_at is None or record.lease_expires_at <= utc_now_db()
     ):
-        raise McpWorkError("stale_lease", "The MCP work lease is stale or expired.", status_code=409, retryable=True)
+        raise McpWorkError("stale_lease", "The MCP work lease is stale or expired. Renew it, or claim the work again.", status_code=409, retryable=True)
     return _claim_payload(
         record, execution, worker_id=str(record.lease_owner), lease_token=token,
         lease_seconds=0, existing_lease=True,
@@ -2638,7 +2658,10 @@ def renew_work(
     *,
     lease_seconds: int | None = None,
 ) -> dict[str, Any]:
-    """Extend a current lease using a token and version fence."""
+    """Extend a lease using a token and version fence.
+
+    A lapsed lease can be renewed as long as nobody else has claimed the work.
+    """
 
     authority = _require_principal(principal)
     requested_duration = None if lease_seconds is None else _validate_lease_seconds(lease_seconds)
@@ -2661,7 +2684,6 @@ def renew_work(
             McpWorkItem.execution_id.in_(_active_execution_ids(execution.id)),
             McpWorkItem.state == "leased",
             McpWorkItem.lease_token == token,
-            McpWorkItem.lease_expires_at > now,
             McpWorkItem.version == record.version,
         )
         .values(
@@ -3569,12 +3591,19 @@ def submit_work(
                 McpExecution.owner_user_id == authority.owner_user_id,
             ).first()
 
-    def active_lease(snapshot) -> bool:
+    def held_lease(snapshot) -> bool:
+        """Nobody else claimed the work, even if the time of the lease is over."""
+
         return bool(
             snapshot is not None
             and snapshot.execution_status in MCP_ACTIVE_EXECUTION_STATUSES
             and snapshot.work_state == "leased"
             and snapshot.token == lease_token
+        )
+
+    def active_lease(snapshot) -> bool:
+        return (
+            held_lease(snapshot)
             and isinstance(snapshot.expires_at, datetime)
             and snapshot.expires_at > utc_now_db()
         )
@@ -3609,7 +3638,7 @@ def submit_work(
             "execution_terminal": "The execution is no longer active.",
             "lease_required": "An active lease is required.",
             "invalid_lease_token": "The lease token is invalid.",
-            "stale_lease": "The work lease is stale or expired.",
+            "stale_lease": "This lease no longer holds the work. Claim the work again if it is still open.",
             "invalid_response": "The assistant completion is invalid.",
             "invalid_json_schema_response": "The completion does not satisfy its JSON schema.",
             "invalid_json_object_response": "The completion does not satisfy its JSON object response contract.",
@@ -3665,8 +3694,7 @@ def submit_work(
         token = _validate_lease_token(lease_token)
     except McpWorkError as exc:
         return reject(exc.code)
-    now = utc_now_db()
-    if record.lease_token != token or record.lease_expires_at is None or record.lease_expires_at <= now:
+    if record.lease_token != token:
         return reject("stale_lease")
     try:
         normalized = validate_response(response_payload, record.request_json)
@@ -3686,11 +3714,9 @@ def submit_work(
         result["validation_stage"] = "packet_preflight"
         return result
     now = utc_now_db()
-    if record.lease_expires_at <= now:
-        return reject("stale_lease")
     if dry_run:
         snapshot = lease_snapshot()
-        if not active_lease(snapshot) or snapshot.work_version != record.version:
+        if snapshot is None or not held_lease(snapshot) or snapshot.work_version != record.version:
             return reject("stale_lease")
         return _submission_result(
             work_item_id=str(record.id),
@@ -3706,7 +3732,6 @@ def submit_work(
             McpWorkItem.execution_id.in_(_active_execution_ids(execution.id)),
             McpWorkItem.state == "leased",
             McpWorkItem.lease_token == token,
-            McpWorkItem.lease_expires_at > now,
             McpWorkItem.version == record.version,
         )
         .values(

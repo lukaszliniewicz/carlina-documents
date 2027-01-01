@@ -27,7 +27,7 @@ MAX_QUEUE_NAME_CHARS = 128
 MAX_ENQUEUE_JOB_ID_CHARS = 128
 MAX_LEASE_EXPIRY_SECONDS = 24 * 60 * 60
 # Raise it with every change of the tables, so that existing files are updated.
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SAFE_ENQUEUE_JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 
 
@@ -237,7 +237,8 @@ class JsonSQLiteStore:
                     queue_name TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    available_at REAL NOT NULL DEFAULT 0
+                    available_at REAL NOT NULL DEFAULT 0,
+                    deliveries INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -265,6 +266,13 @@ class JsonSQLiteStore:
                     UPDATE json_queue_entries
                     SET available_at = 0
                     WHERE available_at IS NULL
+                    """
+                )
+            if "deliveries" not in queue_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE json_queue_entries
+                    ADD COLUMN deliveries INTEGER NOT NULL DEFAULT 0
                     """
                 )
             connection.execute(
@@ -1117,17 +1125,23 @@ class JsonSQLiteQueue:
         # job failure, but can never execute code or wedge every later job.
         return _decode_json(row[1])
 
-    def claim(self, *, lease_seconds: float) -> tuple[str, Any]:
-        """Lease and return the oldest available entry without deleting it."""
+    def claim(
+        self, *, lease_seconds: float, take_over: bool = True
+    ) -> tuple[str, Any]:
+        """Lease and return the oldest available entry without deleting it.
+
+        Without ``take_over``, an entry stays with the worker whose lease ran out.
+        """
 
         lease = _lease_expiry_seconds(lease_seconds)
         now = time.time()
         token = str(uuid.uuid4())
         with self.cache._write_transaction() as connection:
-            connection.execute(
-                "DELETE FROM json_queue_claims WHERE expires_at <= ?",
-                (now,),
-            )
+            if take_over:
+                connection.execute(
+                    "DELETE FROM json_queue_claims WHERE expires_at <= ?",
+                    (now,),
+                )
             while True:
                 row = connection.execute(
                     """
@@ -1164,7 +1178,63 @@ class JsonSQLiteQueue:
                     """,
                     (self.name, row[0], token, now, now + lease),
                 )
+                connection.execute(
+                    """
+                    UPDATE json_queue_entries
+                    SET deliveries = deliveries + 1
+                    WHERE id = ?
+                    """,
+                    (row[0],),
+                )
                 return token, value
+
+    def deliveries(self, claim_token: str) -> int:
+        """Say how often the claimed entry was handed out and never answered for.
+
+        A worker that defers, returns or finishes a job answers for it. What stays
+        is the number of workers that ended while they had it, and this one.
+        """
+
+        with self.cache._lock:
+            row = self.cache._require_open().execute(
+                """
+                SELECT entry.deliveries
+                FROM json_queue_claims AS claim
+                JOIN json_queue_entries AS entry ON entry.id = claim.entry_id
+                WHERE claim.queue_name = ? AND claim.claim_token = ?
+                """,
+                (self.name, claim_token),
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
+    def has_entries(self) -> bool:
+        """Say whether any work is queued, waiting or claimed."""
+
+        with self.cache._lock:
+            row = self.cache._require_open().execute(
+                "SELECT 1 FROM json_queue_entries WHERE queue_name = ? LIMIT 1",
+                (self.name,),
+            ).fetchone()
+        return row is not None
+
+    def forget_claims(self) -> int:
+        """Free all claimed work. Only for a start, when no worker can be alive."""
+
+        with self.cache._write_transaction() as connection:
+            connection.execute(
+                """
+                UPDATE json_queue_entries
+                SET deliveries = 0
+                WHERE queue_name = ? AND id IN (
+                    SELECT entry_id FROM json_queue_claims WHERE queue_name = ?
+                )
+                """,
+                (self.name, self.name),
+            )
+            return connection.execute(
+                "DELETE FROM json_queue_claims WHERE queue_name = ?",
+                (self.name,),
+            ).rowcount
 
     def defer(self, claim_token: str, delay_seconds: float) -> bool:
         """Atomically schedule an owned delivery for a later retry."""
@@ -1181,16 +1251,16 @@ class JsonSQLiteQueue:
                 """
                 SELECT entry_id
                 FROM json_queue_claims
-                WHERE queue_name = ? AND claim_token = ? AND expires_at > ?
+                WHERE queue_name = ? AND claim_token = ?
                 """,
-                (self.name, token, now),
+                (self.name, token),
             ).fetchone()
             if row is None:
                 return False
             cursor = connection.execute(
                 """
                 UPDATE json_queue_entries
-                SET available_at = ?
+                SET available_at = ?, deliveries = 0
                 WHERE id = ? AND queue_name = ?
                 """,
                 (now + delay, row[0], self.name),
@@ -1228,7 +1298,12 @@ class JsonSQLiteQueue:
         return cursor.rowcount > 0
 
     def renew_claim(self, claim_token: str, *, lease_seconds: float) -> bool:
-        """Extend a still-owned, unexpired claim."""
+        """Extend a claim that nobody else has taken over.
+
+        The time of a claim may pass while the computer sleeps. It then still
+        belongs to its worker until another one claims the entry, which replaces
+        the token.
+        """
 
         token = _bounded_text(
             claim_token,
@@ -1242,9 +1317,9 @@ class JsonSQLiteQueue:
                 """
                 UPDATE json_queue_claims
                 SET expires_at = ?
-                WHERE queue_name = ? AND claim_token = ? AND expires_at > ?
+                WHERE queue_name = ? AND claim_token = ?
                 """,
-                (now + lease, self.name, token, now),
+                (now + lease, self.name, token),
             )
         return cursor.rowcount == 1
 
@@ -1257,14 +1332,13 @@ class JsonSQLiteQueue:
             maximum=MAX_KEY_CHARS,
         )
         with self.cache._write_transaction() as connection:
-            now = time.time()
             row = connection.execute(
                 """
                 SELECT entry_id
                 FROM json_queue_claims
-                WHERE queue_name = ? AND claim_token = ? AND expires_at > ?
+                WHERE queue_name = ? AND claim_token = ?
                 """,
-                (self.name, token, now),
+                (self.name, token),
             ).fetchone()
             if row is None:
                 return False
@@ -1295,6 +1369,17 @@ class JsonSQLiteQueue:
             maximum=MAX_KEY_CHARS,
         )
         with self.cache._write_transaction() as connection:
+            connection.execute(
+                """
+                UPDATE json_queue_entries
+                SET deliveries = 0
+                WHERE queue_name = ? AND id IN (
+                    SELECT entry_id FROM json_queue_claims
+                    WHERE queue_name = ? AND claim_token = ?
+                )
+                """,
+                (self.name, self.name, token),
+            )
             cursor = connection.execute(
                 """
                 DELETE FROM json_queue_claims

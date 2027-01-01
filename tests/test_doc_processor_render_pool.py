@@ -122,7 +122,6 @@ def test_render_error_preserves_code_and_uses_recoverable_allowlist():
         "WorkerExited",
         "WorkerTimeout",
         "WorkerControlError",
-        "PoolWaitTimeout",
     }
     for code in recoverable_codes:
         error = RenderError(code)

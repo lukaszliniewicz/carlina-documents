@@ -485,7 +485,7 @@ def test_prepared_metadata_survives_a_locked_database(tmp_path, monkeypatch):
 
 
 def test_a_busy_renderer_pauses_the_preparation(tmp_path, monkeypatch):
-    _busy_once(monkeypatch, _render.RenderError("PoolWaitTimeout", phase="pool_wait"))
+    _busy_once(monkeypatch, _render.RenderError("WorkerTimeout", phase="worker_ready"))
     with passive_run(
         tmp_path, pages=2, batches=[(1, 2)], pdf_options={"metadata_prepass": True}
     ) as run:

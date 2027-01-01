@@ -2781,6 +2781,41 @@ def resume_pdf_parsing(payload: dict, task_queue, job_id: str):
         raise
 
 
+@worker.on_lost_job
+def give_up_document(
+    _task_name: str, payload: dict, task_queue, job_id: str, error: Exception
+) -> None:
+    """Say at the book itself that its job ended one worker after the other."""
+
+    from .execution_recovery import suspend_execution
+
+    document_id = str(payload.get("document_id") or "")
+    if suspend_execution(
+        document_id,
+        str(payload.get("mcp_execution_id") or ""),
+        job_id,
+        {"error_code": "worker_lost"},
+    ):
+        _sync_project_entry(payload, "paused", task_queue)
+    elif _mark_document_error(document_id, error, payload=payload, job_id=job_id):
+        _sync_project_entry(payload, "error", task_queue, error)
+    elif state := _ended_for_project(document_id, payload, job_id):
+        _sync_project_entry(payload, state, task_queue, error)
+
+
+def _ended_for_project(document_id: str, payload: dict, job_id: str) -> str | None:
+    """Say what a project still has to learn from an attempt that got half-way."""
+
+    from .models import ProjectRunDocument
+
+    entry_id = payload.get("project_run_document_id")
+    entry = db.session.get(ProjectRunDocument, entry_id) if entry_id else None
+    document = db.session.get(ProcessedDocument, document_id)
+    if entry is None or document is None or entry.job_id not in {None, job_id}:
+        return None
+    return {"suspended": "paused", "error": "error"}.get(document.status)
+
+
 @worker.handler("recover_document")
 def recover_document(payload: dict, task_queue, job_id: str):
     """Cut out the pictures of a recovered book, then store it as a document."""

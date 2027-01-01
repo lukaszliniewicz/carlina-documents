@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 import time as time_module
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -1416,6 +1417,13 @@ def test_expired_lease_is_fenced_and_can_be_reclaimed(app):
         with pytest.raises(McpWorkError) as release_error:
             release_work(principal, work.work_item_id, first.lease_token)
         assert release_error.value.code == "stale_lease"
+        # Nobody else has the work yet, so its claimant can still go on.
+        renewed = renew_work(principal, work.work_item_id, first.lease_token)
+        assert datetime.fromisoformat(renewed["lease_expires_at"]) > datetime.now(UTC)
+        db.session.query(McpWorkItem).filter_by(id=work.work_item_id).update(
+            {"lease_expires_at": datetime(2000, 1, 1, tzinfo=UTC)}, synchronize_session=False
+        )
+        db.session.commit()
         second = claim_next_work(
             principal,
             "worker-b",
@@ -1427,6 +1435,26 @@ def test_expired_lease_is_fenced_and_can_be_reclaimed(app):
         with pytest.raises(McpWorkError) as error:
             renew_work(principal, work.work_item_id, first.lease_token)
         assert error.value.code == "stale_lease"
+        late = submit_work(principal, work.work_item_id, first.lease_token, {"content": "late"})
+        assert (late["status"], late["error_code"]) == ("rejected", "stale_lease")
+
+
+def test_answer_after_the_lease_is_accepted_while_nobody_else_claimed_the_work(app):
+    with app.app_context():
+        execution = _execution()
+        work = get_or_create_work(execution.id, {"prompt": "one"})
+        _, principal = _principal(app)
+        claim = claim_next_work(principal, "worker", execution_id=execution.id)
+        db.session.query(McpWorkItem).filter_by(id=work.work_item_id).update(
+            {"lease_expires_at": datetime(2000, 1, 1, tzinfo=UTC)}, synchronize_session=False
+        )
+        db.session.commit()
+        checked = submit_work(
+            principal, work.work_item_id, claim.lease_token, {"content": "done"}, dry_run=True
+        )
+        assert checked["status"] == "valid"
+        result = submit_work(principal, work.work_item_id, claim.lease_token, {"content": "done"})
+        assert result["status"] == "accepted"
 
 
 def test_cancel_execution_fences_pending_and_leased_work(app):
@@ -2411,7 +2439,7 @@ def test_submission_feedback_does_not_advertise_another_workers_lease(app, dry_r
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_lease_expiring_during_validation_cannot_accept_output(app, monkeypatch, dry_run):
+def test_lease_that_lapses_during_validation_still_counts(app, monkeypatch, dry_run):
     with app.app_context():
         execution = _execution()
         work = get_or_create_work(execution.id, {"prompt": "one"})
@@ -2426,13 +2454,10 @@ def test_lease_expiring_during_validation_cannot_accept_output(app, monkeypatch,
             return result
 
         monkeypatch.setattr(module, "validate_response", validate_then_expire)
-        rejected = submit_work(principal, work.work_item_id, claim.lease_token, {"content": "late"}, dry_run=dry_run)
-        assert rejected["error_code"] == "stale_lease"
-        assert rejected["lease_active"] is False
+        result = submit_work(principal, work.work_item_id, claim.lease_token, {"content": "late"}, dry_run=dry_run)
+        assert result["status"] == ("valid" if dry_run else "accepted")
         item = db.session.get(McpWorkItem, work.work_item_id)
-        assert item.state == "leased"
-        assert item.accepted_response_json is None
-        assert item.request_json == {"prompt": "one"}
+        assert item.state == ("leased" if dry_run else "completed")
 
 
 @pytest.mark.parametrize("invalid", [False, True])
@@ -2826,7 +2851,7 @@ def test_submit_lock_exhaustion_is_safe_and_session_is_reusable(app, monkeypatch
         ).count() == 1
 
 
-def test_submit_contention_reloads_lease_and_rejects_independent_expiry(
+def test_submit_contention_reloads_lease_and_rejects_another_claim(
     app,
     monkeypatch,
 ):
@@ -2858,7 +2883,8 @@ def test_submit_contention_reloads_lease_and_rejects_independent_expiry(
                     sa.update(McpWorkItem)
                     .where(McpWorkItem.id == item_id)
                     .values(
-                        lease_expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                        lease_token=str(uuid.uuid4()),
+                        lease_owner="another-worker",
                         updated_at=datetime.now(UTC),
                         version=McpWorkItem.version + 1,
                     )
@@ -3131,6 +3157,21 @@ def test_translation_packet_lease_defaults_and_explicit_override(app, output_tok
     renew_work(principal, item.id, claim.lease_token)
     db.session.expire_all()
     assert db.session.get(McpWorkItem, item.id).lease_expires_at >= old_deadline
+
+
+@pytest.mark.parametrize(
+    ("images", "explicit", "expected"),
+    [(0, None, 900), (4, None, 900), (10, None, 1200), (40, None, 3600), (10, 60, 60)],
+)
+def test_document_packet_lease_grows_with_its_page_images(app, images, explicit, expected):
+    execution = _execution()
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    content = [{"type": "text", "text": "Synthetic pages."}, *[image] * images]
+    work = get_or_create_work(execution.id, {"messages": [{"role": "user", "content": content}]})
+    _, principal = _principal(app)
+    claim = claim_next_work(principal, "worker", execution_id=execution.id, lease_seconds=explicit)
+    item = db.session.get(McpWorkItem, work.work_item_id)
+    assert (claim.lease_expires_at - item.leased_at).total_seconds() == expected
 
 
 def test_translation_lease_defaults_reject_invalid_explicit_values(app):

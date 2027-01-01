@@ -177,14 +177,16 @@ completions; waiting for their validation is not evidence of a stuck page batch.
    concrete concern was found, and retain uncertain readings as sidecar reports
    rather than editorial source prose. Web corroboration is optional, bounded,
    and permitted only under the caller's policy and actual tool availability.
-3. Renew before lease expiry during long inference. The default lease is 300
-   seconds; request an appropriate duration (30–3,600 seconds) and keep the
-   orchestrator able to renew while its worker runs. Submit the assistant response
-   under the active lease token, or release the lease with a concise reason.
-   Retain the exact `work_item_id`, lease token, and response until acceptance is
-   reconciled. An uncertain submission is not permission to author a replacement
-   or reuse an expired lease; inspect the execution and follow the live retry
-   contract. Treat lease tokens as transient credentials and keep them out of
+3. Renew before lease expiry during long inference. The default lease is 15 to 60
+   minutes, two for each page image; request another duration (30–3,600 seconds)
+   when the work needs it, and keep the orchestrator able to renew while its
+   worker runs. Submit the assistant response under the active lease token, or
+   release the lease with a concise reason. An answer that is ready shortly after
+   the expiry can still be submitted with the same token: it is accepted unless
+   somebody else has claimed the work. Retain the exact `work_item_id`, lease
+   token, and response until acceptance is reconciled. An uncertain submission is
+   not permission to author a replacement; inspect the execution and follow the
+   live retry contract. Treat lease tokens as transient credentials and keep them out of
    user-facing reports and committed files.
    The current submission schema accepts native JSON content directly, for
    example `response={"content":{"pages":[...]}}`. A text response can also use

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from carlina.core.export_problems import export_problem
 
+from ...core.task_queue import WorkerLostError
 from .trial_render import assembly_message
 
 MAX_MESSAGE = 255  # An operation cannot store a longer one.
@@ -43,6 +44,7 @@ _MESSAGES = {
     ),
     "source-sentence-segmentation-failed": _SEGMENTATION,
     "source-sentence-segmentation-invalid": _SEGMENTATION,
+    WorkerLostError.code: str(WorkerLostError()),
     "window-model-unready": (
         "The translation model is not ready. Check it in the settings." + _START_AGAIN
     ),

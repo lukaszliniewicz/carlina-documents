@@ -28,6 +28,7 @@ from iarf_assistant.core.app_paths import (
     worker_ownership_xoption,
 )
 from iarf_assistant.core.managed_worker_quiescence import (
+    ManagedWorkerSpawnBlocked,
     managed_worker_quiescence_gate,
 )
 
@@ -49,6 +50,7 @@ from .managed_process_runtime import (
     PixiManagedProcessRuntimeBackend,
     managed_process_creation_flags,
 )
+from .worker_supervision import worker_supervision
 
 logger = logging.getLogger(__name__)
 
@@ -587,7 +589,8 @@ class ManagedProcessOrchestrationMixin:
     def cleanup_managed_processes(self) -> None:
         """Terminate every worker tracked by this application process."""
 
-        for addon_id in list(self._get_worker_map()):
+        # Each stop waits for a start that is under way, and so ends its worker too.
+        for addon_id in {*worker_supervision.kept(), *self._get_worker_map()}:
             self.stop_addon_workers(addon_id)
 
         # Older extensions may still have appended to the flat tracking list.
@@ -663,11 +666,12 @@ class ManagedProcessOrchestrationMixin:
         targets = [addon_id] if addon_id else list(worker_map)
 
         for target_addon_id in targets:
-            live = [
-                process
-                for process in worker_map.get(target_addon_id, [])
-                if _is_process_running(process)
-            ]
+            live = []
+            for process in worker_map.get(target_addon_id, []):
+                if _is_process_running(process):
+                    live.append(process)
+                else:
+                    worker_supervision.ended(target_addon_id, process)
             if live:
                 worker_map[target_addon_id] = live
             else:
@@ -703,6 +707,7 @@ class ManagedProcessOrchestrationMixin:
             addon_processes = worker_map.setdefault(addon_id, [])
             if all(id(existing) != id(process) for existing in addon_processes):
                 addon_processes.append(process)
+                worker_supervision.started(process)
 
             if not hasattr(self, "_active_workers") or self._active_workers is None:
                 self._active_workers = []
@@ -714,9 +719,52 @@ class ManagedProcessOrchestrationMixin:
                     log_handle
                 )
 
+    def supervise_workers(self) -> None:
+        """Replace workers that crashed, and start some for work without any."""
+
+        from ..task_queue import queue_has_entries
+
+        instance_path = str(getattr(getattr(self, "app", None), "instance_path", ""))
+        for addon_id in worker_supervision.kept():
+            target = int(self._get_worker_target_counts().get(addon_id) or 0)
+            script_name = self._get_worker_entrypoints().get(addon_id)
+            if not script_name or len(self._live_worker_processes(addon_id)) >= target:
+                worker_supervision.full(addon_id)
+                continue
+            if not worker_supervision.may_start(addon_id) or not (
+                worker_supervision.crashed(addon_id)
+                or queue_has_entries(instance_path, addon_id)
+            ):
+                continue
+            logger.warning("Add-on '%s' lacks workers for its jobs.", addon_id)
+            try:
+                with worker_supervision.spawn_lock(addon_id):
+                    if addon_id not in worker_supervision.kept():
+                        continue  # Stopped in the meantime.
+                    # Or started again in the meantime, with other settings.
+                    environments = self._get_worker_execution_environments()
+                    self.spawn_managed_workers(
+                        addon_id,
+                        self._get_worker_entrypoints()[addon_id],
+                        num_workers=self._get_worker_target_counts()[addon_id],
+                        execution_environment=environments.get(addon_id),
+                    )
+            except ManagedWorkerSpawnBlocked:
+                return
+            except Exception:
+                worker_supervision.failed(addon_id)
+                logger.exception("Could not start workers for add-on '%s'.", addon_id)
+            else:
+                worker_supervision.full(addon_id)
+
     def stop_addon_workers(self, addon_id: str) -> int:
         """Terminate all tracked worker processes owned by one add-on."""
 
+        with worker_supervision.spawn_lock(addon_id):
+            worker_supervision.leave(addon_id)
+            return self._stop_tracked_workers(addon_id)
+
+    def _stop_tracked_workers(self, addon_id: str) -> int:
         with self._get_worker_lock():
             processes = list(self._get_worker_map().pop(addon_id, []))
             process_ids = {id(process) for process in processes}
@@ -728,6 +776,7 @@ class ManagedProcessOrchestrationMixin:
 
         stopped = 0
         for process in processes:
+            worker_supervision.dismissed(process)
             if not _is_process_running(process):
                 continue
             stopped += 1
@@ -783,6 +832,7 @@ class ManagedProcessOrchestrationMixin:
                 if id(process) != id(target_process)
             ]
 
+        worker_supervision.dismissed(target_process)
         was_running = _is_process_running(target_process)
         if was_running:
             logger.info(
@@ -1168,6 +1218,33 @@ class ManagedProcessOrchestrationMixin:
                 ),
             )
 
+        # Two requests at the same time must not both find a worker missing.
+        with worker_supervision.spawn_lock(addon_id):
+            return self._start_missing_workers(
+                addon_id,
+                addon_dir,
+                script_name,
+                num_workers,
+                resolved_environment=resolved_environment,
+                app_runtime_bridge=app_runtime_bridge,
+                host_runtime_bridge_script=host_runtime_bridge_script,
+                pixi_manifest=pixi_manifest,
+            )
+
+    def _start_missing_workers(
+        self,
+        addon_id: str,
+        addon_dir: Path,
+        script_name: str,
+        num_workers: int,
+        *,
+        resolved_environment: str,
+        app_runtime_bridge: str,
+        host_runtime_bridge_script: Path | None,
+        pixi_manifest: Path | None,
+    ) -> list:
+        script_path = addon_dir / script_name
+        worker_supervision.keep(addon_id)
         with self._get_worker_lock():
             self._get_worker_target_counts()[addon_id] = int(num_workers)
             self._get_worker_entrypoints()[addon_id] = str(script_name)
@@ -1319,6 +1396,8 @@ class ManagedProcessOrchestrationMixin:
                     # dependency/entrypoint failures for every environment
                     # instead of leaving durable jobs queued without a live
                     # consumer.
+                    processes.append(process)
+                    self.track_worker_process(addon_id, process)
                     time.sleep(1.25)
                     exit_code = process.poll()
                     if exit_code is not None:
@@ -1326,8 +1405,6 @@ class ManagedProcessOrchestrationMixin:
                             f"{launch_label} worker for addon '{addon_id}' exited "
                             f"immediately with code {exit_code}. Inspect {log_file}."
                         )
-                    processes.append(process)
-                    self.track_worker_process(addon_id, process)
                     logger.info(
                         "Spawned %s worker %s/%s for '%s' (PID: %s). Logs at %s",
                         launch_label,
@@ -1354,6 +1431,7 @@ class ManagedProcessOrchestrationMixin:
                     if id(process) not in process_ids
                 ]
             for process in processes:
+                worker_supervision.dismissed(process)
                 if _is_process_running(process):
                     process.terminate()
                     try:

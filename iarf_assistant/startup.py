@@ -13,13 +13,19 @@ from iarf_assistant.addon_dispatch import AddonRouteManager, register_addon_blue
 from iarf_assistant.core.addons.managed_process_runtime import (
     managed_process_creation_flags,
 )
-from iarf_assistant.core.addons.manager_selection import create_addon_manager
 from iarf_assistant.core.app_paths import (
     load_runtime_environment,
     worker_ownership_xoption,
 )
 from iarf_assistant.core.runtime_ownership import resolve_runtime_role
 from iarf_assistant.core.startup_readiness import get_startup_readiness
+
+from .core.addons.manager_selection import create_addon_manager
+from .core.addons.worker_supervision import SUPERVISION_SECONDS
+
+
+class _WorkerSupervisor(Protocol):
+    def supervise_workers(self) -> None: ...
 
 
 class _ContainerReaper(Protocol):
@@ -231,6 +237,17 @@ def initialize_addon_manager(
             metrics["operation_orchestrator_ms"] = round(
                 (time.perf_counter() - phase_started_at) * 1000,
                 3,
+            )
+
+        if app.scheduler and owns_lifecycle:
+            app.scheduler.add_job(
+                func=cast(_WorkerSupervisor, addon_manager).supervise_workers,
+                trigger='interval',
+                seconds=SUPERVISION_SECONDS,
+                id='addon_worker_supervision',
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
             )
 
         if app.scheduler and container_services:
