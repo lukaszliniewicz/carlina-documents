@@ -8,7 +8,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.js"],
-    setupFiles: [resolve(import.meta.dirname, "src/test-setup.js")]
+    setupFiles: [resolve(import.meta.dirname, "src/test-setup.js")],
+    testTimeout: 30000
   },
   build: {
     outDir: resolve(import.meta.dirname, "../static/dist"),

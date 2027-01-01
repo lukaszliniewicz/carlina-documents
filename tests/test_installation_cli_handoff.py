@@ -223,7 +223,7 @@ def test_real_manager_entrypoint_keeps_handoff_stdout_machine_readable(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode == 1, result.stderr

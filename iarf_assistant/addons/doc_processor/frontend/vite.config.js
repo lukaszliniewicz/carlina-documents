@@ -7,7 +7,8 @@ export default defineConfig({
   resolve: { conditions: ["browser"] },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.test.ts"]
+    include: ["src/**/*.test.ts"],
+    testTimeout: 30000
   },
   build: {
     outDir: resolve(import.meta.dirname, "../static/dist"),

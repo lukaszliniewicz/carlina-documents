@@ -334,7 +334,12 @@ def test_collector_import_does_not_import_host_or_product_application_modules(
     importlib.reload(collector)
 
 
-def test_runtime_input_rejects_unrelated_or_secret_json(tmp_path: Path) -> None:
+def test_runtime_input_rejects_unrelated_or_secret_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Tests that ran before may have loaded modules under unusual names.
+    modules = {"carlina.synthetic_module": ModuleType("carlina.synthetic_module")}
+    monkeypatch.setattr(collector, "sys", SimpleNamespace(modules=modules))
     runtime_file = tmp_path / "unrelated.json"
     runtime_file.write_text('{"token": "must not be copied"}', encoding="utf-8")
     with pytest.raises(ValueError, match="Documents closure inventory input"):

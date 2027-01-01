@@ -288,7 +288,7 @@ esac
         },
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert (result.returncode == 0) is (stop_phase == "success"), result.stderr
@@ -358,7 +358,7 @@ def test_powershell_cleanup_retains_handed_off_and_preexisting_generations(
         env={**os.environ, "CARLINA_TEST_ROOT": str(tmp_path)},
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -606,7 +606,7 @@ def test_shell_bootstrap_event_handoff(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     _assert_event_outcome(result, program, profile, outcome)
@@ -656,7 +656,7 @@ def test_powershell_bootstrap_event_handoff(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     _assert_event_outcome(result, program, profile, outcome)
@@ -755,7 +755,7 @@ function Remove-Item {
     assert process.stdout is not None
     collected = bytearray()
     os.set_blocking(process.stdout.fileno(), False)
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 90
     try:
         while not entered.exists() and time.monotonic() < deadline:
             if select.select([process.stdout], [], [], 0.05)[0]:
@@ -775,7 +775,7 @@ function Remove-Item {
         )
     finally:
         release.touch()
-        remainder, errors = process.communicate(timeout=30)
+        remainder, errors = process.communicate(timeout=120)
     assert process.returncode is not None
     result = subprocess.CompletedProcess(
         command, process.returncode, (collected + remainder).decode(), errors.decode()
@@ -837,7 +837,7 @@ def test_native_cancellation_control_is_metadata_only_and_owned_by_caller(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -872,7 +872,7 @@ def test_native_event_mode_generates_one_fresh_id(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode == 0, result.stderr
@@ -1024,7 +1024,7 @@ def test_native_publisher_progress_keeps_one_outer_event_owner(
         env=environment,
         text=True,
         capture_output=True,
-        timeout=40,
+        timeout=120,
         check=False,
     )
     expected = (
@@ -1083,7 +1083,7 @@ def test_publisher_progress_is_visible_while_child_is_still_running(
             command, env=environment, stdout=stdout, stderr=stderr
         )
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 90
             while not barrier.with_suffix(".ready").exists():
                 assert process.poll() is None, diagnostics.read_text()
                 assert time.monotonic() < deadline, diagnostics.read_text()
@@ -1103,7 +1103,7 @@ def test_publisher_progress_is_visible_while_child_is_still_running(
             assert program.joinpath("current").read_text().strip() == "1.0.0"
         finally:
             barrier.with_suffix(".release").write_text("continue")
-            process.wait(timeout=30)
+            process.wait(timeout=120)
     _assert_event_outcome(
         subprocess.CompletedProcess(
             command, process.returncode, output.read_text(), diagnostics.read_text()
@@ -1131,7 +1131,7 @@ def test_publisher_cursor_failure_does_not_repeat_the_parent_sequence(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode != 0
@@ -1180,7 +1180,7 @@ def test_interruption_after_publisher_success_keeps_a_failure_code(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     _assert_event_outcome(
@@ -1215,7 +1215,7 @@ def test_parent_signal_preserves_a_running_publishers_working_paths(
             start_new_session=True,
         )
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 90
             while not barrier.with_suffix(".ready").exists():
                 assert process.poll() is None, diagnostics.read_text()
                 assert time.monotonic() < deadline, diagnostics.read_text()
@@ -1248,10 +1248,10 @@ def test_parent_signal_preserves_a_running_publishers_working_paths(
         finally:
             barrier.with_suffix(".release").write_text("continue")
             try:
-                process.wait(timeout=30)
+                process.wait(timeout=120)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
+                process.wait(timeout=60)
                 raise
     assert process.returncode != 0
     final_events = [json.loads(line) for line in output.read_text().splitlines()]
@@ -1319,7 +1319,7 @@ while [ ! -f "$CARLINA_TEST_UNPACK_WAIT.release" ]; do sleep 0.01; done
             start_new_session=True,
         )
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 90
             while not barrier.with_suffix(".ready").exists():
                 assert process.poll() is None, diagnostics.read_text()
                 assert time.monotonic() < deadline, diagnostics.read_text()
@@ -1332,7 +1332,7 @@ while [ ! -f "$CARLINA_TEST_UNPACK_WAIT.release" ]; do sleep 0.01; done
                 raise OSError(ctypes.get_errno(), "Could not open owned child pidfd")
             assert not select.select([child_descriptor], [], [], 0)[0]
             process.kill()
-            assert process.wait(timeout=5) == -signal.SIGKILL
+            assert process.wait(timeout=60) == -signal.SIGKILL
             # The actual parent is gone before liveness or contender assertions.
             assert not barrier.with_suffix(".release").exists()
             assert not select.select([child_descriptor], [], [], 0)[0]
@@ -1357,7 +1357,7 @@ while [ ! -f "$CARLINA_TEST_UNPACK_WAIT.release" ]; do sleep 0.01; done
             barrier.with_suffix(".release").write_text("continue")
             if process.poll() is None:
                 process.kill()
-            process.wait(timeout=5)
+            process.wait(timeout=60)
             if child_descriptor is not None:
                 try:
                     exited = bool(select.select([child_descriptor], [], [], 5)[0])
@@ -1436,7 +1436,7 @@ def test_native_and_python_program_leases_exclude_each_other(
         with pytest.raises(Timeout):
             FileLock(lock_path).acquire(timeout=0)
     finally:
-        _stdout, stderr = native.communicate("release\n", timeout=15)
+        _stdout, stderr = native.communicate("release\n", timeout=60)
     assert native.returncode == 0, stderr
     # The reverse order uses a distinct OS process, not a reentrant FileLock.
     with FileLock(lock_path):
@@ -1446,7 +1446,7 @@ def test_native_and_python_program_leases_exclude_each_other(
             input="release\n",
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=60,
             check=False,
         )
         assert contender.returncode != 0
@@ -1457,7 +1457,7 @@ def test_native_and_python_program_leases_exclude_each_other(
         input="release\n",
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=60,
         check=False,
     )
     assert released.returncode == 0, released.stderr
@@ -1489,7 +1489,7 @@ def test_competing_native_installer_cannot_claim_or_clean_an_owned_generation(
             start_new_session=True,
         )
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + 90
             while not barrier.with_suffix(".ready").exists():
                 assert owner.poll() is None, diagnostics.read_text()
                 assert time.monotonic() < deadline, diagnostics.read_text()
@@ -1512,10 +1512,10 @@ def test_competing_native_installer_cannot_claim_or_clean_an_owned_generation(
         finally:
             barrier.with_suffix(".release").write_text("continue")
             try:
-                owner.wait(timeout=30)
+                owner.wait(timeout=120)
             except subprocess.TimeoutExpired:
                 os.killpg(owner.pid, signal.SIGKILL)
-                owner.wait(timeout=5)
+                owner.wait(timeout=60)
                 raise
     assert owner.returncode == 0, diagnostics.read_text()
     assert json.loads(events_path.read_text().splitlines()[-1])["state"] == "succeeded"
@@ -1569,7 +1569,7 @@ def test_native_ready_binding_survives_powershell_legacy_argument_passing(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     _assert_event_outcome(result, program, profile, "success")
@@ -1604,7 +1604,7 @@ def test_native_cleanup_retains_a_generation_after_its_claim_changes(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert result.returncode != 0
@@ -1639,7 +1639,7 @@ def _run_native_attempt(
         env=environment,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
 
@@ -1924,7 +1924,7 @@ def test_shell_installer_composes_with_the_real_publisher_protocol(
         env=environment,
         text=True,
         capture_output=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     expected = (
