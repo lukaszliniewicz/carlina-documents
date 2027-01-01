@@ -194,6 +194,9 @@ def diagnose_publication(
     descriptions = options.get("image_descriptions", {})
     for image in soup.find_all("img"):
         identifier = str(image.get("id") or "")
+        if not str(image.get("src") or "").strip():
+            structure.issue("image-source-missing", identifier, severity="warning")
+            continue
         decorative = image.get("role") in {"none", "presentation"} and not str(
             image.get("alt") or ""
         )

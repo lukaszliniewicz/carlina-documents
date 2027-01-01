@@ -277,6 +277,16 @@ data, whatever its label says; the limits on size and pixels still apply. An
 import lists these losses in the extraction issues, one entry for each kind,
 without a page number.
 
+An import keeps what the file holds or lists what it could not keep
+(`parsers/import_content.py`). MathML becomes TeX, a picture framed in SVG or
+held as a data URI becomes a file of the document, and text inside forms and
+buttons stays. Word title lines and ODT and RTF pictures are kept, and FB2 note
+titles are labels and no headings. Web pictures, drawings, media and formulas
+that cannot be read are named in the extraction issues. Text that is not UTF-8
+is read by its byte order mark or declared character set, or else the character
+set is guessed and reported; a file that cannot be read without replacement
+characters is refused. Old `.doc` files are not accepted: save them as DOCX.
+
 An assembly list conflict preserves the complete checkpoint and suspends new
 passive runs until it is repaired. `carlina_document_recover` handles it, and it
 can also turn any other failed or suspended passive run into a document, whatever

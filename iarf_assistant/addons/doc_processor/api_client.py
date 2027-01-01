@@ -656,7 +656,6 @@ class DocProcessorClient:
                 "name": "Native Document Parser (Pandoc / MSG)",
                 "capabilities": [
                     "docx",
-                    "doc",
                     "epub",
                     "fb2",
                     "odt",
@@ -669,7 +668,6 @@ class DocProcessorClient:
                 ],
                 "formats": [
                     "docx",
-                    "doc",
                     "epub",
                     "fb2",
                     "odt",

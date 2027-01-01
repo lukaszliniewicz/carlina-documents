@@ -5,7 +5,6 @@ import logging
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Comment
 
@@ -45,6 +44,9 @@ from carlina.core.semantic_html import (
 )
 from carlina.core.semantic_html import (
     SEMANTIC_TAG_ATTRIBUTES as _TAG_ATTRIBUTES,
+)
+from carlina.core.semantic_html import (
+    split_url,
 )
 from iarf_assistant.core.upload_paths import uploads_root
 
@@ -100,7 +102,9 @@ def _safe_uri(value: Any, *, preserve_placeholder: bool = False) -> str | None:
     # them as invalid instead of trying to normalize browser-specific syntax.
     if "\\" in candidate or candidate.startswith("//"):
         return None
-    parsed = urlsplit(candidate)
+    parsed = split_url(candidate)
+    if parsed is None:
+        return None
     scheme = parsed.scheme.lower()
     if scheme and scheme not in _SAFE_LINK_SCHEMES:
         return None
@@ -113,7 +117,9 @@ def _owner_upload_file(
     project: TranslationProject,
     uploads_dir: str | Path | None,
 ) -> Path | None:
-    parsed = urlsplit(source)
+    parsed = split_url(source)
+    if parsed is None:
+        return None
     if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
         return None
     path = parsed.path

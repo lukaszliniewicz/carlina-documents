@@ -16,6 +16,8 @@ from ..reasoning_snapshot import (
     REASONING_SNAPSHOT_KEY,
     thinking_config_for_call,
 )
+from ..reference_repair import ReferenceRepair
+from .import_content import decode_source, guessed_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +272,7 @@ class TxtParser:
         self.llm_service = llm_service
         self.settings = settings or {}
         self.metrics = {}
+        self.import_repairs: tuple[ReferenceRepair, ...] = ()
 
     def _get_setting(self, key: str, default=None):
         if key in self.settings:
@@ -291,11 +294,10 @@ class TxtParser:
             values.append(model)
 
     def _read_text(self) -> str:
-        path = Path(self.file_path)
-        try:
-            return path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            return path.read_text(encoding="utf-8", errors="replace")
+        text, guessed = decode_source(Path(self.file_path).read_bytes(), html=False)
+        self.import_repairs = guessed_encoding(guessed)
+        # As when the file was opened in text mode: one kind of line end.
+        return text.replace("\r\n", "\n").replace("\r", "\n")
 
     def _fallback_html(self, text: str) -> str:
         """Make one deterministic fallback document, not one heading per chunk."""

@@ -49,6 +49,7 @@ from .document_runs import (
     restore_finished_version,
     without_passive_models,
 )
+from .parsers import LEGACY_WORD_MESSAGE
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, assembly_check_projection
 from .intake import (
     PROFILE_BOOK_QUALITY,
@@ -92,7 +93,6 @@ DEFAULT_MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 SUPPORTED_DOCUMENT_EXTENSIONS = frozenset(
     {
         ".csv",
-        ".doc",
         ".docx",
         ".epub",
         ".fb2",
@@ -1042,6 +1042,10 @@ class DocProcessorMcpService:
     ) -> dict[str, Any]:
         source = self._source_file(source_path)
         safe_filename = stored_file_name(source.name)
+        if Path(safe_filename).suffix.lower() == ".doc":
+            raise DocProcessorMcpServiceError(
+                LEGACY_WORD_MESSAGE, code="unsupported_type"
+            )
         if Path(safe_filename).suffix.lower() not in SUPPORTED_DOCUMENT_EXTENSIONS:
             raise DocProcessorMcpServiceError(
                 "Unsupported document type.", code="unsupported_type"

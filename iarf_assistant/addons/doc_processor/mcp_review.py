@@ -658,6 +658,7 @@ class DocumentReviewService:
                 "unsupported_tag_unwrapped",
                 "unsafe_url_removed",
                 "invalid_attribute_removed",
+                "attribute_shortened",
             }
         })
         if rejected_codes:

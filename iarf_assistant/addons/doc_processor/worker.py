@@ -2693,6 +2693,8 @@ def process_document(payload: dict, task_queue, job_id: str):
                     (*repairs, *result.get("page_findings", ())),
                 ),
             )
+            # Grouped by kind: a long book may lose many pictures for one reason.
+            _report_import_repairs(doc, list(result.get("import_repairs", ())))
             doc.settings.pop(_EXTRACTION_ISSUES_CHECKPOINT_KEY, None)
         elif str(doc.file_path).lower().endswith(".pdf"):
             _list_extraction_issues(

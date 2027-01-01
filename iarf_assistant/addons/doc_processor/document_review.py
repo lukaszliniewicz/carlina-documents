@@ -15,6 +15,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
@@ -202,6 +203,10 @@ def _marker_page_number(tag: Tag) -> int | None:
         number = int(title)
         return number if number > 0 else None
     return None
+
+
+def _is_lost_image(tag: Tag) -> bool:
+    return tag.name == "img" and not str(tag.get("src") or "").strip()
 
 
 def _is_noteref(tag: Tag) -> bool:
@@ -2280,6 +2285,21 @@ class DocumentReview:
             raise _EditError(diagnostics)
         return prepared
 
+    @cached_property
+    def _referenced_ids(self) -> set[str]:
+        """The ids that links and descriptions of this document point to."""
+
+        found: set[str] = set()
+        for tag in self._soup.find_all(True):
+            for attribute in ("href", "xlink:href"):
+                target = tag.get(attribute)
+                if isinstance(target, str) and target.startswith("#"):
+                    found.add(unquote(target[1:]))
+            for attribute in ("aria-describedby", "aria-labelledby", "headers"):
+                values = tag.get(attribute) or ""
+                found.update(values.split() if isinstance(values, str) else values)
+        return found
+
     def _prepare_structural_edits(
         self, edits: list[dict[str, Any]]
     ) -> list[_PreparedEdit]:
@@ -2317,8 +2337,14 @@ class DocumentReview:
                     raise _error("expected_text must be a string")
                 if expected_text != _walk_all_visible_text(node.tag):
                     raise _error("expected_text does not match element text")
+                # A picture without a source shows nothing and may go, unless
+                # something else in the document points to it.
                 protected = any(
                     isinstance(descendant, Tag)
+                    and not (
+                        _is_lost_image(descendant)
+                        and str(descendant.get("id") or "") not in self._referenced_ids
+                    )
                     and (
                         descendant.has_attr("id")
                         or str(descendant.name or "").casefold() == "img"
@@ -2442,15 +2468,7 @@ class DocumentReview:
         pages = set(page_numbers) if page_numbers is not None else None
         selected_classes = {f"page_{role}" for role in roles}
         tags = list(self._soup.find_all(True))
-        referenced_ids: set[str] = set()
-        for tag in tags:
-            for attribute in ("href", "xlink:href"):
-                target = tag.get(attribute)
-                if isinstance(target, str) and target.startswith("#"):
-                    referenced_ids.add(unquote(target[1:]))
-            for attribute in ("aria-describedby", "aria-labelledby", "headers"):
-                values = tag.get(attribute, [])
-                referenced_ids.update(values.split() if isinstance(values, str) else values)
+        referenced_ids = self._referenced_ids
         candidates = [
             tag for tag in tags
             if selected_classes.intersection(tag.get("class", [])) and not _under_head(tag)
@@ -2533,8 +2551,22 @@ class DocumentReview:
     def apply_edits(self, edits: list[dict[str, Any]]) -> str:
         prepared = self._prepare_edits(edits)
         original_ids = self._id_multiset(self._soup)
+        # What a deleted picture without a source has goes with it.
+        lost_images = [
+            tag
+            for edit in prepared
+            if edit.delete_element
+            for tag in (edit.target, *edit.target.find_all(True))
+            if _is_lost_image(tag)
+        ]
+        original_ids -= Counter(
+            str(tag.get("id")) for tag in lost_images if tag.has_attr("id")
+        )
         original_pagebreak_ids = self._pagebreak_id_multiset(self._soup)
         original_image_srcs = self._image_src_multiset(self._soup)
+        original_image_srcs -= Counter(
+            str(tag.get("src")) for tag in lost_images if tag.has_attr("src")
+        )
         original_noterefs = self._noteref_multiset(self._soup)
 
         successor = copy.deepcopy(self._soup)

@@ -1,7 +1,7 @@
 import type { ProcessingSettings } from "./types";
 
 export const ACCEPTED_DOCUMENT_TYPES =
-  ".pdf,.txt,.epub,.fb2,.docx,.doc,.html,.htm,.odt,.rtf,.csv,.msg";
+  ".pdf,.txt,.epub,.fb2,.docx,.html,.htm,.odt,.rtf,.csv,.msg";
 
 export function defaultProcessingSettings(): ProcessingSettings {
   return {

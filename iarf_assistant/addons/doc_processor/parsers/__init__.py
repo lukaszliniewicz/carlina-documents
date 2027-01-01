@@ -7,6 +7,10 @@ from iarf_assistant.core.upload_paths import is_upload_reference, resolve_upload
 
 logger = logging.getLogger(__name__)
 
+LEGACY_WORD_MESSAGE = (
+    "Old Word files (.doc) cannot be read. Save the file as DOCX and import it again."
+)
+
 
 def get_parser(file_path: str, user_id: int | None, llm_service, settings: dict | None = None, state: dict | None = None):
     if is_upload_reference(file_path):
@@ -16,6 +20,9 @@ def get_parser(file_path: str, user_id: int | None, llm_service, settings: dict 
         file_path = str(resolved)
     suffix = Path(str(file_path)).suffix.lower()
     settings = settings or {}
+
+    if suffix == ".doc":
+        raise ValueError(LEGACY_WORD_MESSAGE)
 
     if suffix == ".pdf":
         try:
@@ -43,7 +50,7 @@ def get_parser(file_path: str, user_id: int | None, llm_service, settings: dict 
 
         return Fb2Parser(file_path, user_id, llm_service, settings=settings)
 
-    if suffix in {".html", ".htm", ".epub", ".docx", ".doc", ".odt", ".rtf"}:
+    if suffix in {".html", ".htm", ".epub", ".docx", ".odt", ".rtf"}:
         from .html_epub_parser import HtmlEpubParser
 
         return HtmlEpubParser(file_path, user_id, llm_service, settings=settings)

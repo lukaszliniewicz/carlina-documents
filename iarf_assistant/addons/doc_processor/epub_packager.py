@@ -316,6 +316,18 @@ def _onix_identifier_type(scheme: str, value) -> str | None:
     return None
 
 
+def _describe_lost_image(soup: BeautifulSoup, image: Tag) -> None:
+    alt = str(image.get("alt") or "").strip()
+    if not alt and not image.get("id"):
+        image.decompose()
+        return
+    stand_in = soup.new_tag("span")
+    if image.get("id"):
+        stand_in["id"] = image["id"]
+    stand_in.string = alt
+    image.replace_with(stand_in)
+
+
 class EPUBPackager:
     def __init__(
         self,
@@ -1117,6 +1129,7 @@ class EPUBPackager:
 
             remove_source_toc_blocks(soup)
 
+        sourceless: list[str] = []
         for tag in list(soup.find_all(True)):
             name = tag.name.lower()
             if name in REMOVE_WITH_CONTENTS:
@@ -1141,6 +1154,13 @@ class EPUBPackager:
                 if href.lower().startswith(("javascript:", "vbscript:", "data:")):
                     del tag.attrs["href"]
 
+            if tag.name == "img" and not str(tag.get("src") or "").strip():
+                # A picture that was lost must not stop the whole export: its
+                # description takes its place, and the report says so.
+                sourceless.append(str(tag.get("id") or ""))
+                _describe_lost_image(soup, tag)
+                continue
+
             if tag.name == "img":
                 self._has_images = True
                 alt = str(tag.get("alt") or "").strip()
@@ -1148,10 +1168,6 @@ class EPUBPackager:
                     tag["alt"] = ""
                     self._all_images_have_alt = False
                 source = str(tag.get("src") or "").strip()
-                if not source:
-                    raise ExportContentError(
-                        "image-invalid", "An image in the document has no source."
-                    )
                 is_cover = is_cover_image(tag, self.metadata)
                 photographic = str(tag.get("id") or "") in cast(
                     list[str], self.options.get("photographic_images", [])
@@ -1247,6 +1263,10 @@ class EPUBPackager:
                 soup, self.metadata, self.options, self._structure, self._language
             )
             diagnose_publication(soup, self._structure, self.options, self._language)
+        for identifier in sourceless:
+            self._structure.issue(
+                "image-source-missing", identifier, severity="warning"
+            )
         self._normalize_ids(soup)
         if not self.options:
             place_chapter_notes(soup, self.metadata)

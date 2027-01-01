@@ -153,7 +153,13 @@ def test_docx_external_and_unsafe_image_sources_are_not_opened(
         *sources[:3],
         *([None] * (len(sources) - 3)),
     ]
-    assert converted == [{"to": "html", "format": None, "extra_args": ["--sandbox"]}]
+    assert converted == [
+        {
+            "to": "html",
+            "format": None,
+            "extra_args": ["--sandbox", "--standalone", "--mathjax"],
+        }
+    ]
     read_member.assert_not_called()
 
     canonical = canonicalize_document_html(

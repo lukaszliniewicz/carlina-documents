@@ -99,6 +99,7 @@ from .intake import (
 from .intake import (
     normalize_pdf_processing_options as _shared_normalize_pdf_processing_options,
 )
+from .parsers import LEGACY_WORD_MESSAGE
 from .metadata_service import (
     extract_source_document_metadata,
     get_canonical_document_metadata,
@@ -172,7 +173,6 @@ TERMINAL_QUEUE_STATUSES = frozenset({"completed", "failed", "cancelled", "unknow
 ENQUEUE_CLAIM_TTL_SECONDS = 120
 SUPPORTED_DOCUMENT_EXTENSIONS = {
     ".csv",
-    ".doc",
     ".docx",
     ".epub",
     ".fb2",
@@ -574,6 +574,8 @@ def _validate_upload(file) -> tuple[str | None, str | None]:
     if not original_name:
         return None, "Empty filename."
     safe_name = stored_file_name(original_name)
+    if Path(safe_name).suffix.lower() == ".doc":
+        return None, LEGACY_WORD_MESSAGE
     if Path(safe_name).suffix.lower() not in SUPPORTED_DOCUMENT_EXTENSIONS:
         allowed = ", ".join(sorted(SUPPORTED_DOCUMENT_EXTENSIONS))
         return None, f"Unsupported document type. Allowed extensions: {allowed}."

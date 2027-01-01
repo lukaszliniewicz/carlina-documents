@@ -19,12 +19,13 @@ import zlib
 from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 from xml.etree.ElementTree import Element, ParseError
 
 from defusedxml import ElementTree as SafeElementTree
 from defusedxml.common import DefusedXmlException
 
+from carlina.core.semantic_html import split_url
 from iarf_assistant.core.upload_paths import uploads_root
 
 from ..archive_safety import ArchiveSafetyError, read_zip_member, validate_zip_archive
@@ -37,6 +38,12 @@ MAX_FB2_IMAGE_BYTES = 48 * 1024 * 1024
 MAX_FB2_IMAGE_PIXELS = 40_000_000
 MAX_FB2_DEPTH = 128
 MAX_FB2_ELEMENTS = 200_000
+_NOTE_BODY_NAMES = frozenset({"notes", "footnotes", "endnotes", "comments"})
+# A Roman number is written in one case, which tells "LI" from the name "Li".
+_ORDINAL_MARK_RE = re.compile(
+    r"[0-9]+|\*+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
+    r"|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+)
 _ALLOWED_IMAGE_TYPES = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -209,6 +216,15 @@ def _read_fb2_root(path: Path, *, require_body: bool) -> Element:
     return root
 
 
+_MARK_BRACKETS = "[](){}.<> "
+
+
+def _bare_mark(value: str) -> str:
+    """Return a note mark without its brackets and full stop."""
+
+    return value.strip().strip(_MARK_BRACKETS).casefold()
+
+
 def _person_name(person: Element) -> str:
     parts = [
         _text_content(_first_child(person, field))
@@ -330,6 +346,8 @@ class _Fb2Renderer:
         self.body_by_id: dict[str, str | None] = {}
         self.binary_by_id: dict[str, Element] = {}
         self.note_target_ids: set[str] = set()
+        self.note_bodies: set[Element] = set()
+        self.note_marks: dict[str, set[str]] = {}
         # None marks a binary that holds no readable image.
         self.image_paths: dict[str, str | None] = {}
         self.repairs: list[ReferenceRepair] = []
@@ -337,14 +355,25 @@ class _Fb2Renderer:
 
     def _index_source(self) -> None:
         source_ids = []
+        note_links = {
+            unquote((_attribute(link, "href") or "").strip()[1:]).strip()
+            for link in self.root.iter()
+            if _local_name(link.tag) == "a"
+            and (_attribute(link, "type") or "").casefold() == "note"
+        } - {""}
         stack: list[tuple[Element, str | None]] = [(self.root, None)]
         while stack:
             element, inherited_body = stack.pop()
             name = _local_name(element.tag)
             body_kind = inherited_body
             if name == "body":
-                body_name = (_attribute(element, "name") or "").casefold()
-                body_kind = "notes" if body_name in {"notes", "footnotes", "endnotes"} else "main"
+                if (_attribute(element, "name") or "").casefold() in _NOTE_BODY_NAMES or any(
+                    (_attribute(section, "id") or "").strip() in note_links
+                    for section in element.iter()
+                    if _local_name(section.tag) == "section"
+                ):
+                    self.note_bodies.add(element)
+                body_kind = "notes" if element in self.note_bodies else "main"
             identifier = (_attribute(element, "id") or "").strip()
             if identifier:
                 source_ids.append(identifier)
@@ -367,6 +396,9 @@ class _Fb2Renderer:
                 target = unquote(href[1:]).strip()
                 if self.body_by_id.get(target) == "notes":
                     self.note_target_ids.add(target)
+                    self.note_marks.setdefault(target, set()).add(
+                        _bare_mark(_text_content(element))
+                    )
 
     def _source_id(self, element: Element) -> str | None:
         identifier = (_attribute(element, "id") or "").strip()
@@ -387,8 +419,7 @@ class _Fb2Renderer:
         return f"{candidate}-{suffix}"
 
     def _body_attributes(self, body: Element, index: int) -> str:
-        body_name = (_attribute(body, "name") or "").casefold()
-        notes = body_name in {"notes", "footnotes", "endnotes"}
+        notes = body in self.note_bodies
         identifier = self._source_id(body) or self._generated_id("body-notes" if notes else "body-main", index)
         description = _first_child(self.root, "description")
         title_info = _first_child(description, "title-info")
@@ -413,10 +444,7 @@ class _Fb2Renderer:
             if _local_name(child.tag) == "p":
                 if paragraph_seen:
                     content.append("<br/>")
-                paragraph = self._render_inline_children(child)
-                if self._source_id(child) or _attribute(child, "lang"):
-                    paragraph = f'<span{_attrs(self._base_attributes(child))}>{paragraph}</span>'
-                content.append(paragraph)
+                content.append(self._render_title_line(child))
                 paragraph_seen = True
             else:
                 content.append(self._render_inline(child))
@@ -445,8 +473,7 @@ class _Fb2Renderer:
                 note_ref = self.body_by_id.get(target) == "notes"
             else:
                 href = MISSING_TARGET
-        else:
-            parsed = urlsplit(raw_href)
+        elif parsed := split_url(raw_href):
             scheme = parsed.scheme.casefold()
             if scheme in {"http", "https"} and parsed.netloc:
                 href = raw_href
@@ -664,15 +691,52 @@ class _Fb2Renderer:
         if notes:
             attributes.extend([("role", "doc-footnote"), ("epub:type", "footnote")])
         content = [_escape_text(element.text)]
+        # A group of notes keeps its headings; the title of one note is no heading.
+        single_note = notes and not any(
+            _local_name(child.tag) == "section" for child in element
+        )
         for child in list(element):
             name = _local_name(child.tag)
             if name == "section":
                 content.append(self._render_section(child, min(6, heading_level + 1), notes=notes))
+            elif single_note and name in {"title", "subtitle"}:
+                label = _text_content(child)
+                if self._repeats_mark(element, label):
+                    attributes.append(("data-footnote-label", label))
+                    content.extend(
+                        f'<span{_attrs([("id", identifier)])}></span>'
+                        for node in child.iter()
+                        if (identifier := self._source_id(node))
+                    )
+                else:
+                    content.append(self._render_note_title(child))
             else:
                 content.append(self._render_block(child, heading_level))
             content.append(_escape_text(child.tail))
         tag = "section"
         return f"<{tag}{_attrs(attributes)}>{''.join(content)}</{tag}>"
+
+    def _repeats_mark(self, section: Element, title: str) -> bool:
+        mark = _bare_mark(title)
+        identifier = (_attribute(section, "id") or "").strip()
+        return bool(mark) and (
+            mark in self.note_marks.get(identifier, set())
+            or _ORDINAL_MARK_RE.fullmatch(title.strip().strip(_MARK_BRACKETS)) is not None
+        )
+
+    def _render_title_line(self, line: Element) -> str:
+        content = self._render_inline_children(line)
+        if self._source_id(line) or _attribute(line, "lang"):
+            return f"<span{_attrs(self._base_attributes(line))}>{content}</span>"
+        return content
+
+    def _render_note_title(self, element: Element) -> str:
+        lines = [child for child in element if _local_name(child.tag) == "p"]
+        content = (
+            "<br/>".join(self._render_title_line(line) for line in lines)
+            or self._render_inline_children(element)
+        )
+        return f"<p{_attrs(self._base_attributes(element))}><strong>{content}</strong></p>"
 
     def render(self) -> str:
         bodies = [
@@ -693,8 +757,7 @@ class _Fb2Renderer:
                 fragments.append(f'<figure class="cover">{self._render_image(cover)}</figure>')
         body_counts = {"main": 0, "notes": 0}
         for body in bodies:
-            body_name = (_attribute(body, "name") or "").casefold()
-            notes = body_name in {"notes", "footnotes", "endnotes"}
+            notes = body in self.note_bodies
             kind = "notes" if notes else "main"
             body_counts[kind] += 1
             index = body_counts[kind]

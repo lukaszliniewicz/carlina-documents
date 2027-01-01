@@ -314,7 +314,7 @@ def _write_fb2(path):
 
 
 @contextmanager
-def _processed(tmp_path, name, write):
+def _processed(tmp_path, name, write, settings=None):
     """Import one file as the worker does; give the document and its issues."""
 
     with passive_run(tmp_path, pages=1, batches=[(1, 1)]) as run:
@@ -331,7 +331,11 @@ def _processed(tmp_path, name, write):
             filename=name,
             file_path=str(source),
             status="processing",
-            settings={"active_job_id": "import-job", "engine_id": "llm_vision"},
+            settings={
+                "active_job_id": "import-job",
+                "engine_id": "llm_vision",
+                **(settings or {}),
+            },
         )
         db.session.add(document)
         db.session.commit()

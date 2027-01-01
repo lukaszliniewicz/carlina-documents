@@ -74,6 +74,32 @@ _ISSUE_REASONS = {
         "The file names an image that it does not hold, or that cannot be read. "
         "A note stands in its place."
     ),
+    "remote_image_removed": (
+        "The document links to a picture on the web, which is not downloaded. "
+        "A note stands in its place. Save the picture into the file and import it "
+        "again if you need it."
+    ),
+    "embedded_content_removed": (
+        "Embedded content, such as a drawing, video or form field, was left out. "
+        "Add it as a picture or text if the document needs it."
+    ),
+    "equation_unconverted": (
+        "A formula could not be turned into TeX, so only its plain characters are "
+        "kept. Compare it with the source."
+    ),
+    "equation_missing": (
+        "A formula in the file could not be read and is missing from the text. "
+        "Add it from the source."
+    ),
+    "footnote_missing": (
+        "A footnote in this RTF file could not be read. Save the file as DOCX and "
+        "import it again."
+    ),
+    "encoding_guessed": (
+        "The file is not UTF-8 and does not name its character set, so it was "
+        "guessed. Check accented and non-Latin letters, or save the file as UTF-8 "
+        "and import it again."
+    ),
     "text_lost": (
         "Letters, digits or symbols of the accepted page are missing from the finished "
         "document. Compare this page with the source."
@@ -92,6 +118,7 @@ _ISSUE_REASONS = {
     ),
 }
 _MAX_IMPORT_EXCERPTS = 10
+_SOURCE_DAMAGE = frozenset({"encoding_guessed", "image_missing"})
 
 
 @dataclass(frozen=True)
@@ -237,7 +264,7 @@ def import_issues(repairs: Iterable[ReferenceRepair]) -> list[dict[str, Any]]:
         reports.append(
             {
                 "key": f"import-{code.replace('_', '-')}",
-                "kind": "source_damage" if code == "image_missing" else "structure",
+                "kind": "source_damage" if code in _SOURCE_DAMAGE else "structure",
                 "excerpt": "\n".join(excerpts[:_MAX_IMPORT_EXCERPTS])[:2000],
                 "reason": _ISSUE_REASONS[code] + places,
                 "suggested_readings": [],

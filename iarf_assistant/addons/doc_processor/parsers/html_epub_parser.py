@@ -5,15 +5,16 @@ import os
 import posixpath
 import re
 import stat
+import tempfile
 import zipfile
 from html import escape
 from pathlib import Path
-from urllib.parse import unquote, unquote_to_bytes, urlparse, urlsplit
+from urllib.parse import unquote, unquote_to_bytes, urlparse
 from xml.etree.ElementTree import ParseError
 
 from bs4 import BeautifulSoup
 
-from carlina.core.semantic_html import SAFE_TOKEN_RE
+from carlina.core.semantic_html import SAFE_TOKEN_RE, split_url
 from iarf_assistant.core.upload_paths import uploads_root
 
 from ..archive_safety import (
@@ -24,6 +25,15 @@ from ..archive_safety import (
     validate_zip_archive,
 )
 from ..note_marks import MISSING_TARGET, name_anchors, prepare_imported_references
+from ..reference_repair import ReferenceRepair, readable_excerpt
+from .import_content import (
+    StoreImage,
+    decode_source,
+    guessed_encoding,
+    prepare_content,
+    settle_images,
+)
+from .mathml import local_name, math_to_tex
 
 MAX_DOCX_IMAGE_BYTES = 25 * 1024 * 1024
 _MALFORMED_ESCAPE_RE = re.compile(r"%(?![0-9a-fA-F]{2})")
@@ -32,9 +42,8 @@ _UNSAFE_ENCODED_PATH_CHARACTER_RE = re.compile(r"%(?:2f|5c|3f|23|25|3a)", re.IGN
 
 def _docx_image_member(source: str, archive_members: set[str]) -> str | None:
     """Return one exact package-local image member, without resolving paths."""
-    try:
-        parsed = urlsplit(source)
-    except ValueError:
+    parsed = split_url(source)
+    if parsed is None:
         return None
     if (
         parsed.scheme
@@ -65,11 +74,11 @@ def _docx_image_member(source: str, archive_members: set[str]) -> str | None:
     return member
 
 
-def _docx_image_filename(member: str, data: bytes) -> str:
+def _docx_image_filename(member: str, data: bytes, prefix: str = "docx") -> str:
     suffix = Path(member).suffix.removeprefix(".")
     if not suffix or not re.fullmatch(r"[A-Za-z0-9]{1,10}", suffix):
         suffix = "bin"
-    return f"docx_{hashlib.sha256(data).hexdigest()}.{suffix.lower()}"
+    return f"{prefix}_{hashlib.sha256(data).hexdigest()}.{suffix.lower()}"
 
 
 def _existing_docx_image_matches(output_path: Path, data: bytes) -> bool:
@@ -103,9 +112,11 @@ def _existing_docx_image_matches(output_path: Path, data: bytes) -> bool:
     return True
 
 
-def _docx_image_output(path: Path, member: str, data: bytes) -> Path:
+def _docx_image_output(
+    path: Path, member: str, data: bytes, prefix: str = "docx"
+) -> Path:
     """Create one private image file or verify an exact prior extraction."""
-    output_path = path.parent / _docx_image_filename(member, data)
+    output_path = path.parent / _docx_image_filename(member, data, prefix)
     if _existing_docx_image_matches(output_path, data):
         return output_path
 
@@ -137,6 +148,14 @@ def _docx_image_output(path: Path, member: str, data: bytes) -> Path:
     return output_path
 
 
+def image_store(path: Path, prefix: str) -> StoreImage:
+    """Write pictures beside the imported file and return their names."""
+
+    return lambda data, suffix: _docx_image_output(
+        path, f"image.{suffix}", data, prefix
+    ).name
+
+
 def _materialize_docx_images(
     html: str, path: Path, archive: zipfile.ZipFile, archive_members: set[str]
 ) -> str:
@@ -148,10 +167,7 @@ def _materialize_docx_images(
             continue
         member = _docx_image_member(source, archive_members)
         if member is None:
-            try:
-                parsed = urlsplit(source)
-            except ValueError:
-                parsed = None
+            parsed = split_url(source)
             if parsed is None or not (parsed.scheme or parsed.netloc):
                 image.attrs.pop("src", None)
             continue
@@ -164,6 +180,102 @@ def _materialize_docx_images(
             extracted_by_member[member] = _docx_image_output(path, member, data).name
         image["src"] = extracted_by_member[member]
     return str(soup)
+
+
+# Formulas arrive as TeX between ``\( \)``. The default is letters in italics,
+# which turns a fraction into two numbers beside each other.
+_TEX_FORMULAS = "--mathjax"
+
+
+def _materialize_pandoc_media(html: str, path: Path, media: Path) -> str:
+    """Move the pictures that Pandoc took out of an ODT or RTF beside it."""
+
+    soup = BeautifulSoup(html, "html.parser")
+    prefix = path.suffix.lower().removeprefix(".")
+    for image in soup.find_all("img"):
+        source = str(image.get("src") or "")
+        if source.startswith(("http://", "https://", "//", "data:")):
+            continue
+        extracted = Path(source).resolve()
+        if extracted.is_relative_to(media.resolve()) and extracted.is_file():
+            data = extracted.read_bytes()
+            stored = _docx_image_output(path, extracted.name, data, prefix)
+            image["src"] = stored.name
+        else:
+            # Never let a document name another file of this computer.
+            image.attrs.pop("src", None)
+    return str(soup)
+
+
+def _unread_content(path: Path, html: str) -> list[ReferenceRepair]:
+    """Name what Pandoc is known to pass over in ODT and RTF."""
+
+    if path.suffix.lower() == ".rtf":
+        # Word writes ``{\\footnote``, which is read; the starred form is not.
+        count = path.read_bytes().count(b"{\\*\\footnote")
+        return [ReferenceRepair("footnote_missing")] * count
+    if path.suffix.lower() != ".odt":
+        return []
+    formulas: list[str] = []
+    with zipfile.ZipFile(path) as archive:
+        for name in validate_zip_archive(archive):
+            if not name.endswith("/content.xml"):
+                continue
+            content = read_zip_member(archive, name).decode("utf-8", errors="ignore")
+            # Only the formulas are read, which the tolerant reader finds.
+            soup = BeautifulSoup(
+                re.sub(r"^\s*<\?xml[^>]*>", "", content), "html.parser"
+            )
+            formulas.extend(
+                math_to_tex(math) or ""
+                for math in soup.find_all(True)
+                if local_name(math) == "math"
+            )
+    return _missing_formulas(formulas, html)
+
+
+def _missing_formulas(formulas: list[str], html: str) -> list[ReferenceRepair]:
+    """Name the formulas that did not arrive. How many did is certain, which is not."""
+
+    def characters(tex: str) -> str:
+        return "".join(filter(str.isalnum, re.sub(r"\\[A-Za-z]+", "", tex)))
+
+    if 'class="math' not in html:
+        return [
+            ReferenceRepair("equation_missing", excerpt=readable_excerpt(tex))
+            for tex in formulas
+        ]
+    arrived = [
+        characters(tag.get_text())
+        for tag in BeautifulSoup(html, "html.parser").find_all("span", class_="math")
+    ]
+    count = len(formulas) - len(arrived)
+    for tex in list(formulas):
+        if characters(tex) in arrived:
+            arrived.remove(characters(tex))
+            formulas.remove(tex)
+    if len(formulas) != count:
+        formulas = [""] * count
+    return [
+        ReferenceRepair("equation_missing", excerpt=readable_excerpt(tex))
+        for tex in formulas
+    ]
+
+
+def _drop_repeated_title(soup: BeautifulSoup) -> None:
+    """Pandoc's title block must not say again what a heading of the text says."""
+
+    header = soup.find(id="title-block-header")
+    title = header.find(class_="title") if header else None
+    if header is None or title is None:
+        return
+    wanted = " ".join(title.get_text().split()).casefold()
+    if any(
+        " ".join(heading.get_text().split()).casefold() == wanted
+        for heading in soup.find_all(re.compile("^h[1-6]$"))
+        if heading is not title
+    ):
+        title.decompose()
 
 
 def _normalize_xhtml_namespaces(soup: BeautifulSoup) -> None:
@@ -193,11 +305,17 @@ class HtmlEpubParser:
         self.llm_service = llm_service
         self.settings = settings or {}
         self.metrics = {}
+        self.import_repairs: tuple[ReferenceRepair, ...] = ()
 
     def _read_html_file(self, path: Path) -> str:
-        return path.read_text(encoding="utf-8", errors="replace")
+        text, guessed = decode_source(path.read_bytes(), html=True)
+        self.import_repairs = guessed_encoding(guessed)
+        return text
 
-    def _read_epub(self, path: Path) -> str:
+    def _read_epub(
+        self, path: Path, repairs: list[ReferenceRepair] | None = None
+    ) -> str:
+        repairs = [] if repairs is None else repairs
         container_ns = {"container": "urn:oasis:names:tc:opendocument:xmlns:container"}
         opf_ns = {"opf": "http://www.idpf.org/2007/opf"}
         with zipfile.ZipFile(path) as archive:
@@ -267,6 +385,7 @@ class HtmlEpubParser:
                 for nav in body.find_all("nav"):
                     if set(str(nav.get("epub:type", "")).split()) & {"toc", "page-list", "landmarks"}:
                         nav.decompose()
+                prepare_content(body, repairs)
                 fragment = BeautifulSoup(body.decode_contents(), "html.parser")
                 wrapper = fragment.new_tag("section", id=f"epub-document-{index}")
                 wrapper["data-epub-source"] = member
@@ -304,8 +423,8 @@ class HtmlEpubParser:
             for member, index, fragment in documents:
                 for image in fragment.find_all("img"):
                     source = str(image.get("src") or "").strip()
-                    parsed = urlparse(source)
-                    if not source or parsed.scheme or source.startswith("//"):
+                    parsed = split_url(source)
+                    if not source or parsed is None or parsed.scheme or source.startswith("//"):
                         continue
                     resource_member = posixpath.normpath(
                         posixpath.join(posixpath.dirname(member), unquote(parsed.path))
@@ -329,7 +448,10 @@ class HtmlEpubParser:
 
                 for anchor in fragment.find_all("a", href=True):
                     href = str(anchor.get("href") or "")
-                    parsed = urlparse(href)
+                    parsed = split_url(href)
+                    if parsed is None:
+                        anchor["href"] = MISSING_TARGET
+                        continue
                     if parsed.scheme or href.startswith("//"):
                         continue
                     target_member = member
@@ -362,11 +484,13 @@ class HtmlEpubParser:
             try:
                 with zipfile.ZipFile(path) as archive:
                     archive_members = set(validate_zip_archive(archive))
+                    # A standalone page carries Title, Subtitle, Author and
+                    # Date, which Pandoc reads as metadata and not as text.
                     html = pypandoc.convert_file(
                         str(path),
                         to="html",
                         format=None,
-                        extra_args=["--sandbox"],
+                        extra_args=["--sandbox", "--standalone", _TEX_FORMULAS],
                     )
                     return _materialize_docx_images(
                         html,
@@ -379,15 +503,41 @@ class HtmlEpubParser:
                     "DOCX package is not a valid ZIP archive."
                 ) from exc
 
-        return pypandoc.convert_file(str(path), to="html", format=None)
+        if path.suffix.lower() == ".odt":
+            with zipfile.ZipFile(path) as archive:
+                validate_zip_archive(archive)
+        with tempfile.TemporaryDirectory() as media:
+            html = pypandoc.convert_file(
+                str(path),
+                to="html",
+                format=None,
+                extra_args=[
+                    "--sandbox",
+                    f"--extract-media={media}",
+                    _TEX_FORMULAS,
+                ],
+            )
+            return _materialize_pandoc_media(html, path, Path(media))
 
     def _text_fallback(self, path: Path) -> str:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text, guessed = decode_source(path.read_bytes(), html=False)
+        self.import_repairs = guessed_encoding(guessed)
         paragraphs = [line.strip() for line in text.splitlines() if line.strip()]
         return "\n".join(f"<p>{escape(line)}</p>" for line in paragraphs) or "<p></p>"
 
-    def _normalize_html(self, html: str) -> str:
+    def _normalize_html(
+        self, html: str, path: Path, repairs: list[ReferenceRepair]
+    ) -> str:
         soup = BeautifulSoup(html or "", "html.parser")
+        _drop_repeated_title(soup)
+        body = soup.body or soup
+        prepare_content(body, repairs)
+        settle_images(body, path.parent, image_store(path, "html"), repairs)
+        if repairs and not body.get_text(strip=True) and body.find("img") is None:
+            raise ValueError(
+                "Nothing readable could be imported from this file. It holds only "
+                "content that cannot be kept, such as drawings or form fields."
+            )
         prepare_imported_references(soup)
         body = soup.body
         if body is not None:
@@ -397,12 +547,16 @@ class HtmlEpubParser:
     def process(self):
         path = Path(self.file_path)
         suffix = path.suffix.lower()
+        repairs: list[ReferenceRepair] = []
         if suffix in {".html", ".htm"}:
             html = self._read_html_file(path)
         elif suffix == ".epub":
-            html = self._read_epub(path)
-        elif suffix in {".docx", ".doc", ".odt", ".rtf"}:
+            html = self._read_epub(path, repairs)
+        elif suffix in {".docx", ".odt", ".rtf"}:
             html = self._pandoc_convert(path)
+            repairs.extend(_unread_content(path, html))
         else:
             html = self._text_fallback(path)
-        return "COMPLETED", self._normalize_html(html)
+        html = self._normalize_html(html, path, repairs)
+        self.import_repairs = (*self.import_repairs, *repairs)
+        return "COMPLETED", html

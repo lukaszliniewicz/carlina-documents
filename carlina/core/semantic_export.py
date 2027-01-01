@@ -36,6 +36,7 @@ from .semantic_html import (
     SEMANTIC_DROP_CONTENT_TAGS,
     SEMANTIC_HTML_CONTRACT_VERSION,
     allowed_attributes,
+    split_url,
 )
 from .semantic_images import diagnose_image_descriptions
 
@@ -152,9 +153,9 @@ def _safe_link_value(value: str) -> bool:
         return False
     if value.startswith("#"):
         return len(value) > 1 and bool(SAFE_IDENTIFIER_RE.fullmatch(value[1:]))
-    from urllib.parse import urlsplit
-
-    parsed = urlsplit(value)
+    parsed = split_url(value)
+    if parsed is None:
+        return False
     return not parsed.scheme or parsed.scheme.lower() in SAFE_LINK_SCHEMES
 
 

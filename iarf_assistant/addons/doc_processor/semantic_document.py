@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, Comment, Tag
 from bs4.element import ProcessingInstruction
@@ -29,6 +29,7 @@ from carlina.core.semantic_html import (
     SEMANTIC_DROP_CONTENT_TAGS,
     SEMANTIC_HTML_CONTRACT_VERSION,
     allowed_attributes,
+    split_url,
 )
 from carlina.core.semantic_images import diagnose_image_descriptions
 
@@ -40,6 +41,10 @@ from .ruby import normalize_ruby, text_without_readings
 MAX_SEMANTIC_DIAGNOSTICS = 64
 MAX_DIAGNOSTIC_VALUE_BYTES = 256
 MAX_ATTRIBUTE_CHARS = 4_096
+# Attributes that hold words for a reader: lines are joined and length is cut.
+_PROSE_ATTRIBUTES = frozenset({"alt", "aria-label", "title"})
+_SPACES_RE = re.compile(r"\s+")
+_LINE_BREAKS = frozenset("\t\n\x0b\x0c\r")
 _HEADING_RE = re.compile(r"^h[1-6]$")
 _LEGACY_NOTE_ID_RE = re.compile(r"^fn-?[0-9]{1,6}$", re.IGNORECASE)
 
@@ -96,6 +101,22 @@ def _safe_scalar(value: Any, maximum: int = MAX_ATTRIBUTE_CHARS) -> str | None:
     return candidate
 
 
+def _one_line(value: Any) -> str:
+    """Join the lines of a description; a model or a source may wrap it."""
+
+    return _SPACES_RE.sub(
+        lambda spaces: spaces[0] if _LINE_BREAKS.isdisjoint(spaces[0]) else " ",
+        _attribute_text(value),
+    )
+
+
+def _shortened(value: str) -> str:
+    """Cut a description at a character, within the limit of an attribute."""
+
+    encoded = value.strip().encode("utf-8", errors="replace")
+    return encoded[:MAX_ATTRIBUTE_CHARS].decode("utf-8", errors="ignore")
+
+
 def _safe_uri(value: Any) -> str | None:
     candidate = _safe_scalar(value)
     if candidate is None or "\\" in candidate or candidate.startswith("//"):
@@ -106,8 +127,10 @@ def _safe_uri(value: Any) -> str | None:
             if len(candidate) > 1 and SAFE_IDENTIFIER_RE.fullmatch(candidate[1:])
             else None
         )
-    parsed = urlsplit(candidate)
-    return candidate if parsed.scheme.lower() in SAFE_LINK_SCHEMES else None
+    parsed = split_url(candidate)
+    if parsed is None or parsed.scheme.lower() not in SAFE_LINK_SCHEMES:
+        return None
+    return candidate
 
 
 def _owner_root(
@@ -159,7 +182,9 @@ def _canonical_image_source(
         return candidate
     if "\\" in candidate:
         return None
-    parsed = urlsplit(candidate)
+    parsed = split_url(candidate)
+    if parsed is None:
+        return None
     if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
         return None
     path = parsed.path
@@ -215,12 +240,18 @@ def _safe_attribute(
         )
     if attr_name in {"href", "cite"}:
         return _safe_uri(value)
-    if attr_name == "hidden":
+    # These two say something by being empty.
+    if attr_name in {"hidden", "reversed"}:
+        empty_or_own = {"", attr_name}
         return (
-            "hidden"
-            if _attribute_text(value).strip().casefold() in {"", "hidden"}
+            attr_name
+            if _attribute_text(value).strip().casefold() in empty_or_own
             else None
         )
+    if attr_name == "alt" and not _attribute_text(value).strip():
+        return ""
+    if attr_name in _PROSE_ATTRIBUTES:
+        value = _one_line(value)
     value = _safe_scalar(value)
     if value is None:
         return None
@@ -246,8 +277,6 @@ def _safe_attribute(
         )
     if attr_name in {"colspan", "rowspan", "span", "width", "height", "start", "value"}:
         return value if SAFE_INTEGER_RE.fullmatch(value) else None
-    if attr_name == "reversed":
-        return "reversed" if value.casefold() in {"", "reversed"} else None
     if attr_name == "type" and tag_name == "ol":
         return value if value in {"1", "a", "A", "i", "I"} else None
     if attr_name == "scope":
@@ -537,10 +566,16 @@ def canonicalize_document_html(
                 del tag.attrs[raw_name]
                 _diagnostic(diagnostics, "warning", "unsafe_attribute_removed")
                 continue
+            given = tag.attrs[raw_name]
+            if attr_name in _PROSE_ATTRIBUTES:
+                line = _one_line(given).strip()
+                if len(line.encode("utf-8", errors="replace")) > MAX_ATTRIBUTE_CHARS:
+                    given = _shortened(line)
+                    _diagnostic(diagnostics, "warning", "attribute_shortened")
             cleaned = _safe_attribute(
                 name,
                 attr_name,
-                tag.attrs[raw_name],
+                given,
                 user_id=user_id,
                 source_file_path=source_file_path,
                 uploads_dir=uploads_dir,

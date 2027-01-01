@@ -8,6 +8,7 @@ the boundary where a document is accepted or rendered.
 from __future__ import annotations
 
 import re
+from urllib.parse import SplitResult, urlsplit
 
 SEMANTIC_HTML_CONTRACT_VERSION = "1"
 
@@ -77,6 +78,15 @@ SAFE_DATA_IMAGE_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_INLINE_IMAGE_CHARS = 1_048_576
+
+
+def split_url(value: str) -> SplitResult | None:
+    """Split an address of an untrusted document; ``None`` if it is not one."""
+
+    try:
+        return urlsplit(value)
+    except ValueError:
+        return None
 
 
 def allowed_attributes(tag_name: str) -> frozenset[str]:

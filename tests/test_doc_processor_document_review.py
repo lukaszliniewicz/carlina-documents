@@ -769,7 +769,7 @@ def test_literal_replacement_multiple_inline_matches_escapes_markup():
 @pytest.mark.parametrize(
     "resource",
     [
-        "<img>",
+        '<img src="plate.png">',
         '<span role="doc-pagebreak"></span>',
         '<span role="doc-noteref">1</span>',
     ],
