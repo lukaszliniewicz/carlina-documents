@@ -1187,9 +1187,9 @@
     }
   }
 
-  function askAgentForRequests() {
+  function askAgentForRequest(request) {
     retranslationRequestsOpen = false;
-    handoffRequest = agentRequest(workspaceProject, { retranslation: true });
+    handoffRequest = agentRequest(workspaceProject, request.id);
   }
 
   async function chooseModelInstead() {
@@ -1275,7 +1275,7 @@
         if (startedOperation?.id) operation = startedOperation;
         polling.start();
       } else if (accessRole === "owner" && !modelChosen) {
-        handoffRequest = agentRequest(workspaceProject, { retranslation: true });
+        handoffRequest = agentRequest(workspaceProject, requestId);
       }
       retranslationOpen = false;
       clearBlockSelection();
@@ -2526,7 +2526,7 @@
         onAttach={attachRetranslationDossier}
         onExecute={executeSavedRetranslation}
         {modelChosen}
-        onAskAgent={askAgentForRequests}
+        onAskAgent={askAgentForRequest}
         onCloseRequest={closeRetranslationRequest}
       />
 

@@ -593,6 +593,8 @@ class WorkerNode:
     # What else has to be recorded about a job that ended too many workers.
     _lost_job = None
     _others_first_until = 0.0
+    # The time of day at which this worker was last seen to run.
+    _awake_at = math.inf
 
     def on_lost_job(self, func):
         """Register ``func(task_name, payload, task_queue, job_id, error)``."""
@@ -797,8 +799,14 @@ class WorkerNode:
                     # envelope back rather than silently losing a retry.
                     task_queue.queue.append(job)
                     time.sleep(min(retry_delay, 5))
+                # A long job is no sleep: its heartbeat watched for that.
+                self._awake_at = time.time()
 
     def _claim(self, queue):
+        # The computer can also sleep between two waits.
+        if time.time() - self._awake_at > SLEPT_SECONDS:
+            self._let_others_renew()
+        self._awake_at = time.time()
         if time.monotonic() < self._others_first_until:
             return queue.claim(lease_seconds=CLAIM_SECONDS, take_over=False)
         return queue.claim(lease_seconds=CLAIM_SECONDS)
@@ -814,7 +822,8 @@ class WorkerNode:
 
         before = time.time()
         outcome = wait(seconds)
-        if time.time() - before > seconds + SLEPT_SECONDS:
+        self._awake_at = time.time()
+        if self._awake_at - before > seconds + SLEPT_SECONDS:
             self._let_others_renew()
         return outcome
 

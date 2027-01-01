@@ -124,7 +124,7 @@
               <div class="actions">
                 <button type="button" class="btn" disabled={Boolean(busyRequestId)} on:click={() => onCloseRequest(request)}>Close request</button>
                 {#if !modelChosen}
-                  <button type="button" class="btn primary" disabled={Boolean(busyRequestId)} on:click={onAskAgent}>Give it to an agent</button>
+                  <button type="button" class="btn primary" disabled={Boolean(busyRequestId)} on:click={() => onAskAgent(request)}>Give it to an agent</button>
                 {:else if request.state === "started"}
                   <button
                     type="button"

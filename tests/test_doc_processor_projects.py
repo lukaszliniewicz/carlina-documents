@@ -2038,6 +2038,34 @@ def test_deleting_a_book_ends_the_run_of_its_agent(collection):
     assert execution.status == "cancelled"
 
 
+def test_a_book_is_deleted_although_its_agent_finishes_just_then(
+    collection, monkeypatch
+):
+    document = collection.run.documents[0].document
+    execution = _mcp_jobs.create_execution(1, "doc_processor", "document", document.id, {})
+    document.settings = {"mcp_execution_id": execution.id}
+    document.status = "processing"
+    db.session.commit()
+    document_id, execution_id = document.id, execution.id
+    runs = import_module(f"{routes.__package__}.document_runs")
+    transition = runs.transition_execution
+
+    def finish_first(record, status):
+        # A worker of another process has completed the run since it was read.
+        table = type(record).__table__
+        with db.engine.begin() as other:
+            other.execute(
+                table.update().where(table.c.id == execution_id).values(status="completed")
+            )
+        return transition(record, status)
+
+    monkeypatch.setattr(runs, "transition_execution", finish_first)
+    collection.call(routes.delete_document, document_id, method="DELETE")
+    db.session.expire_all()
+    assert db.session.get(ProcessedDocument, document_id) is None
+    assert db.session.get(type(execution), execution_id).status == "completed"
+
+
 def test_a_book_that_was_stopped_does_not_come_back_as_waiting(
     collection, tmp_path, monkeypatch
 ):

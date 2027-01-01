@@ -145,6 +145,7 @@ def _restore_dispatch_snapshot(
     entry: ProjectRunDocument,
     document: ProcessedDocument,
     *,
+    dispatched: str,
     entry_status: str,
     entry_started_at,
     entry_completed_at,
@@ -154,17 +155,34 @@ def _restore_dispatch_snapshot(
     document_settings: dict | None,
     document_error_message,
 ):
-    """Undo an unqueued dispatch mutation after losing scheduler ownership."""
+    """Undo an unqueued dispatch mutation after losing scheduler ownership.
 
-    entry.status = entry_status
-    entry.started_at = entry_started_at
-    entry.completed_at = entry_completed_at
-    entry.error_message = entry_error_message
-    entry.job_id = entry_job_id
-    document.status = document_status
-    document.settings = deepcopy(document_settings)
-    document.error_message = document_error_message
-    flag_modified(document, "settings")
+    An entry that has left the status it was dispatched with was stopped or taken
+    over meanwhile, and so is a document that no longer works for it.
+    """
+
+    restored = ProjectRunDocument.query.filter_by(
+        id=entry.id, status=dispatched
+    ).update(
+        {
+            "status": entry_status,
+            "started_at": entry_started_at,
+            "completed_at": entry_completed_at,
+            "error_message": entry_error_message,
+            "job_id": entry_job_id,
+        }
+    )
+    if restored != 1:
+        db.session.rollback()
+        return
+    # Nobody else can write from here to the commit.
+    db.session.refresh(document)
+    working_for = (document.settings or {}).get("active_project_run_document_id")
+    if document.status == dispatched and working_for == entry.id:
+        document.status = document_status
+        document.settings = deepcopy(document_settings)
+        document.error_message = document_error_message
+        flag_modified(document, "settings")
     db.session.commit()
 
 
@@ -414,6 +432,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
                 _restore_dispatch_snapshot(
                     entry,
                     entry.document,
+                    dispatched="scheduling",
                     entry_status=original_entry_status,
                     entry_started_at=original_entry_started_at,
                     entry_completed_at=original_entry_completed_at,
@@ -445,6 +464,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             _restore_dispatch_snapshot(
                 entry,
                 document,
+                dispatched="scheduling",
                 entry_status=original_entry_status,
                 entry_started_at=original_entry_started_at,
                 entry_completed_at=original_entry_completed_at,
@@ -481,6 +501,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             _restore_dispatch_snapshot(
                 entry,
                 document,
+                dispatched=status,
                 entry_status=original_entry_status,
                 entry_started_at=original_entry_started_at,
                 entry_completed_at=original_entry_completed_at,
@@ -513,6 +534,7 @@ def _schedule_project_run_unlocked(run_id: str, task_queue, heartbeat=None) -> P
             _restore_dispatch_snapshot(
                 entry,
                 document,
+                dispatched=status,
                 entry_status=original_entry_status,
                 entry_started_at=original_entry_started_at,
                 entry_completed_at=original_entry_completed_at,

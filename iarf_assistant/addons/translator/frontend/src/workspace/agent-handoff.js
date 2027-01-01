@@ -1,8 +1,11 @@
-/** What the owner can paste to an agent, which then works through Carlina's MCP tools. */
-export function agentRequest(project, { retranslation = false } = {}) {
+/**
+ * What the owner can paste to an agent, which then works through Carlina's MCP tools:
+ * the rest of the translation, or one retranslation request.
+ */
+export function agentRequest(project, retranslationRequestId = "") {
   const which = `the translation project "${project?.name || "Translation"}" (project_id ${project?.id || ""})`;
-  return retranslation
-    ? `In Carlina, carry out the open retranslation requests of ${which}. Read them with carlina_translator_get. If one has no research yet, submit yours first with carlina_translator_research_dossier_submit. Start each one with carlina_translator_start in passive mode and its retranslation_request_id, then claim and submit its packets.`
+  return retranslationRequestId
+    ? `In Carlina, carry out one retranslation request of ${which}: retranslation_request_id ${retranslationRequestId}. Read it with carlina_translator_get. If it waits for research, submit yours first with carlina_translator_research_dossier_submit. Start it with carlina_translator_start in passive mode and this retranslation_request_id, then claim and submit its packets.`
     : `In Carlina, translate the remaining blocks of ${which}. Start with carlina_translator_start in passive mode, then claim and submit the packets until the job is completed.`;
 }
 

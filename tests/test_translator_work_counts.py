@@ -175,7 +175,9 @@ def test_a_proposed_term_is_verified_once_and_nobody_can_change_it(app: Any) -> 
 def test_a_plan_without_blocks_counts_as_what_it_still_holds() -> None:
     plans = persistence.verified_source_plans
     weigh = plans.__dict__["_weigh"]
-    book = SimpleNamespace(blocks=(), snapshot=SimpleNamespace(output_html="x" * 80_000))
+    book = SimpleNamespace(
+        blocks=(), snapshot=SimpleNamespace(output_html="x" * 80_000)
+    )
     assert weigh(book) == 11
 
 

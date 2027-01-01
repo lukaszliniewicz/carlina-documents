@@ -208,6 +208,13 @@ def passive_execution_context() -> PassiveExecutionContext | None:
     return _PASSIVE_EXECUTION.get()
 
 
+def passive_work_position() -> dict[str, Any]:
+    """Return the columns that tell the packets of one batch apart."""
+
+    dispatch = _PASSIVE_DISPATCH.get() or {}
+    return {key: dispatch.get(key) for key in ("unit_index", "is_batch_terminal_unit")}
+
+
 @contextmanager
 def passive_dispatch(dispatch: Mapping[str, Any] | None) -> Iterator[None]:
     """Temporarily merge immutable dispatch metadata for passive packets."""

@@ -445,22 +445,27 @@ def test_a_new_worker_lets_the_others_renew_first(
         assert queue.get_status(job_id)["status"] == "completed"
 
 
-@pytest.mark.parametrize("during", ["rest", "job"])
+@pytest.mark.parametrize("during", ["rest", "job", "between"])
 def test_after_a_sleep_the_others_may_renew_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
 ) -> None:
     clock = SimpleNamespace(wall=1000.0, run=50.0)
 
-    def rest(_seconds: float) -> bool:
-        # On Windows both clocks go on while the computer sleeps.
-        clock.wall, clock.run = clock.wall + 3600, clock.run + 3600
+    def rest(seconds: float) -> bool:
+        clock.wall, clock.run = clock.wall + seconds, clock.run + seconds
         return True
+
+    def sleep(_seconds: float) -> bool:
+        # On Windows both clocks go on while the computer sleeps.
+        return rest(3600)
 
     monkeypatch.setattr(
         _queue,
         "time",
         SimpleNamespace(
-            time=lambda: clock.wall, monotonic=lambda: clock.run, sleep=rest
+            time=lambda: clock.wall,
+            monotonic=lambda: clock.run,
+            sleep=sleep if during == "rest" else rest,
         ),
     )
     asked: list[dict[str, Any]] = []
@@ -469,10 +474,14 @@ def test_after_a_sleep_the_others_may_renew_first(
     node._claim(queue)
     if during == "rest":
         node._rest(0.5)
+    elif during == "job":
+        node._renew_queue_claim(queue, "a claim", SimpleNamespace(wait=sleep))
     else:
-        node._renew_queue_claim(queue, "a claim", SimpleNamespace(wait=rest))
+        node._rest(0.5)
+        sleep(0)
     node._claim(queue)
-    clock.wall, clock.run = clock.wall + 100, clock.run + 100
+    monkeypatch.setattr(_queue.time, "sleep", rest)
+    node._rest(100)
     node._claim(queue)
     assert [how.get("take_over", True) for how in asked] == [True, False, True]
 

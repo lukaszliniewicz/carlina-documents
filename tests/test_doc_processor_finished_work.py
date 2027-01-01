@@ -197,6 +197,19 @@ def _send(run, view, *arguments, method="POST", **json):
     return code, response.get_json()
 
 
+def _elsewhere(run, action):
+    """Do something as another process would, with a session of its own."""
+
+    def act():
+        with run.application.app_context():
+            action()
+            db.session.remove()
+
+    thread = threading.Thread(target=act)
+    thread.start()
+    thread.join()
+
+
 def _as_managed(run, status, **settings):
     """Turn the fixture's document into one that no agent works on."""
 
@@ -443,6 +456,41 @@ def test_a_provider_run_writes_nothing_after_it_was_cancelled(
         job_id,
     )
     assert _contents(run) == finished
+
+
+@pytest.mark.parametrize("outcome", ["PAUSED_USER", "COMPLETED"])
+def test_a_stopped_provider_run_leaves_a_newer_run_alone(
+    run, ready, monkeypatch, outcome
+):
+    _as_managed(run, "processing", active_job_id="older")
+    newer = {"active_job_id": "newer", "parsing_model": "another", "progress": 7}
+    html = "<main_content><p>Half a book.</p></main_content>"
+
+    class Parser:
+        """Reads on for a moment while the book is stopped and started again."""
+
+        def __init__(self, settings):
+            self.metrics = {"pages": 1}
+            self.settings = settings
+
+        def process(self, progress_callback, **_callbacks):
+            _elsewhere(run, lambda: _as_managed(run, "processing", **newer))
+            progress_callback(50, "Reading on")
+            state = {"html_parts": [html, None], "included_pages": [0, 1]}
+            return outcome, html if outcome == "COMPLETED" else state
+
+    monkeypatch.setattr(
+        worker, "get_parser", lambda *_a, settings, **_k: Parser(settings)
+    )
+    result = worker.process_document(
+        {"document_id": "synthetic", "user_id": 1, "engine_id": "llm_vision"},
+        run.queue,
+        "older",
+    )
+    document, _ = run.state()
+    assert result["superseded"] is True
+    assert (document.status, document.output_html) == ("processing", None)
+    assert {key: document.settings[key] for key in newer} == newer
 
 
 def test_stopping_a_restart_on_the_page_brings_the_book_back(run):
@@ -711,16 +759,13 @@ def test_a_run_stopped_while_its_next_book_is_prepared_starts_nothing(run, monke
 
     def stop_first(document):
         # The scheduler has read the run, and somebody stops it now.
-        def stop():
-            with run.application.app_context():
-                stopped = db.session.get(ProjectRun, run_id)
-                project_service.stop_project_run(stopped, run.queue, requested_by=1)
-                db.session.remove()
-
         monkeypatch.setattr(project_service, "lock_unchanged", unchanged)
-        thread = threading.Thread(target=stop)
-        thread.start()
-        thread.join()
+        _elsewhere(
+            run,
+            lambda: project_service.stop_project_run(
+                db.session.get(ProjectRun, run_id), run.queue, requested_by=1
+            ),
+        )
         return unchanged(document)
 
     monkeypatch.setattr(project_service, "lock_unchanged", stop_first)
@@ -729,6 +774,34 @@ def test_a_run_stopped_while_its_next_book_is_prepared_starts_nothing(run, monke
     assert queued == []
     assert _entries(run_id)["synthetic"].status == "cancelled"
     assert run.state()[0].status not in {"queued", "processing"}
+    assert db.session.get(ProjectRun, run_id).status == "cancelled"
+
+
+def test_a_run_stopped_before_its_scheduler_was_replaced_stays_stopped(run):
+    _as_managed(run, "created")
+    run_id = _waiting_entry(run, {"engine_id": "llm_vision"})
+
+    def heartbeat():
+        # The book is dispatched. Somebody stops the run, and then the scheduler
+        # finds that another one has replaced it.
+        status = db.session.scalar(
+            db.select(ProcessedDocument.status).filter_by(id="synthetic")
+        )
+        if status == "created":
+            return True
+        _elsewhere(
+            run,
+            lambda: project_service.stop_project_run(
+                db.session.get(ProjectRun, run_id), run.queue, requested_by=1
+            ),
+        )
+        return False
+
+    project_service._schedule_project_run_unlocked(
+        run_id, run.queue, heartbeat=heartbeat
+    )
+    assert _entries(run_id)["synthetic"].status == "cancelled"
+    assert run.state()[0].status == "cancelled"
     assert db.session.get(ProjectRun, run_id).status == "cancelled"
 
 

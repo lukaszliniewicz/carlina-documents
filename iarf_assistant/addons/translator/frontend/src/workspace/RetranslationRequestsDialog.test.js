@@ -88,7 +88,7 @@ describe("RetranslationRequestsDialog", () => {
 
     expect(view.queryByRole("button", { name: /check or retry/i })).toBeNull();
     await fireEvent.click(view.getByRole("button", { name: "Give it to an agent" }));
-    expect(onAskAgent).toHaveBeenCalledOnce();
+    expect(onAskAgent).toHaveBeenCalledExactlyOnceWith(started);
     await fireEvent.click(view.getByRole("button", { name: "Close request" }));
     expect(onCloseRequest).toHaveBeenCalledWith(started);
 

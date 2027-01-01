@@ -14,7 +14,11 @@ from typing import Any, Final, cast
 from sqlalchemy import ColumnElement, CursorResult, update
 from sqlalchemy.orm.attributes import flag_modified
 
-from ...core.mcp_jobs import MCP_NONTERMINAL_EXECUTION_STATUSES, transition_execution
+from ...core.mcp_jobs import (
+    MCP_NONTERMINAL_EXECUTION_STATUSES,
+    McpWorkError,
+    transition_execution,
+)
 from ...extensions import db
 from ...models import McpExecution
 from .models import DocumentMetadata, ProcessedDocument
@@ -193,7 +197,12 @@ def release_execution(document: ProcessedDocument) -> None:
     execution = _bound_execution(document)
     if execution is None:
         return
-    transition_execution(execution, "cancelled")
+    try:
+        transition_execution(execution, "cancelled")
+    except McpWorkError as exc:
+        if exc.code != "execution_conflict" or _bound_execution(document) is not None:
+            raise
+        # It ended by itself since it was read.
     settings = dict(_settings(document))
     settings["mcp_last_execution_id"] = execution.id
     for key in ("mcp_execution_id", "mcp_execution_mode"):

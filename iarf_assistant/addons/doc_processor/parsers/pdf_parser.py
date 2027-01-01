@@ -4170,9 +4170,15 @@ class PdfParser(PdfImageRenderer):
 
     @staticmethod
     def _has_asked_again(batch_id: str, attempt: int) -> bool:
-        """Say whether a passive run has a packet that follows this answer."""
+        """Say whether a passive run has a packet that follows this answer.
 
-        from ....core.mcp_completion import passive_execution_context
+        The packets that check the pages of an accepted answer do not ask again.
+        """
+
+        from ....core.mcp_completion import (
+            passive_execution_context,
+            passive_work_position,
+        )
 
         context = passive_execution_context()
         if context is None:
@@ -4183,6 +4189,7 @@ class PdfParser(PdfImageRenderer):
             execution_id=context.execution_id,
             batch_id=batch_id,
             dispatch_phase="page_extraction",
+            **passive_work_position(),
         ).count()
         return packets > attempt + 1
 

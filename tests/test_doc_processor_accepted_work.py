@@ -9,7 +9,13 @@ from unittest.mock import patch
 
 import pytest
 from bs4 import BeautifulSoup
-from passive_run_support import ISSUES_POLICY, page_html, passive_run
+from passive_run_support import (
+    ISSUES_POLICY,
+    claim_next_work,
+    page_html,
+    passive_run,
+    submit_work,
+)
 from sqlalchemy.exc import OperationalError
 from test_doc_processor_assembly_recovery import (
     AssemblyRecoveryService,
@@ -29,6 +35,7 @@ from test_doc_processor_resume_integration import (
 )
 
 pdf_parser = sys.modules[PdfParser.__module__]
+McpWorkItem = sys.modules[McpExecution.__module__].McpWorkItem
 PICTURES = {"extract_images": True, "correct_images": True}
 MAP = (
     '<figure><img src="[100, 100, 500, 500]" alt="Map"/>'
@@ -214,6 +221,31 @@ def test_an_older_run_keeps_the_answer_that_followed_a_repeated_one(
         assert document.error_message is None
         assert OLD_TEXT.strip() in document.output_html
         assert OTHER_TEXTS[0].strip() not in document.output_html
+
+
+def test_a_check_of_an_accepted_answer_does_not_ask_for_it_again(tmp_path, monkeypatch):
+    _give_text_layer(monkeypatch, {1})
+    with passive_run(
+        tmp_path, pages=2, batches=[(1, 2)], pdf_options={"evaluate": True}
+    ) as run:
+        run.answers = {1: page_html(f"<p>{OTHER_TEXTS[0]}</p>")}
+        for _ in range(2):
+            assert run.poll() is None
+            assert run.answer_all() == 1
+        # The answer is accepted, and its pages are evaluated one after the other.
+        assert run.poll() is None
+        claim = claim_next_work(run.principal, "agent", execution_id=run.execution_id)
+        answer = {"content": run.answers[1], "finish_reason": "stop"}
+        submit_work(run.principal, claim.work_item_id, claim.lease_token, answer)
+        assert run.poll() is None
+        db.session.remove()
+        packets = McpWorkItem.query.order_by(McpWorkItem.created_at).all()
+        assert [(item.unit_index, item.is_batch_terminal_unit) for item in packets] == [
+            (2, False),
+            (2, False),
+            (1, False),
+            (2, True),
+        ]
 
 
 def test_what_was_found_about_a_kept_page_outlives_a_failure(tmp_path, monkeypatch):

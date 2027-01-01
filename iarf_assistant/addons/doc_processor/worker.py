@@ -522,6 +522,12 @@ def _reserve_passive_write(doc: ProcessedDocument, job_id: str, *, statuses=("pr
     return True
 
 
+def _works_for(doc: ProcessedDocument, job_id: str | None) -> bool:
+    """Say whether a document still belongs to this job."""
+
+    return job_id is None or (doc.settings or {}).get("active_job_id") == job_id
+
+
 def _make_document_progress_callback(doc: ProcessedDocument, task_queue, job_id: str):
     from ...core.mcp_completion import passive_execution_context
 
@@ -542,8 +548,8 @@ def _make_document_progress_callback(doc: ProcessedDocument, task_queue, job_id:
             )
         if _reserve_passive_write(doc, job_id):
             db.session.refresh(doc)
-        elif doc.status in _ENDED:
-            return  # Stopped meanwhile: leave the document as it is.
+        elif doc.status in _ENDED or not _works_for(doc, job_id):
+            return  # Stopped or started again: leave the document as it is.
         doc.settings = doc.settings or {}
         doc.settings["progress"] = normalized_pct
         doc.settings["progress_msg"] = msg
@@ -1172,9 +1178,11 @@ def _process_with_native_parser(
     if (
         not _reserve_passive_write(doc, str(job_id))
         and sa_inspect(doc, raiseerr=False) is not None
-        and not lock_unless_finished(doc)
+        and not (lock_unless_finished(doc) and _works_for(doc, job_id))
     ):
-        # The run was cancelled meanwhile and the finished document is back.
+        # The run was cancelled meanwhile. The finished document is back, or a
+        # newer job has the document.
+        db.session.rollback()
         return {"interrupted": True, "control_action": "stop", "html": ""}
     parser_settings = getattr(parser, "settings", None)
     if isinstance(parser_settings, dict):
