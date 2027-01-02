@@ -2,6 +2,8 @@
   import type { FrontendNavigationItem } from "@carlina/sdk";
   import { Icon, type IconName } from "@carlina/ui";
 
+  import { isCurrentDestination } from "../lib/application-profile.ts";
+
   interface Props {
     navigation: FrontendNavigationItem[];
     currentPath: string;
@@ -20,8 +22,7 @@
   }
 
   function isActive(item: FrontendNavigationItem): boolean {
-    return (currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/") ===
-      (item.href.split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/");
+    return isCurrentDestination(item.href, currentPath);
   }
 </script>
 

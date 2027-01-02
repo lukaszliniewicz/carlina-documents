@@ -3,7 +3,9 @@
   import { createEventDispatcher, onDestroy, tick } from "svelte";
   import { getDocument, getSourceFileUrl, reextractDocumentMetadata, updateDocumentContent, updateDocumentMetadata } from "../lib/api";
   import { applyContentPatches, editableSemanticBlocks, editorHtmlFromDocument, findBlockInPreview, headingNavigationTargets, pathWithout, previewHtmlWithListMarkers, removedBlocks, scrollHeadingInPreview, validateContentPatches, type EditableSemanticBlock, type HeadingNavigationTarget, type SemanticContentPatch } from "../lib/semanticHtml";
+  import type { DocumentView } from "../lib/address";
   import type { CanonicalDocumentMetadata, ProcessedDocument } from "../lib/types";
+  import { documentTitle } from "../lib/utils";
   import PageFurnitureCleanup from "./PageFurnitureCleanup.svelte";
   import PageBoundaryRepair from "./PageBoundaryRepair.svelte";
   import BaseModal from "./BaseModal.svelte";
@@ -15,7 +17,10 @@
   export let open = false;
   export let documentId: string | null = null;
   export let initialAnchor = "";
-  const dispatch = createEventDispatcher<{ close: void; saved: void; export: string }>();
+  export let initialView: DocumentView = "text";
+  const dispatch = createEventDispatcher<{ close: void; saved: void; export: string; view: DocumentView }>();
+  type Tab = "html" | "md" | "metadata" | "issues";
+  const tabs: Record<DocumentView, Tab> = { text: "html", markdown: "md", details: "metadata", issues: "issues" };
 
   let lastDocumentId: string | null = null;
   let documentPayload: ProcessedDocument | null = null;
@@ -24,7 +29,8 @@
   let metadataSaving = false;
   let metadataReextracting = false;
   let error = "";
-  let activeTab: "html" | "md" | "metadata" | "issues" = "html";
+  let activeTab: Tab = "html";
+  let shownTab: Tab = "html";
   let editing = false;
   let originalHtml = "";
   let blocks: EditableSemanticBlock[] = [];
@@ -87,9 +93,51 @@
   $: removedIds = new Set(removed.map((block) => block.id));
   $: visibleBlocks = blocks.slice(editorPage * editorPageSize, (editorPage + 1) * editorPageSize);
   $: busy = saving || metadataSaving || metadataReextracting;
+  $: if (open && documentPayload) reportView(activeTab);
+  $: changeView(initialView);
   $: dirty = contentPatches.length > 0 || metadataDirty;
 
   onDestroy(() => loadAbortController?.abort());
+
+  /** Let the address follow the view, so that reloading the page comes back to it. */
+  function reportView(tab: Tab) {
+    if (tab === shownTab) return;
+    shownTab = tab;
+    const view = (Object.keys(tabs) as DocumentView[]).find((name) => tabs[name] === tab)!;
+    void tick().then(() => { if (open) dispatch("view", view); });
+  }
+
+  /** Follow an address that asks for another view of the document that is open. */
+  function changeView(view: DocumentView) {
+    const tab = tabs[view];
+    if (!open || !documentPayload || editing || tab === activeTab) return;
+    void (tab === "issues" ? showIssues() : selectTab(tab));
+  }
+
+  /** Follow a link to a note or a heading here. The address belongs to the library. */
+  function followAnchor(event: MouseEvent) {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]');
+    if (!link || !previewPane) return;
+    event.preventDefault();
+    const name = link.getAttribute("href")!.slice(1);
+    const target = namedElement(name) || namedElement(decoded(name));
+    if (!target) return;
+    target.tabIndex = -1;
+    target.scrollIntoView({ block: "center" });
+    target.focus({ preventScroll: true });
+  }
+
+  function namedElement(id: string): HTMLElement | null {
+    return id && previewPane ? previewPane.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) : null;
+  }
+
+  function decoded(name: string): string {
+    try {
+      return decodeURIComponent(name);
+    } catch {
+      return "";
+    }
+  }
 
   async function load(id: string) {
     metadataRequestGeneration += 1;
@@ -103,7 +151,8 @@
     error = "";
     editing = false;
     compareWithPdf = false;
-    activeTab = "html";
+    activeTab = tabs[initialView];
+    shownTab = activeTab;
     controlsOpen = false;
     blocks = [];
     patches = new Map();
@@ -336,7 +385,7 @@
   }
 </script>
 
-<BaseModal {open} {dirty} {busy} title={documentPayload?.filename || "Extracted Output"} size="full" on:close={() => dispatch("close")}>
+<BaseModal {open} {dirty} {busy} title={documentPayload ? documentTitle(documentPayload) : "Document"} size="full" on:close={() => dispatch("close")}>
   <svelte:fragment slot="header-actions">
   <button class="button" type="button" disabled={loading || editing || busy} on:click={startEditing}><Icon name="edit" size={16} /> Correct text</button>
   {#if isPdfSource}<button class="button" type="button" disabled={loading || editing || activeTab === "metadata" || busy} aria-pressed={compareWithPdf} on:click={() => compareWithPdf = !compareWithPdf}><Icon name="workspaces" size={16} /> Compare PDF</button>{/if}
@@ -411,7 +460,8 @@
         <div class="dp-preview-content-pane" class:compare={compareWithPdf}>
           {#if compareWithPdf}<header class="dp-compare-text-header"><strong>{editing ? "Semantic text editor" : activeTab === "md" ? "Extracted Markdown" : "Extracted Text"}</strong>{#if documentId}<button class="dp-icon-btn" type="button" disabled={editing || saving} aria-label="Export extracted document" title={editing || saving ? "Save edits before exporting" : "Export extracted document"} on:click={() => dispatch("export", documentId)}><Icon name="arrow-up-right" size={16} /></button>{/if}</header>{/if}
           {#if !editing}
-            <div bind:this={previewPane} class:active={activeTab === "html"} class="dp-preview-pane html">{@html previewHtml}</div>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (only links inside react, and the browser turns Enter into a click) -->
+            <div bind:this={previewPane} class:active={activeTab === "html"} class="dp-preview-pane html" on:click={followAnchor}>{@html previewHtml}</div>
           {:else}
             <nav class="dp-editor-pages" aria-label="Text correction pages">
               <button class="button" type="button" disabled={editorPage === 0 || saving} on:click={() => editorPage -= 1}>Previous blocks</button>

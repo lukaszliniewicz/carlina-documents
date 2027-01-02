@@ -63,11 +63,26 @@ describe("Documents shell", () => {
     } });
     expect(screen.getByRole("link", { name: "Set up tools" }).getAttribute("href"))
       .toBe("/settings/addons");
-    expect(screen.queryByRole("link", { name: "Open extraction" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Open translation" })).toBeNull();
     expect(screen.getByRole("link", { name: "Open model settings" }).getAttribute("href"))
       .toBe("/settings/models");
     expect(screen.getByRole("link", { name: "Connect an AI agent" }).getAttribute("href"))
       .toBe("/settings/agents");
+  });
+
+  it("leads to the library when there is one", () => {
+    const navigate = vi.fn();
+    render(DocumentsHomePage, { props: {
+      bootstrap: {
+        addons: [{
+          id: "doc_processor", name: "Document Processor", version: "1", tier: "compiled_workspace", active: true, compatible: true,
+          module_url: "/workspace.js", frontend_api_range: "^1.0", legacy_routes: ["/addons/doc_processor/"], css_urls: [],
+          build: { status: "built", rebuild_needed: false, log_source_id: null },
+        }],
+        feature_flags: { "frontend.addon.doc_processor": true },
+      },
+      navigate,
+    } });
+    expect(navigate).toHaveBeenCalledWith("/addons/doc_processor/", true, { replace: true });
+    expect(screen.queryByRole("heading")).toBeNull();
   });
 });

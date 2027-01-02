@@ -180,6 +180,8 @@ export type AgentState = {
 
 export type ProcessedDocument = {
   agent?: AgentState | null;
+  /** Reported problems that nobody has decided on yet. */
+  open_issues?: number;
   id: string;
   filename: string;
   status: string;

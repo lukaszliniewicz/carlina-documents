@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Button, Dialog, Icon, PageHeader } from "@carlina/ui";
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     addProjectDocuments,
     controlDocument,
@@ -33,19 +33,22 @@
     PromptEditorSection,
     PromptSettings
   } from "./lib/types";
-  import { isActiveDocumentStatus, isActiveProjectStatus, needsDocumentAttention, runStartedMessage, selectDefaultModels } from "./lib/utils";
+  import { documentsInRuns, documentTitle, formatStatusLabel, isActiveDocumentStatus, isActiveProjectStatus, isFinished, runStartedMessage, selectDefaultModels } from "./lib/utils";
   import { waitsForAgent } from "./lib/agents";
+  import { documentAddress, libraryAddress, readAddress, type DocumentView, type LibraryAddress } from "./lib/address";
   import CropModal from "./components/CropModal.svelte";
   import DocumentPreviewModal from "./components/DocumentPreviewModal.svelte";
   import ExportModal from "./components/ExportModal.svelte";
   import ImageReviewModal from "./components/ImageReviewModal.svelte";
+  import ImportDialog from "./components/ImportDialog.svelte";
   import LibraryView from "./components/LibraryView.svelte";
+  import NewCollectionDialog from "./components/NewCollectionDialog.svelte";
   import NoticeBar from "./components/NoticeBar.svelte";
   import PdfPreviewModal from "./components/PdfPreviewModal.svelte";
+  import ProcessingDetails from "./components/ProcessingDetails.svelte";
   import ProjectExportModal from "./components/ProjectExportModal.svelte";
   import ProjectView from "./components/ProjectView.svelte";
   import PromptStudioModal from "./components/PromptStudioModal.svelte";
-  import Sidebar from "./components/Sidebar.svelte";
 
   type Confirmation = {
     title: string;
@@ -55,6 +58,10 @@
   };
 
   export let currentPath = "";
+  export let navigate: (href: string, options?: { replace?: boolean }) => unknown = (href, options) => {
+    window.history[options?.replace ? "replaceState" : "pushState"]({}, "", href);
+    void showPath(href);
+  };
 
   let engines: EngineOption[] = [];
   let models: ModelOption[] = [];
@@ -62,14 +69,19 @@
   let promptSections: PromptEditorSection[] = [];
   let documents: ProcessedDocument[] = [];
   let projects: DocumentProject[] = [];
-  let activeProjectId: string | null = null;
+  let address: LibraryAddress = readAddress(currentPath);
   let loading = true;
-  let uploadBusy = false;
-  let projectUploadBusy = false;
+  let loaded = false;
+  let importing = false;
+  let importOpen = false;
+  let importFiles: File[] = [];
+  let importCollection = "";
+  let importProblem = "";
+  let dropping = false;
   let promptSaving = false;
   let promptStudioOpen = false;
   let creatingProject = false;
-  let uploadResetToken = 0;
+  let newCollectionOpen = false;
   let notice: Notice | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -78,6 +90,8 @@
   let pollFailures = 0;
   let refreshGeneration = 0;
   let latestRefresh: Promise<void> = Promise.resolve();
+  // The address names a document, and the library could not be read to look for it.
+  let unresolved = false;
   let refreshAbortController: AbortController | null = null;
   let mounted = true;
   let confirmation: Confirmation | null = null;
@@ -86,12 +100,15 @@
   let cropDocumentId: string | null = null;
   let imageReviewDocumentId: string | null = null;
   let previewDocumentId: string | null = null;
+  let previewView: DocumentView = "text";
   let previewAnchor = "";
+  let detailsDocumentId: string | null = null;
   let pdfPreviewDocument: { id: string; filename: string } | null = null;
   let exportDocumentId: string | null = null;
   let exportProjectId: string | null = null;
 
-  $: activeProject = activeProjectId ? projects.find((project) => project.id === activeProjectId) || null : null;
+  $: activeProject = projects.find((project) => project.id === address.collection) || null;
+  $: detailsDocument = documents.find((document) => document.id === detailsDocumentId) || null;
 
   onMount(() => {
     const handleVisibility = () => {
@@ -123,31 +140,32 @@
   });
 
   async function initialize() {
-    loading = true;
+    void prepareImport();
     try {
-      const [loadedModels, loadedEngines, promptEditor] = await Promise.all([
-        loadModels(),
-        loadEngines(),
-        loadPromptEditor()
-      ]);
-      models = loadedModels;
-      engines = loadedEngines;
-      promptSections = promptEditor.sections;
-      const defaults = selectDefaultModels(models);
-      settings = normalizeProcessingSettings({
-        ...settings,
-        parsing_model: settings.parsing_model || defaults.parsingModel,
-        metadata_model: settings.metadata_model || defaults.metadataModel,
-        // Without a model that sees images, an agent is the only reader there is.
-        reader: models.some((model) => model.supports_vision) ? settings.reader : "agent"
-      });
       await refresh();
-      followLink(currentPath);
-    } catch (error) {
-      showNotice("error", error instanceof Error ? error.message : "Failed to initialize document processor.");
+    } catch {
+      // The library says that it could not be loaded, and keeps trying.
     } finally {
       loading = false;
     }
+    await follow(currentPath);
+  }
+
+  /** What the import dialog offers. Without it there is still a library to read. */
+  async function prepareImport() {
+    try {
+      [models, engines] = await Promise.all([loadModels(), loadEngines()]);
+    } catch (error) {
+      console.warn("Document processor import options failed to load.", error);
+    }
+    const defaults = selectDefaultModels(models);
+    settings = normalizeProcessingSettings({
+      ...settings,
+      parsing_model: settings.parsing_model || defaults.parsingModel,
+      metadata_model: settings.metadata_model || defaults.metadataModel,
+      // Without a model that sees images, an agent is the only reader there is.
+      reader: models.some((model) => model.supports_vision) ? settings.reader : "agent"
+    });
   }
 
   /** Read the library again. Whoever waits for a refresh that a newer one replaces gets the newer one. */
@@ -167,11 +185,15 @@
       ]);
       if (mounted && generation !== refreshGeneration) return latestRefresh;
       if (!mounted || controller.signal.aborted) return;
-      documents = nextDocuments;
+      documents = documentsInRuns(nextDocuments, nextProjects);
       projects = nextProjects;
+      loaded = true;
       connectionError = "";
       pollFailures = 0;
-      if (activeProjectId && !projects.some((project) => project.id === activeProjectId)) activeProjectId = null;
+      if (unresolved) {
+        unresolved = false;
+        openAddressed(address, (address.document || address.reviewed)!);
+      }
     } catch (error) {
       if (mounted && generation !== refreshGeneration) return latestRefresh;
       if (mounted && !controller.signal.aborted) {
@@ -241,7 +263,6 @@
     refreshBusy = true;
     try {
       await refresh();
-      showNotice("info", "Library refreshed.");
     } catch {
       // The connection notice owns retry and disappears after recovery.
     } finally {
@@ -260,18 +281,68 @@
     }
   }
 
-  async function handleUpload(file: File) {
-    uploadBusy = true;
-    await runAction(async () => {
-      await uploadDocument(file, settings);
-      uploadResetToken += 1;
-      const forAgent = settings.reader === "agent" && file.name.toLowerCase().endsWith(".pdf");
+  function openImport(files: File[] = []) {
+    importFiles = files;
+    importCollection = activeProject?.id || "";
+    importProblem = "";
+    importOpen = true;
+  }
+
+  async function handleImport() {
+    importing = true;
+    importProblem = "";
+    const files = importFiles;
+    const collection = projects.find((project) => project.id === importCollection);
+    const forAgent = settings.reader === "agent" && files.some((file) => file.name.toLowerCase().endsWith(".pdf"));
+    const what = files.length === 1 ? files[0].name : `${files.length} documents`;
+    try {
+      if (collection) {
+        await uploadProjectDocuments(collection.id, files, settings);
+      } else {
+        // One after another, so that a file that is refused does not take the others with it.
+        const failed: Array<{ file: File; reason: string }> = [];
+        for (const file of files) {
+          try {
+            await uploadDocument(file, settings);
+          } catch (error) {
+            failed.push({ file, reason: error instanceof Error ? error.message : "The import failed." });
+          }
+        }
+        if (failed.length) {
+          importFiles = failed.map(({ file }) => file);
+          throw new Error(failed.map(({ file, reason }) => `${file.name}: ${reason}`).join(" "));
+        }
+      }
+      importOpen = false;
       showNotice("success", forAgent
-        ? "Document saved. Copy the message from the library and give it to your agent."
-        : "Document saved; processing started.");
-      await refresh();
-    }, "Document upload failed.");
-    uploadBusy = false;
+        ? `Imported ${what}. Copy the message beside a PDF and give it to your agent.`
+        : collection ? `Added ${what} to “${collection.name}”.` : `Imported ${what}.`);
+      if (collection && collection.id !== address.collection) navigate(libraryAddress(collection.id));
+    } catch (error) {
+      importProblem = error instanceof Error ? error.message : "The import failed.";
+    } finally {
+      importing = false;
+      await refresh().catch(() => undefined);
+    }
+  }
+
+  function carriesFiles(event: DragEvent): boolean {
+    return Boolean(event.dataTransfer?.types.includes("Files"));
+  }
+
+  function handleDrop(event: DragEvent) {
+    dropping = false;
+    if (!carriesFiles(event)) return;
+    // Otherwise the browser leaves the page and shows the file.
+    event.preventDefault();
+    if (!importOpen && !document.querySelector("dialog[open]")) openImport([...(event.dataTransfer?.files || [])]);
+  }
+
+  async function openPrompts() {
+    await runAction(async () => {
+      if (!promptSections.length) promptSections = (await loadPromptEditor()).sections;
+      promptStudioOpen = true;
+    }, "The prompts could not be loaded.");
   }
 
   async function handleSavePrompts(nextPrompts: PromptSettings) {
@@ -289,9 +360,9 @@
     await runAction(async () => {
       const created = await createProject(name, 2);
       await refresh();
-      activeProjectId = created.id;
-      showNotice("success", "Project created.");
-    }, "Failed to create project.");
+      newCollectionOpen = false;
+      navigate(libraryAddress(created.id));
+    }, "The collection could not be created.");
     creatingProject = false;
   }
 
@@ -299,7 +370,7 @@
     const target = documents.find((document) => document.id === documentId);
     requestConfirmation({
       title: "Delete document?",
-      description: `"${target?.filename || "This document"}" and its generated output will be removed. This cannot be undone.`,
+      description: `“${target ? documentTitle(target) : "This document"}” and its generated output will be removed. This cannot be undone.`,
       confirmLabel: "Delete document",
       action: () => runAction(async () => {
         await deleteDocument(documentId);
@@ -342,15 +413,15 @@
   function handleDeleteProject(projectId: string) {
     const target = projects.find((project) => project.id === projectId);
     requestConfirmation({
-      title: "Delete extraction project?",
-      description: `"${target?.name || "This project"}" will be removed. Its documents remain in the library.`,
-      confirmLabel: "Delete project",
+      title: "Delete collection?",
+      description: `“${target?.name || "This collection"}” will be removed. Its documents stay in the library.`,
+      confirmLabel: "Delete collection",
       action: () => runAction(async () => {
         await deleteProject(projectId);
-        activeProjectId = null;
-        showNotice("success", "Project deleted.");
+        navigate(libraryAddress());
+        showNotice("success", "Collection deleted.");
         await refresh();
-      }, "Failed to delete project.")
+      }, "The collection could not be deleted.")
     });
   }
 
@@ -358,7 +429,7 @@
     await runAction(async () => {
       await updateProject(projectId, { document_concurrency: Math.max(1, Math.min(10, value || 1)) });
       await refresh();
-    }, "Failed to update project concurrency.");
+    }, "The number of documents at once could not be saved.");
   }
 
   async function handleAddProjectDocument(projectId: string, documentId: string) {
@@ -368,34 +439,20 @@
     }, "Failed to add document.");
   }
 
-  async function handleUploadProjectDocuments(projectId: string, files: FileList) {
-    if (projectUploadBusy) return;
-    projectUploadBusy = true;
-    try {
-      await runAction(async () => {
-        await uploadProjectDocuments(projectId, files, settings);
-        showNotice("success", "Documents uploaded to project.");
-        await refresh();
-      }, "Project upload failed.");
-    } finally {
-      projectUploadBusy = false;
-    }
-  }
-
   async function handleRunProject(projectId: string) {
     await runAction(async () => {
       const run = await startProjectRun(projectId);
       showNotice("info", runStartedMessage(run.skipped_documents));
       await refresh();
-    }, "Failed to start project run.");
+    }, "The collection could not be processed.");
   }
 
   async function handleControlProjectRun(runId: string, action: "pause" | "resume" | "stop") {
     if (action === "stop") {
       requestConfirmation({
-        title: "Stop project run?",
-        description: "Queued documents will be cancelled and active documents will stop at their next safe boundary.",
-        confirmLabel: "Stop project run",
+        title: "Stop processing the collection?",
+        description: "Documents that wait will not be started. Documents in progress stop at the next safe point and keep the pages that are finished.",
+        confirmLabel: "Stop",
         action: () => executeProjectRunControl(runId, action)
       });
       return;
@@ -407,7 +464,7 @@
     await runAction(async () => {
       await controlProjectRun(runId, action);
       await refresh();
-    }, `Failed to ${action} project run.`);
+    }, `The collection could not be ${{ pause: "paused", resume: "resumed", stop: "stopped" }[action]}.`);
   }
 
   async function handleMoveProjectDocument(project: DocumentProject, documentId: string, offset: number) {
@@ -421,29 +478,75 @@
     await runAction(async () => {
       await reorderProjectDocuments(project.id, ids);
       await refresh();
-    }, "Failed to reorder project documents.");
+    }, "The order could not be saved.");
   }
 
   async function handleRemoveProjectDocument(projectId: string, documentId: string) {
     await runAction(async () => {
       await removeProjectDocument(projectId, documentId);
       await refresh();
-    }, "Failed to remove document from project.");
+    }, "The document could not be removed from the collection.");
   }
 
-  /** Open the review that an agent gave a link to. */
-  function followLink(path: string) {
-    const query = new URL(path || "", window.location.origin).searchParams;
-    const linked = documents.find((document) => document.id === query.get("document_id"));
-    if (!linked) return;
-    if (query.get("review") === "crop" && linked.status === "needs_cropping") cropDocumentId = linked.id;
-    else if (query.get("review") === "images" && linked.status === "reviewing_images") imageReviewDocumentId = linked.id;
-    else if (["completed", "completed_with_errors"].includes(linked.status)) previewDocumentId = linked.id;
+  /** Show what an address names, such as a document or a review that an agent gave a link to. */
+  async function follow(path: string) {
+    const next = readAddress(path);
+    address = next;
+    unresolved = false;
+    if (next.document && next.document === previewDocumentId) {
+      previewView = next.view;
+      return;
+    }
+    previewDocumentId = null;
+    closeReviewModals();
+    const id = next.document || next.reviewed;
+    if (!id) return;
+    if (next.reviewed || !documents.some((document) => document.id === id)) {
+      const current = await refresh().then(() => true, () => false);
+      if (address !== next) return;
+      if (!current) {
+        unresolved = true;
+        return;
+      }
+    }
+    openAddressed(next, id);
+  }
+
+  function openAddressed(next: LibraryAddress, id: string) {
+    const linked = documents.find((document) => document.id === id);
+    if (next.review === "crop" && linked?.status === "needs_cropping") cropDocumentId = id;
+    else if (next.review === "images" && linked?.status === "reviewing_images") imageReviewDocumentId = id;
+    else if (linked && isFinished(linked.status)) {
+      previewView = next.view;
+      previewDocumentId = id;
+    } else {
+      showNotice("info", linked
+        ? `“${documentTitle(linked)}” cannot be opened yet: ${formatStatusLabel(linked.status).toLowerCase()}.`
+        : "That document is not in your library.");
+      navigate(libraryAddress(next.collection), { replace: true });
+    }
   }
 
   export async function showPath(path: string) {
-    await refresh();
-    followLink(path);
+    await follow(path);
+  }
+
+  function openDocument(id: string, view: DocumentView = "text") {
+    previewAnchor = "";
+    navigate(documentAddress(id, { view, collection: address.collection }));
+  }
+
+  async function closeDocument() {
+    previewDocumentId = null;
+    previewAnchor = "";
+    // The dialog has asked about unsaved changes; the address must not ask again.
+    await tick();
+    navigate(libraryAddress(address.collection));
+  }
+
+  function showPdf(id: string) {
+    const source = documents.find((document) => document.id === id);
+    pdfPreviewDocument = { id, filename: source?.filename || "" };
   }
 
   function closeReviewModals() {
@@ -452,88 +555,103 @@
   }
 </script>
 
-<main class="dp-shell">
-  <Sidebar
-    bind:settings
-    {engines}
-    {models}
-    {projects}
-    {activeProjectId}
-    {uploadBusy}
-    {promptSaving}
-    {creatingProject}
-    {uploadResetToken}
-    on:upload={(event) => handleUpload(event.detail)}
-    on:openPromptStudio={() => (promptStudioOpen = true)}
-    on:selectLibrary={() => (activeProjectId = null)}
-    on:selectProject={(event) => (activeProjectId = event.detail)}
-    on:createProject={(event) => handleCreateProject(event.detail)}
-  />
+<svelte:window
+  on:dragover={(event) => { if (carriesFiles(event)) { event.preventDefault(); dropping = !document.querySelector("dialog[open]"); } }}
+  on:dragleave={(event) => { if (!event.relatedTarget) dropping = false; }}
+  on:drop={handleDrop}
+/>
 
-  <section class="dp-main">
-    <div class="dp-workspace">
-      <PageHeader
-        title="Library"
-      >
-        {#snippet actions()}
-          <Button variant="outline" size="sm" disabled={refreshBusy} onclick={refreshNow}>
-            <Icon name="refresh" size={15} class={refreshBusy ? "dp-spin" : ""} />
-            {refreshBusy ? "Refreshing" : "Refresh"}
-          </Button>
-        {/snippet}
-      </PageHeader>
+<main class="dp-shell" class:dropping>
+  <div class="dp-workspace">
+    <PageHeader
+      title={activeProject?.name || "Library"}
+      description={activeProject ? `Collection, ${formatStatusLabel(activeProject.latest_run?.status || "created").toLowerCase()}` : ""}
+    >
+      {#snippet actions()}
+        {#if activeProject}
+          <Button variant="quiet" size="sm" onclick={() => navigate(libraryAddress())}><Icon name="arrow-left" size={15} /> Library</Button>
+        {:else}
+          <Button variant="quiet" size="sm" disabled={promptSaving} onclick={openPrompts}>Prompts</Button>
+          <Button variant="quiet" size="sm" onclick={() => (newCollectionOpen = true)}>New collection</Button>
+        {/if}
+        <Button size="sm" onclick={() => openImport()}><Icon name="upload" size={15} /> Import</Button>
+      {/snippet}
+    </PageHeader>
 
-      <NoticeBar {notice} />
-      {#if connectionError}<div class="dp-notice warning" role="status">{connectionError} <button type="button" class="button compact" disabled={refreshBusy} on:click={refreshNow}>Retry now</button></div>{/if}
-      {#if activeProject}
-        <ProjectView
+    <NoticeBar {notice} />
+    {#if connectionError && loaded}<div class="dp-notice warning" role="status">{connectionError} <button type="button" class="button compact" disabled={refreshBusy} on:click={refreshNow}>Retry now</button></div>{/if}
+    {#if activeProject}
+      <ProjectView
         project={activeProject}
         {documents}
-        uploadBusy={projectUploadBusy}
-        on:back={() => (activeProjectId = null)}
+        on:import={() => openImport()}
         on:deleteProject={(event) => handleDeleteProject(event.detail)}
         on:exportProject={(event) => (exportProjectId = event.detail)}
         on:updateConcurrency={(event) => handleUpdateConcurrency(activeProject.id, event.detail)}
         on:addDocument={(event) => handleAddProjectDocument(activeProject.id, event.detail)}
-        on:uploadDocuments={(event) => handleUploadProjectDocuments(activeProject.id, event.detail)}
         on:runProject={(event) => handleRunProject(event.detail)}
         on:controlRun={(event) => handleControlProjectRun(event.detail.runId, event.detail.action)}
         on:removeDocument={(event) => handleRemoveProjectDocument(activeProject.id, event.detail)}
         on:moveDocument={(event) => handleMoveProjectDocument(activeProject, event.detail.documentId, event.detail.offset)}
         on:crop={(event) => (cropDocumentId = event.detail)}
         on:reviewImages={(event) => (imageReviewDocumentId = event.detail)}
-        on:preview={(event) => (previewDocumentId = event.detail)}
-        on:pdfPreview={(event) => {
-          const doc = documents.find(d => d.id === event.detail);
-          pdfPreviewDocument = doc ? { id: doc.id, filename: doc.filename } : { id: event.detail, filename: "" };
-        }}
+        on:preview={(event) => openDocument(event.detail)}
+        on:issues={(event) => openDocument(event.detail, "issues")}
+        on:details={(event) => (detailsDocumentId = event.detail)}
+        on:pdfPreview={(event) => showPdf(event.detail)}
         on:export={(event) => (exportDocumentId = event.detail)}
         on:delete={(event) => handleDeleteDocument(event.detail)}
         on:resume={(event) => handleResumeDocument(event.detail)}
         on:pause={(event) => handleControlDocument(event.detail, "pause")}
         on:stop={(event) => handleControlDocument(event.detail, "stop")}
-        />
-      {:else}
-        <LibraryView
+      />
+    {:else}
+      <LibraryView
         {documents}
+        collections={projects}
         {loading}
+        unreadable={!loaded}
+        on:import={() => openImport()}
+        on:retry={refreshNow}
+        on:collection={(event) => navigate(libraryAddress(event.detail || null))}
         on:crop={(event) => (cropDocumentId = event.detail)}
         on:reviewImages={(event) => (imageReviewDocumentId = event.detail)}
-        on:preview={(event) => (previewDocumentId = event.detail)}
-        on:pdfPreview={(event) => {
-          const doc = documents.find(d => d.id === event.detail);
-          pdfPreviewDocument = doc ? { id: doc.id, filename: doc.filename } : { id: event.detail, filename: "" };
-        }}
+        on:preview={(event) => openDocument(event.detail)}
+        on:issues={(event) => openDocument(event.detail, "issues")}
+        on:details={(event) => (detailsDocumentId = event.detail)}
+        on:pdfPreview={(event) => showPdf(event.detail)}
         on:export={(event) => (exportDocumentId = event.detail)}
         on:delete={(event) => handleDeleteDocument(event.detail)}
         on:resume={(event) => handleResumeDocument(event.detail)}
         on:pause={(event) => handleControlDocument(event.detail, "pause")}
         on:stop={(event) => handleControlDocument(event.detail, "stop")}
-        />
-      {/if}
-    </div>
-  </section>
+      />
+    {/if}
+  </div>
 </main>
+
+{#if importOpen}
+  <ImportDialog
+    bind:settings
+    bind:files={importFiles}
+    bind:collection={importCollection}
+    bind:problem={importProblem}
+    {engines}
+    {models}
+    collections={projects}
+    busy={importing}
+    onclose={() => (importOpen = false)}
+    on:upload={handleImport}
+  />
+{/if}
+
+{#if newCollectionOpen}
+  <NewCollectionDialog busy={creatingProject} oncreate={handleCreateProject} onclose={() => (newCollectionOpen = false)} />
+{/if}
+
+{#if detailsDocument}
+  <ProcessingDetails document={detailsDocument} onclose={() => (detailsDocumentId = null)} />
+{/if}
 
 <PromptStudioModal
   open={promptStudioOpen}
@@ -569,12 +687,14 @@
   open={Boolean(previewDocumentId)}
   documentId={previewDocumentId}
   initialAnchor={previewAnchor}
-  on:close={() => { previewDocumentId = null; previewAnchor = ""; }}
+  initialView={previewView}
+  on:close={closeDocument}
+  on:view={(event) => previewDocumentId && navigate(documentAddress(previewDocumentId, { view: event.detail, collection: address.collection }), { replace: true })}
   on:export={(event) => (exportDocumentId = event.detail)}
   on:saved={refresh}
 />
 
-<ExportModal open={Boolean(exportDocumentId)} documentId={exportDocumentId} document={documents.find((item) => item.id === exportDocumentId) || null} on:close={() => (exportDocumentId = null)} on:inspect={(event) => { exportDocumentId = null; previewAnchor = event.detail.anchor; previewDocumentId = event.detail.documentId; }} />
+<ExportModal open={Boolean(exportDocumentId)} documentId={exportDocumentId} document={documents.find((item) => item.id === exportDocumentId) || null} on:close={() => (exportDocumentId = null)} on:inspect={(event) => { exportDocumentId = null; openDocument(event.detail.documentId); previewAnchor = event.detail.anchor; }} />
 <ProjectExportModal open={Boolean(exportProjectId)} projectId={exportProjectId} projectName={projects.find((item) => item.id === exportProjectId)?.name || ""} on:close={() => (exportProjectId = null)} />
 <PdfPreviewModal
   open={Boolean(pdfPreviewDocument)}

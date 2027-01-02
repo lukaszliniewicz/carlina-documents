@@ -63,6 +63,20 @@ def _revision_for(document: ProcessedDocument) -> str | None:
     return _revision(str(document.output_html))
 
 
+def open_issue_counts(owner_user_id: int) -> dict[str, int]:
+    """Count the issues that still need a decision, for each document."""
+
+    rows = (
+        db.session.query(DocProcessorIssue.document_id, db.func.count())
+        .filter(
+            DocProcessorIssue.owner_user_id == owner_user_id,
+            DocProcessorIssue.status.in_(("open", "confirmed")),
+        )
+        .group_by(DocProcessorIssue.document_id)
+    )
+    return {str(document_id): int(count) for document_id, count in rows}
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 

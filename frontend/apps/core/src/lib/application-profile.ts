@@ -39,7 +39,7 @@ export function frontendClientPaths(bootstrap: FrontendBootstrap): string[] {
       "/automations",
       "/approvals",
       ...(bootstrap.user.is_admin ? ["/runtime/processes"] : []),
-    ] : []),
+    ] : ["/"]),
     ...bootstrap.navigation
       .filter((item) => item.client_route)
       .map((item) => item.href)
@@ -50,6 +50,15 @@ export function frontendClientPaths(bootstrap: FrontendBootstrap): string[] {
       }),
     ...addonApplicationRoutes(bootstrap),
   ])];
+}
+
+/** Whether a destination is open, or something inside it, such as one document of the library. */
+export function isCurrentDestination(href: string, currentPath: string): boolean {
+  const path = (value: string) => value.split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/";
+  const destination = path(href);
+  const current = path(currentPath);
+  return current === destination
+    || (destination !== "/" && current.startsWith(`${destination}/`));
 }
 
 export function frontendChatEnabled(bootstrap: FrontendBootstrap): boolean {

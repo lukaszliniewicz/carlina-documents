@@ -70,9 +70,9 @@ describe("documents in a project run", () => {
   });
 
   it("names the documents that a new run leaves out", () => {
-    expect(runStartedMessage([])).toBe("Project run started.");
+    expect(runStartedMessage([])).toBe("The collection is being processed.");
     expect(runStartedMessage([{ id: "book", filename: "book.pdf", reason }])).toBe(
-      "Project run started. book.pdf skipped: an agent is working on this document."
+      "The collection is being processed. book.pdf skipped: an agent is working on this document."
     );
   });
 });

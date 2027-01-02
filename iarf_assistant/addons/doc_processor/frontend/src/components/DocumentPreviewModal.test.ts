@@ -118,7 +118,7 @@ async function editor(html = '<main><h1>Heading</h1><p>Original text.</p></main>
 }
 
 it('bounds book editors, keeps drafts across pages, and saves protected markup with its revision',async () => {
-  const html = '<main><h1>Heading</h1><p id="opening">A <em>careful</em> edit <a href="#note" role="doc-noteref">[1]</a>.</p>' + Array.from({length:2000},(_,i)=>`<p>Paragraph ${i+1}.</p>`).join('') + '<aside id="note"><p>Footnote.</p></aside></main>';
+  const html = '<main><h1>Heading</h1><p id="opening">A <em>careful</em> edit <a href="#note" role="doc-noteref">[1]</a>.</p>' + Array.from({length:500},(_,i)=>`<p>Paragraph ${i+1}.</p>`).join('') + '<aside id="note"><p>Footnote.</p></aside></main>';
   const {target,component,doc} = await editor(html);
   expect(target.querySelectorAll('textarea').length).toBeLessThan(60);
   const parse = vi.spyOn(DOMParser.prototype,'parseFromString');

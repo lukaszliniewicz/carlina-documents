@@ -8,21 +8,12 @@
   export let models: ModelOption[] = [];
   export let settings: ProcessingSettings;
   export let projects: DocumentProject[] = [];
-  export let activeProjectId: string | null = null;
   export let uploadBusy = false;
   export let promptSaving = false;
-  export let creatingProject = false;
-  export let uploadResetToken = 0;
   let expanded = true;
   onMount(() => { expanded = window.innerWidth >= 900; });
 
-  const dispatch = createEventDispatcher<{
-    upload: File;
-    openPromptStudio: void;
-    selectLibrary: void;
-    selectProject: string;
-    createProject: string;
-  }>();
+  const dispatch = createEventDispatcher<{ openPromptStudio: void }>();
 </script>
 
 <aside class="dp-sidebar">
@@ -33,14 +24,8 @@
     {engines}
     {models}
     busy={uploadBusy}
-    resetToken={uploadResetToken}
-    {projects}
-    {activeProjectId}
-    creatingProject={creatingProject}
-    on:upload={(event) => dispatch("upload", event.detail)}
-    on:selectLibrary={() => dispatch("selectLibrary")}
-    on:selectProject={(event) => dispatch("selectProject", event.detail)}
-    on:createProject={(event) => dispatch("createProject", event.detail)}
+    collections={projects}
+    on:upload
   />
 
   <PromptSettingsPanel saving={promptSaving} on:open={() => dispatch("openPromptStudio")} />

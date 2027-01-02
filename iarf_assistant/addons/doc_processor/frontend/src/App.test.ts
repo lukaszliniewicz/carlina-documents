@@ -31,17 +31,17 @@ it('recovers polling after a failed request and includes suspended work in atten
   named('Needs attention').click();await tick();
   expect(named('Needs attention').getAttribute('aria-pressed')).toBe('true');
   expect(target.textContent).toContain('Interrupted.pdf');
-  expect(target.textContent).toContain('Suspended');
+  expect(target.textContent).toContain('Interrupted');
   await unmount(component);
 });
 
-it('clears the manual refresh failure after recovery without leaving a stale error',async ()=>{
+it('clears the failure of a refresh after recovery without leaving a stale error',async ()=>{
   const doc={id:'doc-1',filename:'Ready.pdf',status:'completed',created_at:'2026-10-30'};
   vi.mocked(loadDocuments).mockReset().mockResolvedValueOnce([doc]).mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValue([doc]);
   const target=document.createElement('div');document.body.append(target);
   const component=mount(App,{target});
   await vi.waitFor(()=>expect(target.textContent).toContain('Ready.pdf'));
-  [...target.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Refresh')!.click();
+  window.document.dispatchEvent(new Event('visibilitychange'));
   await vi.waitFor(()=>expect(target.textContent).toContain('retrying automatically'));
   expect(target.querySelector('[role="alert"]')).toBeNull();
   await vi.advanceTimersByTimeAsync(6000);await tick();

@@ -9,6 +9,7 @@ import {
   frontendClientPaths,
   frontendCoreRoutes,
   frontendSettingsRoute,
+  isCurrentDestination,
 } from "../src/lib/application-profile.ts";
 import { routePageKey } from "../src/lib/route-page.ts";
 
@@ -30,10 +31,9 @@ function documents(): FrontendBootstrap {
     user: { id: "1", display_name: "Reader", is_admin: true },
     feature_flags: { "frontend.chat": true, "frontend.addon.doc_processor": true },
     navigation: [
-      { id: "documents", label: "Documents", icon: "book", section: "primary", href: "/", client_route: true },
       { id: "settings", label: "Settings", icon: "settings", section: "utility", href: "/settings", client_route: true },
-      { id: "doc_processor", label: "Documents", icon: "book", section: "primary", href: "/addons/doc_processor/", client_route: true },
-      { id: "translator", label: "Translate", icon: "book", section: "primary", href: "/addons/translator/", client_route: true },
+      { id: "doc_processor", label: "Library", icon: "book", section: "primary", href: "/addons/doc_processor/", client_route: true },
+      { id: "translator", label: "Translations", icon: "book", section: "primary", href: "/addons/translator/", client_route: true },
     ],
     addons: [{
       id: "doc_processor",
@@ -99,4 +99,11 @@ test("Settings open with the AI agents for an administrator of Documents", () =>
   assert.equal(frontendSettingsRoute(bootstrap, "/settings?oauth_status=success"), null);
   bootstrap.user.is_admin = false;
   assert.equal(frontendSettingsRoute(bootstrap, "/settings"), null);
+});
+
+test("a destination stays current inside it", () => {
+  assert.equal(isCurrentDestination("/addons/doc_processor/", "/addons/doc_processor/documents/1?view=issues"), true);
+  assert.equal(isCurrentDestination("/addons/doc_processor/", "/addons/doc_processor_old"), false);
+  assert.equal(isCurrentDestination("/", "/settings"), false);
+  assert.equal(isCurrentDestination("/", "/?chat=1"), true);
 });

@@ -1,7 +1,7 @@
 import { afterEach,beforeEach,expect,it,vi } from 'vitest';
 import { mount,tick,unmount } from 'svelte';
 import CropModal from './CropModal.svelte';
-import { loadCropPages,loadCropPreview } from '../lib/api';
+import { loadCropPages,loadCropPreview,saveCrop } from '../lib/api';
 
 vi.mock('../lib/api',()=>({loadCropPages:vi.fn(),loadCropPreview:vi.fn(),saveCrop:vi.fn()}));
 beforeEach(()=>{
@@ -33,5 +33,41 @@ it('keeps a long PDF bounded, jumps to its final page, and protects exclusions',
   [...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Keep editing')!.click();await tick();
   expect(closed).not.toHaveBeenCalled();
   expect(target.textContent).toContain('359/360 included');
+  await unmount(component);
+});
+
+it('keeps to the mode that was chosen last, and offers a suggestion only if there is one',async ()=>{
+  const answers:((value:unknown)=>void)[]=[];
+  vi.mocked(loadCropPreview).mockImplementation(()=>new Promise(resolve=>answers.push(resolve as never)));
+  const target=document.createElement('div');document.body.append(target);
+  const component=mount(CropModal,{target,props:{open:true,documentId:'doc-1'}});
+  const press=(name:string)=>[...target.querySelectorAll('button')].find(b=>b.textContent?.trim()===name)!;
+  await vi.waitFor(()=>expect(answers).toHaveLength(1));
+  const mode=await vi.waitFor(()=>[...target.querySelectorAll('select')].find(item=>item.querySelector('option[value="single"]'))!);
+  mode.value='single';mode.dispatchEvent(new Event('change',{bubbles:true}));await tick();
+  answers[0]({success:true,previews:{left:{suggested_crop_box:[0.1,0.1,0.8,0.9],used_page_count:1}}});
+  await vi.waitFor(()=>expect(answers).toHaveLength(2));
+  expect(target.textContent).not.toContain('1 page');
+  answers[1]({success:true,previews:{single:{used_page_count:1}}});
+  await vi.waitFor(()=>expect(target.textContent).toContain('1 page'));
+  expect(press('Back to the suggestion').disabled).toBe(true);
+  await unmount(component);
+});
+
+it('starts with the margins that fit the text, in one size for both sides',async ()=>{
+  const suggestion=(box:number[])=>({suggested_crop_box:box,used_page_count:1});
+  vi.mocked(loadCropPreview).mockResolvedValue({success:true,previews:{left:suggestion([0.1,0.1,0.8,0.9]),right:suggestion([0.2,0.1,0.8,0.85])}} as never);
+  vi.mocked(saveCrop).mockResolvedValue(undefined as never);
+  const target=document.createElement('div');document.body.append(target);const saved=vi.fn();
+  const component=mount(CropModal,{target,props:{open:true,documentId:'doc-1'},events:{saved}});
+  const press=(name:string)=>[...target.querySelectorAll('button')].find(b=>b.textContent?.trim()===name)!;
+  await vi.waitFor(()=>expect(press('Keep whole pages')).toBeTruthy());
+  await vi.waitFor(()=>expect(target.textContent).toContain('1 page'));
+  press('Crop and start').click();
+  await vi.waitFor(()=>expect(saved).toHaveBeenCalledOnce());
+  const sent=vi.mocked(saveCrop).mock.calls[0][1] as {crop_boxes:{left:number[];right:number[]}};
+  const size=(box:number[])=>[box[2]-box[0],box[3]-box[1]].map(value=>Number(value.toFixed(3)));
+  expect(size(sent.crop_boxes.left)).toEqual([0.7,0.8]);
+  expect(size(sent.crop_boxes.right)).toEqual([0.7,0.8]);
   await unmount(component);
 });

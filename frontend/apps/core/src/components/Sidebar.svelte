@@ -10,6 +10,8 @@
   } from "@carlina/sdk";
   import { Icon, type IconName } from "@carlina/ui";
 
+  import { isCurrentDestination } from "../lib/application-profile.ts";
+
   interface Props {
     navigation: FrontendNavigationItem[];
     product: FrontendProductIdentity;
@@ -71,9 +73,7 @@
   }
 
   function isActive(item: FrontendNavigationItem): boolean {
-    const path = currentPath.split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/";
-    const href = item.href.split(/[?#]/, 1)[0].replace(/\/+$/, "") || "/";
-    return path === href;
+    return isCurrentDestination(item.href, currentPath);
   }
 
   function isChatActive(id: string): boolean {

@@ -3,6 +3,12 @@ import type { ProcessingSettings } from "./types";
 export const ACCEPTED_DOCUMENT_TYPES =
   ".pdf,.txt,.epub,.fb2,.docx,.html,.htm,.odt,.rtf,.csv,.msg";
 
+/** A dropped file does not pass the file chooser, which only offers these types. */
+export function refusedFiles(files: File[]): File[] {
+  const accepted = ACCEPTED_DOCUMENT_TYPES.split(",");
+  return files.filter((file) => !accepted.some((type) => file.name.toLowerCase().endsWith(type)));
+}
+
 export function defaultProcessingSettings(): ProcessingSettings {
   return {
     reader: "model",

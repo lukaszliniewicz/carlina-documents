@@ -17,35 +17,33 @@
     ProcessingSettings,
     ReasoningSlots
   } from "../lib/types";
-  import ProjectNavigator from "./ProjectNavigator.svelte";
+  import { refusedFiles } from "../lib/options";
 
   export let engines: EngineOption[] = [];
   export let models: ModelOption[] = [];
   export let settings: ProcessingSettings;
   export let busy = false;
-  export let resetToken = 0;
-  export let projects: DocumentProject[] = [];
-  export let activeProjectId: string | null = null;
-  export let creatingProject = false;
+  export let collections: DocumentProject[] = [];
+  /** The collection that the files go to, or an empty string. */
+  export let collection = "";
+  export let files: File[] = [];
+  /** Why the last import did not work, or what has to be chosen first. */
+  export let problem = "";
 
-  const dispatch = createEventDispatcher<{
-    upload: File;
-    selectLibrary: void;
-    selectProject: string;
-    createProject: string;
-  }>();
+  const dispatch = createEventDispatcher<{ upload: void }>();
   let fileInput: HTMLInputElement | undefined;
-  let selectedFile: File | null = null;
   let dragOver = false;
-  let lastResetToken = resetToken;
   let reasoningSlots: ReasoningSlots = {};
-  let formError = "";
-  // Keep this as a reactive value instead of hiding the selected-file
-  // dependency behind a function call. Svelte's legacy reactive compiler can
-  // otherwise miss the file-input update and leave PDF-only controls unmounted.
-  $: hasSelectedPdf = Boolean(selectedFile?.name.toLowerCase().endsWith(".pdf"));
-
+  // Keep these as reactive values instead of hiding what they depend on behind
+  // a function call. Svelte's legacy reactive compiler can otherwise miss a
+  // change and leave the wrong options on the screen.
+  $: hasSelectedPdf = files.some((file) => file.name.toLowerCase().endsWith(".pdf"));
   $: forAgent = hasSelectedPdf && settings.reader === "agent";
+  $: engine = settings.processing_profile === "book_quality" ? "llm_vision" : settings.engine;
+  // Custom auto is resolved by the backend and may select a non-vision
+  // engine. Book quality and explicit LLM Vision deliberately require it.
+  $: parsingNeedsVision = hasSelectedPdf && engine === "llm_vision";
+  $: metadataNeedsVision = parsingNeedsVision && settings.metadata_prepass;
 
   const bookQualityEnforcedFields = new Set<keyof ProcessingSettings>([
     "engine",
@@ -64,15 +62,6 @@
     "parallel_pages",
     "skip_cropping"
   ]);
-
-  $: if (resetToken !== lastResetToken) {
-    lastResetToken = resetToken;
-    selectedFile = null;
-    formError = "";
-    if (fileInput) {
-      fileInput.value = "";
-    }
-  }
 
   $: modelsByProvider = models.reduce<Record<string, ModelOption[]>>((acc, model) => {
     const provider = model.provider || "Other";
@@ -125,10 +114,10 @@
       reasoningSlots = await saveReasoningSettings({
         [slot]: { model_id: modelId, level }
       });
-      formError = "";
+      problem = "";
     } catch (error) {
       reasoningSlots = previousSlots;
-      formError = error instanceof Error ? error.message : "Unable to save reasoning settings.";
+      problem = error instanceof Error ? error.message : "Unable to save reasoning settings.";
     }
   }
 
@@ -136,30 +125,25 @@
     void loadReasoningSettings();
   });
 
-  function selectFile(file: File | undefined | null) {
-    if (file && !busy) {
-      selectedFile = file;
-      formError = "";
-    }
+  function addFiles(chosen: Iterable<File> | null | undefined) {
+    if (busy || !chosen) return;
+    const added = [...chosen];
+    const refused = new Set(refusedFiles(added));
+    const known = new Set(files.map((file) => `${file.name}:${file.size}:${file.lastModified}`));
+    files = [
+      ...files,
+      ...added.filter((file) => !refused.has(file) && !known.has(`${file.name}:${file.size}:${file.lastModified}`))
+    ];
+    problem = refused.size
+      ? `${[...refused].map((file) => file.name).join(", ")} cannot be imported. Choose PDF, EPUB, DOCX, ODT, RTF, HTML, FB2, CSV, MSG or TXT files.`
+      : "";
+    if (fileInput) fileInput.value = "";
   }
 
-  function effectiveEngine(): string {
-    if (settings.processing_profile === "book_quality") {
-      return "llm_vision";
-    }
-    return settings.engine;
-  }
-
-  function parsingModelNeedsVision(): boolean {
-    // Custom auto is resolved by the backend and may select a non-vision
-    // engine. Book quality and explicit LLM Vision deliberately require it.
-    return hasSelectedPdf && effectiveEngine() === "llm_vision";
-  }
-
-  function metadataModelNeedsVision(): boolean {
-    return hasSelectedPdf
-      && settings.metadata_prepass
-      && effectiveEngine() === "llm_vision";
+  function removeFile(file: File) {
+    files = files.filter((item) => item !== file);
+    // What was wrong may have been about that file.
+    problem = "";
   }
 
   function modelIsVisionReady(modelId: string): boolean {
@@ -167,39 +151,74 @@
   }
 
   $: profileSummary = settings.processing_profile === "book_quality"
-    ? `Sequential context · metadata pre-pass (${settings.metadata_pages} start + ${settings.metadata_end_pages} end pages) · full footnotes · printed TOC captured as metadata and omitted from body content · optional evaluation defense-in-depth · optional visual boundary correction · image and crop review · prompt cache · running matter removal`
-    : "Custom/legacy PDF settings are sent exactly as shown below.";
-
-  $: qualityTradeoff = settings.processing_profile === "book_quality"
-    ? "Quality-first: this uses a vision-capable extraction model and substantially more model context, review work, time, and cost. Evaluation is optional defense-in-depth; baseline correctness comes from deterministic validation and does not depend on it."
-    : "Custom/legacy: changes below take precedence; reapply Book quality to restore the recommended settings.";
+    ? "Reads page after page with a model that sees images. Finds title and contents first, keeps footnotes, leaves out running headers, and lets you check margins and pictures. Slower and more expensive than the other engines."
+    : "The options below are used exactly as they are set.";
 
   function submit() {
-    if (selectedFile && !busy) {
-      if (forAgent) {
-        formError = "";
-        dispatch("upload", selectedFile);
-        return;
-      }
-      if (!models.length && (parsingModelNeedsVision() || metadataModelNeedsVision())) {
-        formError = "No usable models are available. Configure a provider and a vision-capable model in Settings → Models, then refresh this page.";
-        return;
-      }
-      if (parsingModelNeedsVision() && !modelIsVisionReady(settings.parsing_model)) {
-        formError = "This PDF run can use LLM vision, but the selected extraction model is not verified vision-capable. Configure/select a usable vision model, then retry.";
-        return;
-      }
-      if (metadataModelNeedsVision() && !modelIsVisionReady(settings.metadata_model)) {
-        formError = "This PDF run needs a verified vision-capable metadata model. Configure/select one in Settings → Models, then retry.";
-        return;
-      }
-      formError = "";
-      dispatch("upload", selectedFile);
+    if (!files.length || busy) return;
+    problem = forAgent ? "" : missingModel();
+    if (!problem) dispatch("upload");
+  }
+
+  function missingModel(): string {
+    if (!models.length && parsingNeedsVision) {
+      return "No usable models are available. Configure a provider and a vision-capable model in Settings → Models, or let your AI agent read the pages.";
     }
+    if (parsingNeedsVision && !modelIsVisionReady(settings.parsing_model)) {
+      return "The selected extraction model is not known to read images. Choose one that does, or mark it as a vision model in Settings → Models.";
+    }
+    if (metadataNeedsVision && !modelIsVisionReady(settings.metadata_model)) {
+      return "The selected metadata model is not known to read images. Choose one that does, or mark it as a vision model in Settings → Models.";
+    }
+    return "";
   }
 </script>
 
 <form class="dp-upload-form" autocomplete="off" on:submit|preventDefault={submit}>
+  <button
+    class:dragover={dragOver}
+    class="dp-dropzone"
+    class:filled={files.length > 0}
+    type="button"
+    disabled={busy}
+    on:click={() => fileInput?.click()}
+    on:dragover|preventDefault={() => (dragOver = true)}
+    on:dragleave={() => (dragOver = false)}
+    on:drop|preventDefault|stopPropagation={(event) => {
+      dragOver = false;
+      addFiles(event.dataTransfer?.files);
+    }}
+  >
+    <Icon name="upload" size={22} />
+    <span>{files.length ? "Add more files" : "Drop files here or choose them"}</span>
+    {#if !files.length}<small>PDF, EPUB, DOCX, ODT, RTF, HTML, FB2, CSV, MSG, TXT</small>{/if}
+  </button>
+  <input bind:this={fileInput} type="file" multiple hidden accept={ACCEPTED_DOCUMENT_TYPES} on:change={(event) => addFiles(event.currentTarget.files)} />
+
+  {#if files.length}
+    <ul class="dp-selected-files" aria-label="Files to import">
+      {#each files as file (file)}
+        <li>
+          <span>{file.name}</span>
+          <button class="dp-icon-btn" type="button" disabled={busy} title="Leave out" aria-label={`Leave out ${file.name}`} on:click={() => removeFile(file)}>
+            <Icon name="close" size={15} />
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if collections.length}
+    <div class="dp-field">
+      <label for="docproc-collection">Collection</label>
+      <select id="docproc-collection" bind:value={collection} disabled={busy}>
+        <option value="">None</option>
+        {#each collections as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+      </select>
+      {#if collection && !forAgent}<small>Files in a collection wait until you process the collection.</small>{/if}
+    </div>
+  {/if}
+
   {#if hasSelectedPdf}
     <fieldset class="dp-reader">
       <legend>Who reads the pages?</legend>
@@ -215,105 +234,52 @@
   {/if}
 
   {#if hasSelectedPdf && !forAgent}
-  <div class="dp-field dp-profile-field">
+  <div class="dp-field">
     <label for="docproc-processing-profile">Processing profile</label>
     <select
       id="docproc-processing-profile"
       value={settings.processing_profile}
-      aria-describedby="docproc-processing-profile-summary docproc-processing-profile-tradeoff"
+      aria-describedby="docproc-processing-profile-summary"
       on:change={(event) => setProfile(event.currentTarget.value === "book_quality" ? "book_quality" : "custom")}
     >
       <option value="book_quality">Book quality (recommended)</option>
-      <option value="custom">Custom / legacy</option>
+      <option value="custom">Custom</option>
     </select>
     <small id="docproc-processing-profile-summary">{profileSummary}</small>
-    <small id="docproc-processing-profile-tradeoff">{qualityTradeoff}</small>
   </div>
 
-  <div class="dp-field dp-engine-field">
-    <label for="docproc-engine-select">Extraction Engine</label>
+  <div class="dp-field">
+    <label for="docproc-engine-select">Extraction engine</label>
     <select id="docproc-engine-select" value={settings.engine} on:change={(event) => set("engine", event.currentTarget.value)}>
-      <option value="auto">Auto (Best Available)</option>
-      {#each engines.filter((engine) => engine.id !== "auto") as engine}
-        <option value={engine.id}>{engine.name}</option>
+      <option value="auto">Best available</option>
+      {#each engines.filter((item) => item.id !== "auto") as item (item.id)}
+        <option value={item.id}>{item.name}</option>
       {/each}
     </select>
   </div>
-  {/if}
 
-  <ProjectNavigator
-    {projects}
-    {activeProjectId}
-    creating={creatingProject}
-    on:selectLibrary={() => dispatch("selectLibrary")}
-    on:selectProject={(event) => dispatch("selectProject", event.detail)}
-    on:createProject={(event) => dispatch("createProject", event.detail)}
-  />
-
-  <button
-    class:dragover={dragOver}
-    class="dp-dropzone"
-    type="button"
-    disabled={busy}
-    aria-describedby="docproc-upload-status"
-    on:click={() => fileInput?.click()}
-    on:dragover|preventDefault={() => (dragOver = true)}
-    on:dragleave={() => (dragOver = false)}
-    on:drop|preventDefault={(event) => {
-      dragOver = false;
-      if (!busy) selectFile(event.dataTransfer?.files?.[0]);
-    }}
-  >
-    <Icon name="upload" size={28} />
-    <span>{selectedFile ? selectedFile.name : "Drag and drop a file or select one"}</span>
-    <small>PDF, Office, EPUB, HTML, RTF, email, and text formats</small>
-  </button>
-  <input bind:this={fileInput} type="file" hidden accept={ACCEPTED_DOCUMENT_TYPES} on:change={(event) => selectFile(event.currentTarget.files?.[0])} />
-
-  {#if selectedFile}
-    <div class="dp-selected-file">
-      <span title={selectedFile.name}>{selectedFile.name}</span>
-      <button class="dp-icon-btn danger" type="button" title="Clear file" aria-label="Clear file" on:click={() => (selectedFile = null)}>
-        <Icon name="close" size={15} />
-      </button>
-    </div>
-  {/if}
-
-  {#if formError}
-    <p class="dp-inline-error" role="alert" aria-live="assertive"><Icon name="warning" size={15} /> {formError}</p>
-  {/if}
-
-  <button class="button dp-primary-action" type="submit" disabled={!selectedFile || busy}>
-    {#if busy}<Icon name="refresh" size={16} class="dp-spin" />{:else}<Icon name={forAgent ? "upload" : "brain"} size={16} />{/if}
-    {busy ? "Uploading..." : forAgent ? "Import for my agent" : "Process document"}
-  </button>
-  <p id="docproc-upload-status" class="dp-sr-only" role="status" aria-live="polite">
-    {busy ? "Uploading document and starting processing. Please wait." : ""}
-  </p>
-
-  {#if hasSelectedPdf && !forAgent}
-  <details class="dp-sidebar-section" open>
-    <summary><Icon name="settings" size={16} /> Models</summary>
+  <fieldset class="dp-models">
+    <legend>Models</legend>
     <div class="dp-option-grid">
       <label>
-        <span>Extraction Model</span>
+        <span>Extraction model</span>
         <select value={settings.parsing_model} on:change={(event) => set("parsing_model", event.currentTarget.value)}>
           {#each Object.entries(modelsByProvider) as [provider, providerModels]}
             <optgroup label={provider}>
               {#each providerModels as model}
-                <option value={model.id} disabled={parsingModelNeedsVision() && !model.supports_vision}>{model.name}{model.supports_vision ? "" : " (no vision)"}</option>
+                <option value={model.id} disabled={parsingNeedsVision && !model.supports_vision}>{model.name}{model.supports_vision ? "" : " (no vision)"}</option>
               {/each}
             </optgroup>
           {/each}
         </select>
       </label>
       <label>
-        <span>Metadata Model</span>
+        <span>Metadata model</span>
         <select value={settings.metadata_model} on:change={(event) => set("metadata_model", event.currentTarget.value)}>
           {#each Object.entries(modelsByProvider) as [provider, providerModels]}
             <optgroup label={provider}>
               {#each providerModels as model}
-                <option value={model.id} disabled={metadataModelNeedsVision() && !model.supports_vision}>{model.name}{model.supports_vision ? "" : " (no vision)"}</option>
+                <option value={model.id} disabled={metadataNeedsVision && !model.supports_vision}>{model.name}{model.supports_vision ? "" : " (no vision)"}</option>
               {/each}
             </optgroup>
           {/each}
@@ -348,10 +314,12 @@
         </label>
       {/if}
     </div>
-  </details>
+  </fieldset>
 
-  {#if effectiveEngine() === "auto" || effectiveEngine() === "llm_vision"}
-    <details class="dp-sidebar-section" open>
+  <details class="dp-import-options">
+  <summary>More options</summary>
+  {#if engine === "auto" || engine === "llm_vision"}
+    <details class="dp-option-group" open>
       <summary><Icon name="file" size={16} /> PDF Cleanup</summary>
       <div class="dp-check-grid">
         <label><input type="checkbox" checked={settings.removehf} on:change={(event) => set("removehf", event.currentTarget.checked)} /> Remove headers and footers</label>
@@ -365,7 +333,7 @@
       </div>
     </details>
 
-    <details class="dp-sidebar-section" open>
+    <details class="dp-option-group" open>
       <summary><Icon name="logs" size={16} /> Metadata</summary>
       <div class="dp-check-grid">
         <label><input type="checkbox" checked={settings.metadata_prepass} on:change={(event) => set("metadata_prepass", event.currentTarget.checked)} /> Metadata pre-pass</label>
@@ -394,7 +362,7 @@
       </div>
     </details>
 
-    <details class="dp-sidebar-section" open>
+    <details class="dp-option-group" open>
       <summary><Icon name="crop" size={16} /> Images and Cropping</summary>
       <div class="dp-check-grid">
         <label><input type="checkbox" checked={settings.extract_images} on:change={(event) => set("extract_images", event.currentTarget.checked)} /> Extract images</label>
@@ -403,7 +371,7 @@
       </div>
     </details>
 
-    <details class="dp-sidebar-section">
+    <details class="dp-option-group">
       <summary><Icon name="activity" size={16} /> Concurrency</summary>
       <div class="dp-option-grid">
         <label>
@@ -418,8 +386,8 @@
     </details>
   {/if}
 
-  {#if effectiveEngine() === "marker"}
-    <details class="dp-sidebar-section" open>
+  {#if engine === "marker"}
+    <details class="dp-option-group" open>
       <summary><Icon name="settings" size={16} /> Marker</summary>
       <div class="dp-check-grid">
         <label><input type="checkbox" checked={settings.marker_force_ocr} on:change={(event) => set("marker_force_ocr", event.currentTarget.checked)} /> Force OCR</label>
@@ -428,8 +396,8 @@
     </details>
   {/if}
 
-  {#if effectiveEngine() === "pymupdf"}
-    <details class="dp-sidebar-section" open>
+  {#if engine === "pymupdf"}
+    <details class="dp-option-group" open>
       <summary><Icon name="settings" size={16} /> PyMuPDF</summary>
       <div class="dp-check-grid">
         <label><input type="checkbox" checked={settings.pymupdf_use_ocr} on:change={(event) => set("pymupdf_use_ocr", event.currentTarget.checked)} /> Use standalone OCR</label>
@@ -441,8 +409,8 @@
     </details>
   {/if}
 
-  {#if effectiveEngine() === "paddleocr"}
-    <details class="dp-sidebar-section" open>
+  {#if engine === "paddleocr"}
+    <details class="dp-option-group" open>
       <summary><Icon name="settings" size={16} /> PaddleOCR</summary>
       <div class="dp-option-grid">
         <label>
@@ -471,6 +439,17 @@
       </div>
     </details>
   {/if}
-
+  </details>
   {/if}
+
+  <div class="dp-import-actions">
+    {#if problem}
+      <p class="dp-inline-error" role="alert"><Icon name="warning" size={15} /> {problem}</p>
+    {/if}
+    <button class="button dp-primary-action" type="submit" disabled={!files.length || busy}>
+      {#if busy}<Icon name="refresh" size={16} class="dp-spin" />{/if}
+      {busy ? "Importing…" : forAgent ? "Import for my agent" : hasSelectedPdf && !collection ? "Import and read" : "Import"}
+    </button>
+    <p class="dp-sr-only" role="status">{busy ? "Importing. Please wait." : ""}</p>
+  </div>
 </form>

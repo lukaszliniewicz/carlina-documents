@@ -53,20 +53,70 @@ export function selectDefaultModels(models: ModelOption[]): { parsingModel: stri
   };
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  cancelled: "Stopped",
+  completed: "Ready",
+  completed_with_errors: "Ready, with errors",
+  created: "Not started",
+  error: "Failed",
+  missing_source: "Source file missing",
+  needs_cropping: "Waiting for margins",
+  pausing: "Pausing",
+  preparing_crop_review: "Preparing pages",
+  queued: "Waiting its turn",
+  reviewing_images: "Waiting for image review",
+  scheduling: "Starting",
+  suspended: "Interrupted"
+};
+
 export function formatStatusLabel(status: string | undefined | null): string {
   const raw = String(status || "unknown");
+  if (STATUS_LABELS[raw]) return STATUS_LABELS[raw];
   return raw
     .split("_")
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
 }
 
+/** A date that reads the same everywhere: 03/04 is March in one country and April in the next. */
 export function formatDate(value: string | undefined | null): string {
   if (!value) {
     return "Unknown";
   }
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? "Unknown" : parsed.toLocaleDateString();
+  return Number.isNaN(parsed.getTime()) ? "Unknown" : parsed.toLocaleDateString([], { dateStyle: "medium" });
+}
+
+/** What a reader calls the document. */
+export function documentTitle(document: ProcessedDocument): string {
+  return document.metadata?.title?.trim() || document.filename;
+}
+
+export function languageName(code: string | undefined | null): string {
+  if (!code) return "";
+  try {
+    return new Intl.DisplayNames([], { type: "language" }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
+
+export function isFinished(status: string | undefined | null): boolean {
+  return ["completed", "completed_with_errors"].includes(String(status || ""));
+}
+
+export type LibraryOrder = "newest" | "changed" | "title";
+
+export function sortDocuments(documents: ProcessedDocument[], order: LibraryOrder): ProcessedDocument[] {
+  const time = (value: string | undefined | null) => new Date(value || 0).getTime() || 0;
+  return [...documents].sort((left, right) => {
+    if (order === "title") {
+      return documentTitle(left).localeCompare(documentTitle(right), undefined, { numeric: true, sensitivity: "base" });
+    }
+    return order === "changed"
+      ? time(right.updated_at || right.created_at) - time(left.updated_at || left.created_at)
+      : time(right.created_at) - time(left.created_at);
+  });
 }
 
 export function formatDateTime(value: string | undefined | null): string {
@@ -84,6 +134,9 @@ export function formatDuration(seconds: unknown): string | null {
   }
 
   const rounded = Math.round(value);
+  if (rounded < 1) {
+    return "Under a second";
+  }
   if (rounded < 60) {
     return `${rounded}s`;
   }
@@ -125,7 +178,7 @@ export function documentInRun(
   runEntry: ProjectRunDocument | undefined,
   runActive: boolean
 ): ProcessedDocument {
-  if (document.source_available === false) {
+  if (document.source_available === false && !isFinished(document.status)) {
     return { ...document, status: "missing_source" };
   }
   if (!runEntry || wasSkipped(runEntry)) {
@@ -139,6 +192,22 @@ export function documentInRun(
   };
 }
 
+/** Show the documents that a run will start by itself as waiting for their turn. */
+export function documentsInRuns(documents: ProcessedDocument[], projects: DocumentProject[]): ProcessedDocument[] {
+  const waiting = new Set(
+    projects
+      .filter((project) => isActiveProjectStatus(project.latest_run?.status))
+      .flatMap((project) => project.latest_run?.documents || [])
+      .filter((entry) => entry.status === "queued")
+      .map((entry) => entry.document_id)
+  );
+  return documents.map((document) =>
+    waiting.has(document.id) && !isFinished(document.status) && document.source_available !== false
+      ? { ...document, status: "queued" }
+      : document
+  );
+}
+
 export function skippedNote(runEntry: ProjectRunDocument | undefined): string {
   return wasSkipped(runEntry) ? String(runEntry?.error_message) : "";
 }
@@ -147,7 +216,7 @@ export function runStartedMessage(skipped: SkippedDocument[] | undefined): strin
   const left = (skipped || []).map(
     ({ filename, reason }) => ` ${filename} ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`
   );
-  return `Project run started.${left.join("")}`;
+  return `The collection is being processed.${left.join("")}`;
 }
 
 export function projectHasCompletedDocument(project: DocumentProject | null | undefined): boolean {

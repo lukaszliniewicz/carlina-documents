@@ -1,37 +1,24 @@
 <script lang="ts">
-  import { EmptyState, Icon } from "@carlina/ui";
+  import { Button, EmptyState, Icon } from "@carlina/ui";
   import { createEventDispatcher } from "svelte";
   import type { DocumentProject, ProcessedDocument, ProjectRunDocument } from "../lib/types";
-  import { ACCEPTED_DOCUMENT_TYPES } from "../lib/options";
-  import { documentInRun, formatStatusLabel, projectHasCompletedDocument, skippedNote } from "../lib/utils";
+  import { documentInRun, documentTitle, projectHasCompletedDocument, skippedNote } from "../lib/utils";
   import DocumentCard from "./DocumentCard.svelte";
 
   export let project: DocumentProject;
   export let documents: ProcessedDocument[] = [];
-  export let uploadBusy = false;
   const dispatch = createEventDispatcher<{
-    back: void;
+    import: void;
     deleteProject: string;
     exportProject: string;
     updateConcurrency: number;
     addDocument: string;
-    uploadDocuments: FileList;
     runProject: string;
     controlRun: { runId: string; action: "pause" | "resume" | "stop" };
     removeDocument: string;
     moveDocument: { documentId: string; offset: number };
-    crop: string;
-    reviewImages: string;
-    preview: string;
-    pdfPreview: string;
-    export: string;
-    delete: string;
-    resume: string;
-    pause: string;
-    stop: string;
   }>();
 
-  let uploadInput: HTMLInputElement;
   let selectedDocumentId = "";
 
   $: run = project.latest_run;
@@ -39,6 +26,8 @@
   $: runDocuments = new Map<string, ProjectRunDocument>((run?.documents || []).map((entry) => [entry.document_id, entry]));
   $: existingIds = new Set(project.documents.map((entry) => entry.document_id));
   $: availableDocuments = documents.filter((document) => !existingIds.has(document.id) && document.source_available !== false);
+  // The list knows more about a document than the collection does, such as its open issues.
+  $: known = new Map(documents.map((document) => [document.id, document]));
   $: hasCompleted = projectHasCompletedDocument(project);
   $: activeRun = run && !["completed", "completed_with_errors", "cancelled"].includes(runStatus);
 
@@ -51,27 +40,29 @@
 </script>
 
 <section class="dp-content-panel">
-  <header class="dp-content-header project">
-    <div>
-      <button class="button ghost" type="button" on:click={() => dispatch("back")}>
-        <Icon name="arrow-left" size={15} /> Back
-      </button>
-      <h2>{project.name}</h2>
-      <p>Status: {formatStatusLabel(runStatus)}</p>
-    </div>
-    <div class="dp-header-actions">
-      <button class="button" type="button" disabled={!hasCompleted} on:click={() => dispatch("exportProject", project.id)}>
-        <Icon name="download" size={15} /> Export
-      </button>
-      <button class="button danger" type="button" on:click={() => dispatch("deleteProject", project.id)}>
-        <Icon name="trash" size={15} /> Delete
-      </button>
-    </div>
-  </header>
-
   <div class="dp-project-toolbar">
+    {#if !run || ["completed", "completed_with_errors", "cancelled"].includes(runStatus)}
+      <Button disabled={!project.document_count} onclick={() => dispatch("runProject", project.id)}>
+        <Icon name="play" size={15} /> Process all
+      </Button>
+    {:else if runStatus === "paused"}
+      <Button onclick={() => dispatch("controlRun", { runId: run.id, action: "resume" })}>
+        <Icon name="play" size={15} /> Resume
+      </Button>
+      <Button variant="outline" onclick={() => dispatch("controlRun", { runId: run.id, action: "stop" })}>
+        <Icon name="stop" size={15} /> Stop
+      </Button>
+    {:else}
+      <Button variant="outline" onclick={() => dispatch("controlRun", { runId: run.id, action: "pause" })}>
+        <Icon name="pause" size={15} /> Pause
+      </Button>
+      <Button variant="outline" onclick={() => dispatch("controlRun", { runId: run.id, action: "stop" })}>
+        <Icon name="stop" size={15} /> Stop
+      </Button>
+    {/if}
+
     <label class="dp-inline-field">
-      <span>Concurrent docs</span>
+      <span>Documents at once</span>
       <input
         type="number"
         min="1"
@@ -81,59 +72,28 @@
       />
     </label>
 
-    <input
-      bind:this={uploadInput}
-      type="file"
-      multiple
-      hidden
-      accept={ACCEPTED_DOCUMENT_TYPES}
-      on:change={(event) => {
-        if (!uploadBusy && event.currentTarget.files?.length) {
-          dispatch("uploadDocuments", event.currentTarget.files);
-          event.currentTarget.value = "";
-        }
-      }}
-    />
-    <button class="button" type="button" disabled={uploadBusy} aria-describedby="project-upload-status" on:click={() => uploadInput?.click()}>
-      <Icon name="upload" size={15} /> {uploadBusy ? "Uploading…" : "Upload"}
-    </button>
-    <span id="project-upload-status" class="dp-sr-only" role="status" aria-live="polite">
-      {uploadBusy ? "Uploading project documents. Please wait before selecting more files." : ""}
-    </span>
-
-    <select bind:value={selectedDocumentId} disabled={!availableDocuments.length}>
-      <option value="">Add existing document...</option>
-      {#each availableDocuments as document (document.id)}
-        <option value={document.id}>{document.filename}</option>
-      {/each}
-    </select>
-    <button class="button" type="button" disabled={!selectedDocumentId} on:click={addSelectedDocument}>Add</button>
+    {#if availableDocuments.length}
+      <select aria-label="Document from the library" bind:value={selectedDocumentId}>
+        <option value="">Add from the library…</option>
+        {#each availableDocuments as document (document.id)}
+          <option value={document.id}>{documentTitle(document)}</option>
+        {/each}
+      </select>
+      <Button variant="outline" disabled={!selectedDocumentId} onclick={addSelectedDocument}>Add</Button>
+    {/if}
 
     <span class="dp-toolbar-spacer"></span>
 
-    {#if !run || ["completed", "completed_with_errors", "cancelled"].includes(runStatus)}
-      <button class="button" type="button" disabled={!project.document_count} on:click={() => dispatch("runProject", project.id)}>
-        <Icon name="play" size={15} /> Run
-      </button>
-    {:else if runStatus === "paused"}
-      <button class="button" type="button" on:click={() => dispatch("controlRun", { runId: run.id, action: "resume" })}>
-        <Icon name="play" size={15} /> Resume
-      </button>
-      <button class="button danger" type="button" on:click={() => dispatch("controlRun", { runId: run.id, action: "stop" })}>
-        <Icon name="stop" size={15} /> Stop
-      </button>
-    {:else}
-      <button class="button" type="button" on:click={() => dispatch("controlRun", { runId: run.id, action: "pause" })}>
-        <Icon name="pause" size={15} /> Pause
-      </button>
-      <button class="button danger" type="button" on:click={() => dispatch("controlRun", { runId: run.id, action: "stop" })}>
-        <Icon name="stop" size={15} /> Stop
-      </button>
-    {/if}
+    <Button variant="quiet" disabled={!hasCompleted} onclick={() => dispatch("exportProject", project.id)}>
+      <Icon name="download" size={15} /> Export all
+    </Button>
+    <Button variant="quiet" onclick={() => dispatch("deleteProject", project.id)}>
+      <Icon name="trash" size={15} /> Delete collection
+    </Button>
   </div>
 
   {#if run && activeRun}
-    <div class="dp-run-progress">
+    <div class="dp-run-progress" role="progressbar" aria-label="Documents processed" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(Number(run.progress || 0))}>
       <span style={`width:${Number(run.progress || 0)}%`}></span>
     </div>
   {/if}
@@ -144,7 +104,7 @@
         {#if entry.document}
           {@const runEntry = runDocuments.get(entry.document_id)}
           <DocumentCard
-            document={documentInRun(entry.document, runEntry, Boolean(activeRun))}
+            document={documentInRun(known.get(entry.document_id) || entry.document, runEntry, Boolean(activeRun))}
             note={skippedNote(runEntry)}
             {index}
             showDelete={false}
@@ -154,24 +114,28 @@
             on:moveUp={(event) => dispatch("moveDocument", { documentId: event.detail, offset: -1 })}
             on:moveDown={(event) => dispatch("moveDocument", { documentId: event.detail, offset: 1 })}
             on:remove={(event) => dispatch("removeDocument", event.detail)}
-            on:crop={(event) => dispatch("crop", event.detail)}
-            on:reviewImages={(event) => dispatch("reviewImages", event.detail)}
-            on:preview={(event) => dispatch("preview", event.detail)}
-            on:pdfPreview={(event) => dispatch("pdfPreview", event.detail)}
-            on:export={(event) => dispatch("export", event.detail)}
-            on:delete={(event) => dispatch("delete", event.detail)}
-            on:resume={(event) => dispatch("resume", event.detail)}
-            on:pause={(event) => dispatch("pause", event.detail)}
-            on:stop={(event) => dispatch("stop", event.detail)}
+            on:crop
+            on:reviewImages
+            on:preview
+            on:issues
+            on:details
+            on:pdfPreview
+            on:export
+            on:delete
+            on:resume
+            on:pause
+            on:stop
           />
         {/if}
       {/each}
     {:else}
       <EmptyState
         icon="folder"
-        title="No project documents"
-        description="Upload source files or add existing library documents to prepare this run."
-      />
+        title="This collection is empty"
+        description="Import files into it, or add documents that are already in your library."
+      >
+        {#snippet actions()}<Button onclick={() => dispatch("import")}>Import documents</Button>{/snippet}
+      </EmptyState>
     {/if}
   </div>
 </section>

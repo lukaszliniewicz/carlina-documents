@@ -14,6 +14,8 @@
   const dispatch = createEventDispatcher<{ close: void; saved: void }>();
   const rowHeight = 224;
   let initialCropState = "";
+  /** Whether the frames are still the suggested ones. */
+  let followsSuggestion = false;
 
   let lastDocumentId: string | null = null;
   let pages: CropPage[] = [];
@@ -103,6 +105,9 @@
   $: summary = pages.length
     ? `${includedPages.length}/${inRangePages.length} included${skippedByRange ? ` | ${skippedByRange} skipped by range` : ""}${excludedCount ? ` | ${excludedCount} excluded` : ""}`
     : "Loading pages...";
+  $: hasSuggestion = cropMode === "single"
+    ? Boolean(suggestedPreviewBoxes.single)
+    : Boolean(suggestedPreviewBoxes.left || suggestedPreviewBoxes.right);
   $: cropState = JSON.stringify([cropMode, firstPageSide, [...excludedPages].sort((a,b) => a-b), singleCrop, leftCrop, rightCrop]);
   $: dirty = Boolean(initialCropState) && cropState !== initialCropState;
 
@@ -140,6 +145,7 @@
     previewMode = "stack";
     error = "";
     initialCropState = "";
+    followsSuggestion = false;
     scrollTop = 0;
     if (pageListEl) pageListEl.scrollTop = 0;
     previewError = "";
@@ -151,7 +157,8 @@
       if (controller.signal.aborted || generation !== loadGeneration || id !== documentId) return;
       pages = payload.pages || [];
       applyCropSettings(payload.crop_settings || {});
-      initialCropState = JSON.stringify([cropMode, firstPageSide, [...excludedPages].sort((a,b) => a-b), singleCrop, leftCrop, rightCrop]);
+      followsSuggestion = !hasCropSelection();
+      initialCropState = describeCrop();
       loading = false;
       void refreshPreview();
     } catch (err) {
@@ -306,6 +313,7 @@
   }
 
   function updateStackCrop(viewKey: "single" | "left" | "right", box: CropBox) {
+    followsSuggestion = false;
     const nextBox = [...box] as CropBox;
     if (viewKey === "single" || cropMode === "single") {
       singleCrop = nextBox;
@@ -317,6 +325,7 @@
   }
 
   function updateSelectedPageCrop(detail: { box: CropBox; action: "move" | "resize" }) {
+    followsSuggestion = false;
     const nextBox = [...detail.box] as CropBox;
     if (cropMode === "single") {
       singleCrop = nextBox;
@@ -394,6 +403,9 @@
     if (previewTimer) {
       clearTimeout(previewTimer);
     }
+    // What is still on its way was asked for with other pages or another mode.
+    previewRequestId += 1;
+    previewAbortController?.abort();
     previewLoading = true;
     previewError = "";
     previewTimer = setTimeout(() => {
@@ -422,6 +434,7 @@
       const payload = await loadCropPreview(documentId, cropMode, firstPageSide, Array.from(excludedPages), controller.signal);
       if (requestId === previewRequestId) {
         previews = payload.previews || {};
+        if (followsSuggestion) useSuggestion();
       }
     } catch (err) {
       if (requestId === previewRequestId) {
@@ -440,11 +453,11 @@
     }
   }
 
-  function previewMeta(viewKey: "single" | "left" | "right"): string {
-    const preview = previews[viewKey];
+  // Both take what they depend on, or the page would show their first answer for good.
+  function previewMeta(preview: CropPreviewData | null | undefined, busy: boolean): string {
     const count = Number(preview?.used_page_count || 0);
     if (!count) {
-      return previewLoading ? "Generating..." : "";
+      return busy ? "Generating..." : "";
     }
     const excluded = Number(preview?.excluded_page_count || 0);
     const excludedText = excluded ? `, ${excluded} excluded` : "";
@@ -457,27 +470,50 @@
     return `${sampleText}${excludedText}`;
   }
 
-  function previewEmptyMessage(viewKey: "single" | "left" | "right"): string {
-    if (loading || previewLoading) {
+  function previewEmptyMessage(preview: CropPreviewData | null | undefined, busy: boolean, failure: string): string {
+    if (busy) {
       return "Generating preview...";
     }
-    if (previewError) {
-      return `Preview request failed: ${previewError}`;
+    if (failure) {
+      return `Preview request failed: ${failure}`;
     }
-    const reason = previews[viewKey]?.empty_reason;
+    const reason = preview?.empty_reason;
     if (reason === "no_pages_for_stack") {
-      return "No pages are assigned to this stack.";
+      return "There are no such pages.";
     }
     if (reason === "all_pages_excluded") {
-      return "All pages in this stack are excluded.";
+      return "All these pages are left out.";
     }
     if (reason === "stack_unavailable") {
-      return "Preview unavailable for this stack. Included pages are still present.";
+      return "No preview for these pages. They are still included.";
     }
-    if (previews[viewKey]) {
-      return "Preview unavailable for this stack.";
+    if (preview) {
+      return "No preview for these pages.";
     }
-    return previewAttempted ? "Preview response did not include this stack." : "Preparing preview...";
+    return previewAttempted ? "No preview for these pages." : "Preparing preview...";
+  }
+
+  function describeCrop(): string {
+    return JSON.stringify([cropMode, firstPageSide, [...excludedPages].sort((a, b) => a - b), singleCrop, leftCrop, rightCrop]);
+  }
+
+  /** Start with the margins that fit the text, until the reader sets others. */
+  function useSuggestion() {
+    const untouched = describeCrop() === initialCropState;
+    const box = (key: "single" | "left" | "right") => normaliseCropBox(previews[key]?.suggested_crop_box);
+    if (!(cropMode === "single" ? box("single") : box("left") || box("right"))) return;
+    singleCrop = cropMode === "single" ? box("single") : null;
+    leftCrop = cropMode === "left_right" ? box("left") || box("right") : null;
+    rightCrop = cropMode === "left_right" ? box("right") || box("left") : null;
+    if (leftCrop && rightCrop) {
+      const [leftSize, rightSize] = [cropDimensions(leftCrop), cropDimensions(rightCrop)];
+      // Both sides have one size, and it has to hold the text of either.
+      const size: CropBox = [0, 0, Math.max(leftSize[0], rightSize[0]), Math.max(leftSize[1], rightSize[1])];
+      leftCrop = boxWithSizeAtOrigin(leftCrop, size);
+      rightCrop = boxWithSizeAtOrigin(rightCrop, size);
+    }
+    followsSuggestion = true;
+    if (untouched) initialCropState = describeCrop();
   }
 
   function hasCropSelection() {
@@ -510,7 +546,7 @@
       return;
     }
     if (!clearCropBoxes && !hasCropSelection() && excludedCount === 0) {
-      error = "Draw a crop box first, or exclude at least one page before saving without a crop box.";
+      error = "Draw a frame around the text first, or keep the whole pages.";
       return;
     }
     saving = true;
@@ -526,18 +562,18 @@
   }
 </script>
 
-<BaseModal {open} {dirty} busy={saving} title="Choose the text area" size="full" on:close={close}>
+<BaseModal {open} {dirty} busy={saving} title="Set the margins" size="full" on:close={close}>
   <div class="dp-crop-modal">
     <div class="dp-crop-toolbar">
       <label>
-        <span>Crop Mode</span>
+        <span>Margins</span>
         <select value={cropMode} on:change={(event) => changeMode(event.currentTarget.value === "left_right" ? "left_right" : "single")}>
-          <option value="single">Single Stack</option>
-          <option value="left_right">Left / Right Stacks</option>
+          <option value="single">The same on all pages</option>
+          <option value="left_right">Different on left and right pages</option>
         </select>
       </label>
       <label>
-        <span>First Included Page</span>
+        <span>The first page is</span>
         <select
           value={firstPageSide}
           disabled={cropMode !== "left_right"}
@@ -546,23 +582,25 @@
             queuePreview();
           }}
         >
-          <option value="right">Right Page</option>
-          <option value="left">Left Page</option>
+          <option value="right">A right page</option>
+          <option value="left">A left page</option>
         </select>
       </label>
-      <label><span>Preview page</span><input aria-label="Preview PDF page" type="number" min="1" max={pages.length || 1} value={(selectedPageIndex ?? 0) + 1} on:change={(event) => jumpToPage(event.currentTarget.value)} on:keydown={(event) => { if (event.key === "Enter") { event.preventDefault(); jumpToPage(event.currentTarget.value); } }} /></label>
+      <label><span>Show page</span><input aria-label="Preview PDF page" type="number" min="1" max={pages.length || 1} value={(selectedPageIndex ?? 0) + 1} on:change={(event) => jumpToPage(event.currentTarget.value)} on:keydown={(event) => { if (event.key === "Enter") { event.preventDefault(); jumpToPage(event.currentTarget.value); } }} /></label>
       <div class="dp-crop-summary">{summary}</div>
     </div>
 
+    <p class="dp-muted">What is outside the frame is not read, such as running headers and page numbers. Carlina has framed the text it found; drag the frame or its corners to change it.</p>
+
     {#if error}
-      <div class="dp-notice error">{error}</div>
+      <div class="dp-notice error" role="alert">{error}</div>
     {/if}
 
     <div class="dp-crop-body">
       <aside class="dp-crop-page-panel">
         <header>
           <strong>Pages</strong>
-          <small>Exclude outliers</small>
+          <small>Leave out blank pages, plates and covers</small>
         </header>
         <div
           class="dp-crop-page-list"
@@ -601,9 +639,9 @@
                   </div>
                 </div>
                 <div class="dp-crop-flags">
-                  {#if !isInRange}<span>Page Range</span>{/if}
+                  {#if !isInRange}<span>Outside the range</span>{/if}
                   {#if isExcluded}<span class="danger">Excluded</span>{/if}
-                  {#if isSuggested}<span class="warning">Pre-Pass</span>{/if}
+                  {#if isSuggested}<span class="warning">Suggested</span>{/if}
                   {#if side}<span>{side === "left" ? "Left" : "Right"}</span>{/if}
                 </div>
                 <button class="dp-crop-page-thumb" type="button" disabled={!isInRange} title="Preview page" on:click={() => selectPage(page)}>
@@ -620,7 +658,7 @@
         {#if previewMode === "page"}
           {#key selectedPageCanvasKey}
             <CropPageCanvas
-              title="Page Preview"
+              title="Page"
               imageSrc={selectedPageImageSrc}
               cropBox={selectedPageCrop}
               suggestedBox={selectedPageSuggestedCrop}
@@ -637,17 +675,17 @@
                 </button>
                 <button class="button compact" type="button" on:click={showStackPreview}>
                   <Icon name="workspaces" size={16} />
-                  Stacks
+                  All pages
                 </button>
               </svelte:fragment>
             </CropPageCanvas>
           {/key}
         {:else}
           {#if cropMode === "left_right"}
-            <CropCanvas cropBox={leftCrop} title="Left Pages" imageSrc={previewImageSources.left} meta={previewMeta("left")} loading={previewLoading} emptyMessage={previewEmptyMessage("left")} suggestedBox={suggestedPreviewBoxes.left || null} on:cropBoxChange={(event) => updateStackCrop("left", event.detail)} />
-            <CropCanvas cropBox={rightCrop} title="Right Pages" imageSrc={previewImageSources.right} meta={previewMeta("right")} loading={previewLoading} emptyMessage={previewEmptyMessage("right")} suggestedBox={suggestedPreviewBoxes.right || null} on:cropBoxChange={(event) => updateStackCrop("right", event.detail)} />
+            <CropCanvas cropBox={leftCrop} title="Left pages" imageSrc={previewImageSources.left} meta={previewMeta(previews.left, previewLoading)} loading={previewLoading} emptyMessage={previewEmptyMessage(previews.left, loading || previewLoading, previewError)} suggestedBox={suggestedPreviewBoxes.left || null} on:cropBoxChange={(event) => updateStackCrop("left", event.detail)} />
+            <CropCanvas cropBox={rightCrop} title="Right pages" imageSrc={previewImageSources.right} meta={previewMeta(previews.right, previewLoading)} loading={previewLoading} emptyMessage={previewEmptyMessage(previews.right, loading || previewLoading, previewError)} suggestedBox={suggestedPreviewBoxes.right || null} on:cropBoxChange={(event) => updateStackCrop("right", event.detail)} />
           {:else}
-            <CropCanvas cropBox={singleCrop} title="Combined Stack" imageSrc={previewImageSources.single} meta={previewMeta("single")} loading={previewLoading} emptyMessage={previewEmptyMessage("single")} suggestedBox={suggestedPreviewBoxes.single || null} on:cropBoxChange={(event) => updateStackCrop("single", event.detail)} />
+            <CropCanvas cropBox={singleCrop} title="All pages" imageSrc={previewImageSources.single} meta={previewMeta(previews.single, previewLoading)} loading={previewLoading} emptyMessage={previewEmptyMessage(previews.single, loading || previewLoading, previewError)} suggestedBox={suggestedPreviewBoxes.single || null} on:cropBoxChange={(event) => updateStackCrop("single", event.detail)} />
           {/if}
         {/if}
       </section>
@@ -656,18 +694,12 @@
 
   <div slot="footer" class="dp-modal-footer">
     <div>
-      <button class="button" type="button" on:click={() => {
-        singleCrop = null;
-        leftCrop = null;
-        rightCrop = null;
-      }}>Reset</button>
-      <button class="button danger" type="button" disabled={saving} on:click={() => submit(true)}>
-        Skip Cropping
-      </button>
+      <button class="button" type="button" disabled={saving || followsSuggestion || previewLoading || !hasSuggestion} on:click={useSuggestion}>Back to the suggestion</button>
+      <button class="button" type="button" disabled={saving} on:click={() => submit(true)}>Keep whole pages</button>
     </div>
     <button class="button success" type="button" disabled={saving} on:click={() => submit(false)}>
       {#if saving}<Icon name="refresh" size={16} class="dp-spin" />{/if}
-      Save and Begin
+      Crop and start
     </button>
   </div>
 </BaseModal>

@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 from flask import (
     Blueprint,
     Response,
+    abort,
     current_app,
     has_app_context,
     has_request_context,
@@ -2406,12 +2407,18 @@ def _normalize_image_review_payload(
 
 
 @blueprint.route("/")
+@blueprint.route("/documents/<document_id>")
+@blueprint.route("/collections/<collection_id>")
 @login_required
-def index():
-    return render_frontend_shell(
+def index(
+    document_id: str | None = None, collection_id: str | None = None
+) -> Response:
+    # The page itself opens the document or collection that the address names.
+    page = render_frontend_shell(
         route_id="addon:doc_processor",
         required_flag="frontend.addon.doc_processor",
     )
+    return page or abort(503)
 
 
 @blueprint.route("/api/engines", methods=["GET"])
@@ -2575,6 +2582,8 @@ def preview_prompts():
 @blueprint.route("/api/documents", methods=["GET"])
 @login_required
 def list_documents():
+    from .issue_ledger import open_issue_counts
+
     documents = (
         ProcessedDocument.query.filter_by(user_id=current_user.id)
         .options(selectinload(ProcessedDocument.metadata_record))
@@ -2586,8 +2595,16 @@ def list_documents():
         .all()
     )
     agents = agent_activity(current_user.id, "doc_processor")
+    issues = open_issue_counts(current_user.id)
     return jsonify(
-        [{**doc.to_dict(), "agent": _agent_state(doc, agents)} for doc in documents]
+        [
+            {
+                **doc.to_dict(),
+                "agent": _agent_state(doc, agents),
+                "open_issues": issues.get(doc.id, 0),
+            }
+            for doc in documents
+        ]
     )
 
 
@@ -3335,6 +3352,16 @@ def process_document(document_id):
             "This document is finished. Processing it again would replace its text "
             "and your corrections.",
         )
+
+    from .project_service import waits_in_run
+
+    if waits_in_run(document):
+        return jsonify(
+            {
+                "error": "This document waits for its turn in the run of a collection. "
+                "To start it now, stop that run first."
+            }
+        ), 409
 
     # Do not mutate settings/status or enqueue work for stale records.  The
     # canonical uploads root is independent of the installed package root.

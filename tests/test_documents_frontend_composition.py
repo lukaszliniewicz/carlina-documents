@@ -102,11 +102,10 @@ def test_documents_bootstrap_has_profile_and_only_available_product_destinations
         "label": "Documents",
         "home_url": "/",
     }
-    assert [item["href"] for item in payload["navigation"]] == [
-        "/",
-        "/addons/doc_processor/",
-        "/addons/translator/",
-        "/settings",
+    assert [(item["label"], item["href"]) for item in payload["navigation"]] == [
+        ("Library", "/addons/doc_processor/"),
+        ("Translations", "/addons/translator/"),
+        ("Settings", "/settings"),
     ]
     assert payload["capabilities"]["assistant_services"] is False
     assert payload["capabilities"]["runtime_restart"] is True

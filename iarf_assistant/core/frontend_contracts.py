@@ -392,19 +392,17 @@ def build_frontend_navigation(
         }
 
     if profile is RuntimeProfile.DOCUMENTS:
-        navigation = [
-            item("documents", "Documents", "/", "book", "primary", client_route=True)
-        ]
+        navigation = []
         product_links = {
-            "doc_processor": ("Extract & review", "/addons/doc_processor/"),
-            "translator": ("Translate", "/addons/translator/"),
+            "doc_processor": ("Library", "/addons/doc_processor/", "book"),
+            "translator": ("Translations", "/addons/translator/", "workspaces"),
         }
         for addon in addons or []:
             addon_id = addon["id"]
             if addon_id not in product_links:
                 continue
             build = addon.get("build") or {}
-            label, href = product_links[addon_id]
+            label, href, icon = product_links[addon_id]
             if (
                 addon.get("active")
                 and addon.get("compatible")
@@ -416,8 +414,13 @@ def build_frontend_navigation(
                 and href in addon.get("legacy_routes", [])
             ):
                 navigation.append(
-                    item(f"addon:{addon_id}", label, href, "book", "primary", client_route=True)
+                    item(f"addon:{addon_id}", label, href, icon, "primary", client_route=True)
                 )
+        if not any(entry["id"] == "addon:doc_processor" for entry in navigation):
+            # Without a library the home page says how to set up the tools.
+            navigation.insert(
+                0, item("documents", "Set up", "/", "book", "primary", client_route=True)
+            )
         navigation.append(
             item("settings", "Settings", "/settings", "settings", "utility", client_route=True)
         )

@@ -1,33 +1,41 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import {
     addonApplicationEnabled,
     shouldUseClientNavigation,
     type FrontendBootstrap,
   } from "@carlina/sdk";
-  import { Badge, Icon, PageHeader } from "@carlina/ui";
+  import { Icon, PageHeader } from "@carlina/ui";
 
   interface Props {
     bootstrap: Pick<FrontendBootstrap, "addons" | "feature_flags"> & Partial<Pick<FrontendBootstrap, "user">>;
-    navigate: (href: string, clientRoute?: boolean) => unknown;
+    navigate: (href: string, clientRoute?: boolean, options?: { replace?: boolean }) => unknown;
   }
 
   let { bootstrap, navigate }: Props = $props();
-  const workflows = $derived([
+
+  const LIBRARY = "/addons/doc_processor/";
+  const library = $derived(bootstrap.addons.find((addon) => addon.id === "doc_processor"));
+  const ready = $derived(Boolean(library && addonApplicationEnabled(library, bootstrap)));
+  const steps = [
     {
-      id: "doc_processor", title: "Extract and review", action: "Open extraction",
-      description: "Import a PDF, EPUB or DOCX. Repair page joins, lists, tables and linked notes, then export the text.",
-      href: "/addons/doc_processor/",
+      href: "/settings/addons", action: "Set up tools", title: "Document tools",
+      text: "Activate Document Processor to import, repair and export documents, and Translator to translate them.",
     },
     {
-      id: "translator", title: "Translate", action: "Open translation",
-      description: "Translate an imported document with aligned sentences, context and glossaries. Review the result and export it.",
-      href: "/addons/translator/",
+      href: "/settings/agents", action: "Connect an AI agent", title: "An AI agent",
+      text: "Claude Code, Codex or OpenCode can read and translate with its own model.",
     },
-  ].map((workflow) => {
-    const addon = bootstrap.addons.find((item) => item.id === workflow.id);
-    return { ...workflow, available: Boolean(addon && addonApplicationEnabled(addon, bootstrap)) };
-  }));
-  const setupNeeded = $derived(workflows.some((workflow) => !workflow.available));
+    {
+      href: "/settings/models", action: "Open model settings", title: "Or a model",
+      text: "Connect a model provider, and Carlina does the work itself.",
+    },
+  ];
+
+  // Whoever has documents wants to see them, and not a page about them.
+  onMount(() => {
+    if (ready) navigate(LIBRARY, true, { replace: true });
+  });
 
   function open(href: string, event: MouseEvent): void {
     if (!shouldUseClientNavigation(event)) return;
@@ -36,89 +44,79 @@
   }
 </script>
 
-<div class="documents-home">
-  <div class="documents-heading">
+{#if !ready}
+  <div class="documents-setup">
     <PageHeader
-      title="Documents"
-      description="Extract, repair and translate documents, and export them as EPUB, DOCX or PDF. Everything stays in this application's data folder."
+      title="Set up Carlina"
+      description="Your library appears here once the document tools are active."
     />
-  </div>
-
-  {#if setupNeeded}
-    <section class="setup-notice" aria-label="Document tools setup">
-      <div>
-        <strong>Set up your document tools</strong>
-        <p>Activate Document Processor and Translator in tool settings. Review their dependency notices before installing the conversion tools.</p>
-      </div>
-      <a href="/settings/addons" onclick={(event) => open("/settings/addons", event)}>
-        Set up tools <Icon name="arrow-up-right" size={16} />
-      </a>
-    </section>
-  {/if}
-
-  <section class="workflow-grid" aria-label="Document workflows">
-    {#each workflows as workflow (workflow.id)}
-      <article>
-        <div class="workflow-heading">
-          <Icon name="book" size={22} />
-          {#if !workflow.available}<Badge>Needs setup</Badge>{/if}
-        </div>
-        <h2>{workflow.title}</h2>
-        <p>{workflow.description}</p>
-        {#if workflow.available}
-          <a href={workflow.href} onclick={(event) => open(workflow.href, event)}>
-            {workflow.action} <Icon name="arrow-up-right" size={16} />
+    <ol>
+      {#each steps as step (step.href)}
+        <li>
+          <div>
+            <h2>{step.title}</h2>
+            <p>{step.text}</p>
+          </div>
+          <a href={step.href} onclick={(event) => open(step.href, event)}>
+            {step.action} <Icon name="arrow-right" size={16} />
           </a>
-        {:else}
-          <span class="unavailable">Available after tool setup</span>
-        {/if}
-      </article>
-    {/each}
-  </section>
-
-  <section class="model-options" aria-label="Who does the work">
-    <div>
-      <h2>Who reads and translates</h2>
-      <p>An AI agent such as Claude Code, Codex or OpenCode can do it with its own model, or you connect a model provider and Carlina does it.</p>
-    </div>
-    <div class="model-actions">
-      <a href="/settings/agents" onclick={(event) => open("/settings/agents", event)}>
-        Connect an AI agent <Icon name="arrow-up-right" size={16} />
-      </a>
-      <a href="/settings/models" onclick={(event) => open("/settings/models", event)}>
-        Open model settings <Icon name="arrow-up-right" size={16} />
-      </a>
-    </div>
-  </section>
-</div>
+        </li>
+      {/each}
+    </ol>
+  </div>
+{/if}
 
 <style>
-  .documents-home { min-width: 0; padding-block-start: clamp(2rem, 4vw, 3.5rem); }
-  .documents-heading, .workflow-grid, .model-options, .setup-notice {
-    width: min(100% - 2 * clamp(1rem, 4vw, 3.5rem), 76rem);
+  .documents-setup {
+    width: min(100% - 2 * clamp(1rem, 4vw, 3.5rem), 56rem);
     margin-inline: auto;
+    padding-block: clamp(1.5rem, 3vw, 2.5rem);
   }
-  .workflow-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
-    gap: 1.25rem;
-    margin-block: 2rem;
+
+  ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  article { border: 1px solid var(--color-rule); padding: clamp(1.25rem, 3vw, 2rem); }
-  .workflow-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; color: var(--color-clay); }
-  h2 { font-family: var(--font-editorial); font-size: 1.3rem; font-weight: 550; margin-block: 1.25rem 0.5rem; }
-  p { color: var(--color-ink-muted); font-size: 0.85rem; line-height: 1.65; margin-block: 0.5rem 1.5rem; }
-  a { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--color-clay); font-size: 0.82rem; font-weight: 650; text-underline-offset: 0.25rem; }
-  a:focus-visible { outline: 2px solid var(--color-clay); outline-offset: 4px; }
-  .unavailable { color: var(--color-ink-muted); font-size: 0.82rem; }
-  .setup-notice, .model-options { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
-  .setup-notice { border-inline-start: 3px solid var(--color-clay); background: var(--color-paper); padding: 1.25rem; margin-block-start: 1.5rem; }
-  .setup-notice p, .model-options p { margin-block-end: 0; max-width: 42rem; }
-  .setup-notice a, .model-options a { flex-shrink: 0; }
-  .model-options { border-block-start: 1px solid var(--color-rule); padding-block: 1rem 2.5rem; }
-  .model-options h2 { font-size: 1.15rem; }
-  .model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
+
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+    border-bottom: 1px solid var(--color-rule);
+    padding-block: 1.1rem;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  p {
+    max-width: 36rem;
+    margin: 0.25rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.9rem;
+    line-height: 1.55;
+  }
+
+  a {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--color-clay);
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-underline-offset: 0.25rem;
+  }
+
   @media (max-width: 42rem) {
-    .setup-notice, .model-options { align-items: flex-start; flex-direction: column; }
+    li {
+      align-items: flex-start;
+      flex-direction: column;
+    }
   }
 </style>

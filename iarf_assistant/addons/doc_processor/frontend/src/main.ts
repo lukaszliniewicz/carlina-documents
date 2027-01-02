@@ -33,7 +33,10 @@ export function mount(
   );
   const component = mountSvelteComponent(App, {
     target,
-    props: { currentPath: context?.currentPath || window.location.href }
+    props: {
+      currentPath: context?.currentPath || window.location.href,
+      ...(context ? { navigate: context.navigate } : {})
+    }
   });
 
   return {

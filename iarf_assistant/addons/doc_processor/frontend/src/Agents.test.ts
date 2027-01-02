@@ -81,13 +81,15 @@ it("imports a PDF for an agent without any model", async () => {
   vi.mocked(loadModels).mockResolvedValue([]);
   const target = open();
   await vi.waitFor(() => expect(target.textContent).toContain("No documents yet"));
+  button(target, "Import").click();
+  await tick();
   const input = target.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { value: [new File(["%PDF"], "River.pdf")] });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await tick();
 
   expect(target.textContent).toContain("Who reads the pages?");
-  expect(target.textContent).not.toContain("Extraction Model");
+  expect(target.textContent).not.toContain("Extraction model");
   button(target, "Import for my agent").click();
   await vi.waitFor(() => expect(uploadDocument).toHaveBeenCalledOnce());
   expect(vi.mocked(uploadDocument).mock.calls[0][1].reader).toBe("agent");

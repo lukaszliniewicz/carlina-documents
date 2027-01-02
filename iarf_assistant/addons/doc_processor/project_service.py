@@ -218,6 +218,22 @@ def active_runs_of(document: ProcessedDocument) -> list[str]:
     return [run_id for (run_id,) in rows]
 
 
+def waits_in_run(document: ProcessedDocument) -> bool:
+    """Return whether an unfinished run will start this document by itself."""
+
+    return (
+        db.session.query(ProjectRunDocument.id)
+        .join(ProjectRun)
+        .filter(
+            ProjectRunDocument.document_id == document.id,
+            ProjectRunDocument.status == "queued",
+            ProjectRun.status.not_in(ENDED_RUNS),
+        )
+        .first()
+        is not None
+    )
+
+
 def stop_project_run(run: ProjectRun, task_queue, *, requested_by: int) -> ProjectRun | None:
     """End a run, whatever its documents wait for.
 

@@ -61,7 +61,7 @@ describe("UploadPanel PDF options", () => {
       expect(target.textContent).toContain("Models");
       expect(target.textContent).toContain("PDF Cleanup");
       expect(target.textContent).toContain("Metadata");
-      expect(target.textContent).toContain("metadata pre-pass (12 start + 4 end pages)");
+      expect(target.textContent).toContain("keeps footnotes");
       expect(target.textContent).toContain("Images and Cropping");
       expect(target.textContent).toContain("Concurrency");
       expect(target.textContent).not.toContain("Extraction reasoning");
@@ -85,7 +85,7 @@ describe("UploadPanel PDF options", () => {
       await tick();
       expect(boundary.checked).toBe(false);
 
-      const clearButton = target.querySelector('button[aria-label="Clear file"]');
+      const clearButton = target.querySelector('button[aria-label="Leave out sample.PDF"]');
       expect(clearButton).toBeInstanceOf(HTMLButtonElement);
       clearButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       await tick();
@@ -164,30 +164,76 @@ describe("UploadPanel PDF options", () => {
   });
 });
 
-it("creates a collection on Enter without starting the upload", async () => {
-  const created = vi.fn();
-  const uploaded = vi.fn();
-  const target = document.createElement("div");
-  document.body.append(target);
-  const component = mount(UploadPanel, {
-    target,
-    props: { settings: defaultProcessingSettings(), engines: [], models: [] },
-    events: { createProject: created, upload: uploaded }
+describe("UploadPanel files and engines", () => {
+  const models = [{ id: "model-1", name: "Vision model", provider: "Test", supports_vision: true }];
+  let component: Record<string, unknown> | undefined;
+
+  function open(props = {}, events = {}): HTMLElement {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ slots: {} }), { headers: { "Content-Type": "application/json" } })));
+    const target = document.createElement("div");
+    document.body.append(target);
+    component = mount(UploadPanel, {
+      target,
+      props: { settings: defaultProcessingSettings(), engines: [{ id: "marker", name: "Marker" }], models, ...props },
+      events
+    });
+    return target;
+  }
+
+  async function choose(target: HTMLElement, ...names: string[]) {
+    const input = target.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { configurable: true, value: names.map((name) => new File(["text"], name, { lastModified: 1 })) });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+  }
+
+  afterEach(async () => {
+    if (component) await unmount(component);
+    component = undefined;
+    document.body.replaceChildren();
   });
-  const name = target.querySelector<HTMLInputElement>('input[placeholder="New collection..."]')!;
-  name.value = "Letters";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  await tick();
-  const press = (isComposing: boolean) => {
-    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing });
-    name.dispatchEvent(event);
-    return event.defaultPrevented;
-  };
-  expect(press(true)).toBe(true);
-  expect(created).not.toHaveBeenCalled();
-  expect(press(false)).toBe(true);
-  expect(created).toHaveBeenCalledOnce();
-  expect(created.mock.calls[0][0].detail).toBe("Letters");
-  expect(uploaded).not.toHaveBeenCalled();
-  await unmount(component);
+
+  it("offers the options of the engine that is chosen", async () => {
+    const target = open();
+    await choose(target, "scan.pdf");
+    expect(target.textContent).toContain("PDF Cleanup");
+    const choice = async (selector: string, value: string) => {
+      const select = target.querySelector<HTMLSelectElement>(selector)!;
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await tick();
+    };
+    await choice("#docproc-processing-profile", "custom");
+    await choice("#docproc-engine-select", "marker");
+
+    expect(target.textContent).toContain("Force OCR");
+    expect(target.textContent).not.toContain("PDF Cleanup");
+  });
+
+  it("takes several files, once each, and drops a complaint with the file it was about", async () => {
+    const upload = vi.fn();
+    const target = open({}, { upload });
+    await choose(target, "one.epub", "two.docx", "old.doc");
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("old.doc cannot be imported");
+    await choose(target, "two.docx", "three.txt");
+    expect([...target.querySelectorAll("li span")].map((item) => item.textContent)).toEqual(["one.epub", "two.docx", "three.txt"]);
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
+  it("asks for a model that can read images, until the PDF is left out", async () => {
+    const upload = vi.fn();
+    const target = open({ models: [] }, { upload });
+    await choose(target, "scan.pdf");
+    target.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await tick();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("No usable models");
+    expect(upload).not.toHaveBeenCalled();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Leave out scan.pdf"]')!.click();
+    await tick();
+    expect(target.querySelector('[role="alert"]')).toBeNull();
+  });
 });

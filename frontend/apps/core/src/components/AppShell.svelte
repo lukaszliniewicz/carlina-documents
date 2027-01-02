@@ -34,6 +34,7 @@
     frontendChatEnabled,
     frontendClientPaths,
     frontendCoreRoutes,
+    isCurrentDestination,
   } from "../lib/application-profile.ts";
 
   interface Props {
@@ -137,15 +138,7 @@
   );
   const activeItem = $derived(
     bootstrap.navigation.find(
-      (item) => {
-        const itemPath =
-          new URL(item.href, "https://iarf.local").pathname.replace(/\/+$/, "") ||
-          "/";
-        return (
-          itemPath === pathname ||
-          (itemPath !== "/" && pathname.startsWith(`${itemPath}/`))
-        );
-      },
+      (item) => isCurrentDestination(item.href, pathname),
     ) ??
       (pathname === "/automations"
         ? bootstrap.navigation.find((item) => item.id === "workspaces")

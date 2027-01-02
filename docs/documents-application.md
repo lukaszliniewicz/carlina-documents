@@ -157,6 +157,11 @@ translations then show what waits for an agent and when one was last active, and
 you a message to paste to it. A document that waits can still be handed to a model
 from its menu.
 
+The library is the start page. Every document and collection has an address of its
+own, `/addons/doc_processor/documents/<id>` and `/addons/doc_processor/collections/<id>`,
+which can be linked, reloaded and left with Back; `?view=details`, `issues` or
+`markdown` opens a document there. Links of the older form `?document_id=` still work.
+
 The listener is local-only. `CARLINA_MCP_ENABLED=0` disables it at startup, and
 `CARLINA_MCP_ENABLED=1` enables it explicitly. Changing this setting requires an
 application restart. The full Workbench profile still starts MCP only when you
