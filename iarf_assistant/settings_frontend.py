@@ -40,6 +40,7 @@ from iarf_assistant.models import (
     PluginCredential,
     Setting,
     User,
+    provider_label,
 )
 from iarf_assistant.prompts import (
     CHIEF_ASSISTANT_DEFAULT_PROMPT,
@@ -420,10 +421,8 @@ def _model_payload(model: LLMModel) -> dict[str, Any]:
         "id": str(model.model_id),
         "name": str(model.display_name or model.model_id),
         "provider_id": int(model.provider_id),
-        "provider_name": str(
-            (model.provider.display_name or model.provider.name)
-            if model.provider
-            else "Unknown provider"
+        "provider_name": (
+            model.provider.label if model.provider else "Unknown provider"
         ),
         "scope": (
             "global"
@@ -548,7 +547,7 @@ def _provider_payload(
     return {
         "id": int(provider.id),
         "key": str(provider.name),
-        "name": str(provider.display_name or _humanize(provider.name)),
+        "name": provider.label,
         "scope": "global" if provider.user_id is None else "personal",
         "scope_label": (
             "Shared provider"
@@ -681,9 +680,7 @@ def _active_routing_models() -> list[LLMModel]:
     return sorted(
         by_model_id.values(),
         key=lambda model: (
-            str(model.provider.display_name or model.provider.name).lower()
-            if model.provider
-            else "",
+            model.provider.label.lower() if model.provider else "",
             str(model.display_name or model.model_id).lower(),
         ),
     )[:MAX_ROUTING_MODELS]
@@ -988,7 +985,7 @@ def _sharing_payload() -> dict[str, Any]:
                         for provider in provider_payloads
                         if provider["id"] == delegation.provider_name
                     ),
-                    _humanize(delegation.provider_name),
+                    provider_label(delegation.provider_name),
                 ),
                 "credential_id": (
                     int(credential.id) if owns_credential else None
@@ -1422,9 +1419,19 @@ def get_frontend_provider_settings(provider_id: int):
     if model_visibility is not None:
         model_query = model_query.filter(model_visibility)
     model_total = model_query.count()
+    shown_query = model_query
+    if search := request.args.get("q", "").strip()[:200]:
+        shown_query = model_query.filter(
+            or_(
+                LLMModel.display_name.icontains(search, autoescape=True),
+                LLMModel.model_id.icontains(search, autoescape=True),
+            )
+        )
     models = (
-        model_query.order_by(
-            LLMModel.model_type,
+        # What is in use and the few embedding models come before the limit.
+        shown_query.order_by(
+            LLMModel.is_active.desc(),
+            LLMModel.model_type.desc(),
             func.lower(LLMModel.display_name),
         )
         .limit(MAX_PROVIDER_MODELS)

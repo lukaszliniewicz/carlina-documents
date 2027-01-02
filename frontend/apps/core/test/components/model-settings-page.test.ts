@@ -124,10 +124,10 @@ it("saves a token limit that was typed, and clears it again", async () => {
   expect(sent[1].body.max_output_tokens_override).toBeNull();
 
   form = await edit();
-  await fireEvent.input(form.getByLabelText(/Input token limit override/), { target: { value: "1.5" } });
+  const limit = form.getByLabelText(/Input token limit override/) as HTMLInputElement;
+  await fireEvent.input(limit, { target: { value: "1.5" } });
   await fireEvent.click(form.getByRole("button", { name: /Save/ }));
-  expect((await form.findByRole("alert")).textContent).toContain("positive whole number");
-  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  expect(limit.validity.stepMismatch).toBe(true);
   expect(sent).toHaveLength(2);
 });
 
@@ -266,4 +266,34 @@ it("tells an empty list from filters that fit nothing", async () => {
   expect(await screen.findByText("No models match")).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
   expect(screen.getByRole("heading", { name: "Model" })).toBeTruthy();
+});
+
+it("asks the server when it listed only a part of the models", async () => {
+  const settings = provider("openai", "native", { model_count: 900 });
+  const asked: string[] = [];
+  const request = vi.fn(async (url: string) => {
+    if (url.includes("/providers/")) {
+      asked.push(url.split("?")[1] ?? "");
+      const found = url.includes("q=")
+        ? [{ ...model, db_id: 11, id: "openai/rare", name: "Rare" }]
+        : [model];
+      return { provider: settings, connections: [], models: found, model_total: url.includes("q=") ? 1 : 900 };
+    }
+    return {
+      permissions: { manage_global: false, share_credentials: false },
+      summary: { providers: 1, connected_providers: 0, connections: 0, active_models: 1, routing_models: 1, delegations: 0 },
+      providers: [settings], routing: { defaults: {}, models: [model], can_manage_defaults: false },
+      image_detail: { configs: {}, allowed_values: ["auto"] },
+      links: { sharing: "", preferences: "", create_connection: "/keys", create_endpoint: "", create_model: "/models" },
+      limits: { connections_per_provider: 100, models_per_provider: 200, models_per_category: 100 },
+    };
+  });
+  render(ModelSettingsPage, { props: { api: { request }, bootstrap: { user: { is_admin: false } }, route: "" } } as never);
+
+  await fireEvent.click(await screen.findByRole("button", { name: /^Models/ }));
+  const search = await screen.findByRole("searchbox", { name: "Search models" });
+  await fireEvent.input(search, { target: { value: "rare" } });
+  expect(await screen.findByText("Rare")).toBeTruthy();
+  await fireEvent.input(search, { target: { value: "" } });
+  await waitFor(() => expect(asked).toEqual(["", "q=rare", ""]));
 });

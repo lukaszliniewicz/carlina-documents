@@ -26,6 +26,7 @@ from .llm_provider_utils import (
 )
 from .models import ApiKey, LLMModel, LLMProvider, Setting, User
 from .reasoning import (
+    CONFIGURABLE_REASONING_LEVELS,
     get_addon_reasoning_settings,
     model_reasoning_metadata,
     validate_reasoning_slot_updates,
@@ -431,7 +432,11 @@ def create_api_key():
         name=name,
         api_key=api_key,
         api_base=api_base,
-        api_version=api_version
+        api_version=api_version,
+        # The first key is there to be used. Another one waits until it is chosen.
+        is_active=ApiKey.query.filter_by(
+            user_id=user_id, provider_id=provider_id, is_active=True
+        ).first() is None,
     )
     db.session.add(new_key)
     db.session.commit()
@@ -661,6 +666,19 @@ def get_managed_models():
     models = query.order_by(LLMModel.display_name).all()
     return jsonify([m.to_dict() for m in models])
 
+def _catalogue_reasoning_levels(detailed_info: dict) -> str:
+    """Name the levels of a reasoning model from what the catalogue says about it."""
+    optional = {
+        "off": "supports_none_reasoning_effort",
+        "minimal": "supports_minimal_reasoning_effort",
+        "xhigh": "supports_xhigh_reasoning_effort",
+    }
+    return ",".join(
+        level for level in CONFIGURABLE_REASONING_LEVELS
+        if level not in optional or detailed_info.get(optional[level])
+    )
+
+
 @llm_blueprint.route('/sync-models', methods=['POST'])
 @login_required
 @admin_required
@@ -748,7 +766,14 @@ def sync_models_from_litellm():
             except ValueError:
                 logger.warning("Ignoring invalid output limit metadata for %s.", model_id)
                 max_output_tokens = None
-            supports_reasoning = detailed_info.get('supports_reasoning_effort', False) or detailed_info.get('supports_thinking', False)
+            supports_reasoning = bool(
+                detailed_info.get('supports_reasoning')
+                or detailed_info.get('supports_reasoning_effort')
+                or detailed_info.get('supports_thinking')
+            )
+            reasoning_levels = (
+                _catalogue_reasoning_levels(detailed_info) if supports_reasoning else None
+            )
             try:
                 vision_support = litellm.supports_vision(model_id)
             except Exception as e:
@@ -767,10 +792,14 @@ def sync_models_from_litellm():
 
             if model_id_for_db in existing_models:
                 model = existing_models[model_id_for_db]
-                model.display_name = detailed_info.get('display_name', model_id_for_db)
+                # A name or a capability that an administrator has set stays.
+                if not model.display_name or model.display_name == model_id_for_db:
+                    model.display_name = detailed_info.get('display_name') or model_id_for_db
                 model.context_window = context_window
                 model.max_output_tokens = max_output_tokens
-                model.supports_reasoning = supports_reasoning
+                model.supports_reasoning = model.supports_reasoning or supports_reasoning
+                if model.supports_reasoning and not model.supported_reasoning_levels:
+                    model.supported_reasoning_levels = reasoning_levels
                 # model.supports_vision = supports_vision # Preserve manual overrides
                 # Only update costs from LiteLLM if no custom price has been pinned by the admin.
                 # This prevents sync from silently overwriting manually-set custom prices.
@@ -780,6 +809,11 @@ def sync_models_from_litellm():
                     model.output_cost_per_million_tokens = output_cost
                 updated_count += 1
             else:
+                # Models for pictures, speech and moderation cannot do any work here.
+                if detailed_info.get('mode') not in {
+                    None, 'chat', 'completion', 'responses', 'embedding'
+                }:
+                    continue
                 inferred_model_type = 'chat'
                 if 'embed' in model_id_for_db.lower():
                     inferred_model_type = 'embedding'
@@ -792,6 +826,7 @@ def sync_models_from_litellm():
                     max_output_tokens=max_output_tokens,
                     supports_vision=supports_vision,
                     supports_reasoning=supports_reasoning,
+                    supported_reasoning_levels=reasoning_levels,
                     input_cost_per_million_tokens=input_cost,
                     output_cost_per_million_tokens=output_cost,
                     is_active=False,
@@ -942,7 +977,9 @@ def add_manual_model():
         input_cost_per_million_tokens=data.get('input_cost') or None,
         input_cost_per_million_cached_tokens=data.get('input_cached_cost') or None,
         output_cost_per_million_tokens=data.get('output_cost') or None,
-        is_active=False, # User models are implicitly active for them, global models need activation.
+        # Whoever adds a model for themselves wants to use it. One for everybody is
+        # released separately, unless the request says so.
+        is_active=user_id is not None or data.get('is_active') is True,
         manually_added=True,
         model_type=data.get('model_type', 'chat'),
         default_dimensions=int(data['default_dimensions']) if data.get('default_dimensions') not in (None, "") else None,

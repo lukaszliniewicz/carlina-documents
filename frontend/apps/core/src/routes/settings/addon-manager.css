@@ -486,9 +486,13 @@
   .addon-manager-page .directory-toolbar {
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(16rem, 1fr) repeat(4, minmax(8rem, 0.3fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.65rem;
     margin-top: 1rem;
+  }
+
+  .addon-manager-page .directory-toolbar > :first-child {
+    grid-column: 1 / -1;
   }
 
   .addon-manager-page .directory-toolbar > label {

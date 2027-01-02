@@ -23,9 +23,10 @@
   import Sidebar from "./Sidebar.svelte";
   import { composerInsertionFromComponentResult } from "../lib/component-results.ts";
   import { RESTART_REQUIRED_EVENT } from "../lib/restart-required.ts";
+  import { SIGNED_OUT_EVENT, signInAddress } from "../lib/signed-out.ts";
   import {
     readRestartStatus,
-    startRestartReconnect,
+    reloadAfterRestart,
     type RestartStatus,
   } from "../lib/restart-reconnect.ts";
   import { routePageKey } from "../lib/route-page.ts";
@@ -64,6 +65,7 @@
   let commandOpen = $state(false);
   let notificationsOpen = $state(false);
   let restartOpen = $state(false);
+  let signedOut = $state<"" | "asking" | "told">("");
   let restarting = $state(false);
   let restartError = $state("");
   let restartPending = $state(false);
@@ -239,6 +241,10 @@
       handleOpenUiComponent,
     );
     window.addEventListener(RESTART_REQUIRED_EVENT, handleRestartRequired);
+    const handleSignedOut = () => {
+      signedOut ||= "asking";
+    };
+    window.addEventListener(SIGNED_OUT_EVENT, handleSignedOut);
     return () => {
       router?.stop();
       router = null;
@@ -249,6 +255,7 @@
         handleOpenUiComponent,
       );
       window.removeEventListener(RESTART_REQUIRED_EVENT, handleRestartRequired);
+      window.removeEventListener(SIGNED_OUT_EVENT, handleSignedOut);
       if (shellNoticeTimer) window.clearTimeout(shellNoticeTimer);
       stopRestartReconnect?.();
     };
@@ -374,23 +381,16 @@
 
   function reconnectAfterRestart(handoffId: string): void {
     stopRestartReconnect?.();
-    stopRestartReconnect = startRestartReconnect({
-      handoffId,
-      readStatus: () => readRestartStatus((path, init) =>
-        api.request<RestartStatus>(path, init),
-      ),
+    stopRestartReconnect = reloadAfterRestart(api, handoffId, {
       onStatus: (state) => {
         restartPending = state.pending === true;
       },
-      onSuccessor: () => window.location.reload(),
       onTimeout: () => {
         restarting = false;
         showShellNotice(
           "The restart is taking longer than expected. Reload this page in a moment.",
         );
       },
-      schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
-      cancel: (timer) => window.clearTimeout(timer),
     });
   }
 
@@ -422,6 +422,10 @@
           ? reason.message
           : "The server restart could not be requested.";
     }
+  }
+
+  function signIn(): void {
+    window.location.assign(signInAddress());
   }
 
   function queueComposerInsertion(text: string): void {
@@ -471,7 +475,7 @@
     {collapsed}
     open={menuOpen}
     onclose={() => void closeMenu()}
-    buildId={bootstrap.build.core.id}
+    buildId={application.profile === "workbench" ? bootstrap.build.core.id : null}
     onnavigate={activateNavigation}
     onnavigatehref={activateHref}
     ontoggle={toggleSidebar}
@@ -499,11 +503,21 @@
       {menuOpen}
       onnotifications={() => (notificationsOpen = true)}
       onrestart={openRestartDialog}
-      {restartEnabled}
+      restartEnabled={restartEnabled && application.profile === "workbench"}
       notificationsEnabled={application.profile === "workbench"}
     />
 
     <ApplicationSourceLink {api} documents={application.profile === "documents"} />
+
+    {#if signedOut === "told"}
+      <section class="restart-pending" role="status">
+        <div>
+          <strong>Signed out</strong>
+          <span> Nothing can be loaded or saved until you sign in again.</span>
+        </div>
+        <Button variant="outline" onclick={signIn}>Sign in</Button>
+      </section>
+    {/if}
 
     {#if restartPending && bootstrap.user.is_admin && restartEnabled}
       <section class="restart-pending" role="status">
@@ -564,6 +578,21 @@
       {bootstrap}
       onclose={() => (notificationsOpen = false)}
     />
+    <Dialog
+      open={signedOut === "asking"}
+      title="You have been signed out"
+      onclose={() => (signedOut = "told")}
+      size="sm"
+    >
+      <p class="restart-copy">
+        Your session has ended. If something on this page is not saved yet, copy it
+        first. After signing in you come back to this page.
+      </p>
+      {#snippet footer()}
+        <Button variant="quiet" onclick={() => (signedOut = "told")}>Stay on this page</Button>
+        <Button onclick={signIn}>Sign in</Button>
+      {/snippet}
+    </Dialog>
     <Dialog
       open={restartOpen}
       title="Restart the application server?"

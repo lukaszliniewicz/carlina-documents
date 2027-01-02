@@ -241,7 +241,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if error}
+  {#if error && !shareOpen && !removeTarget}
     <p class="desk-message desk-message--error" role="alert">{error}</p>
   {:else if notice}
     <p class="desk-message" role="status">
@@ -357,7 +357,10 @@
                   <Button
                     variant="quiet"
                     size="sm"
-                    onclick={() => (removeTarget = delegation)}
+                    onclick={() => {
+                      error = "";
+                      removeTarget = delegation;
+                    }}
                     aria-label={`Remove ${delegation.provider_name} access from ${delegation.delegatee_email}`}
                   >
                     <Icon name="trash" size={14} />
@@ -397,6 +400,7 @@
 <Dialog
   open={shareOpen}
   title="Share configured access"
+  {error}
   description="Choose one account per addon, then select the members who may use it."
   onclose={closeShareDialog}
   size="lg"
@@ -504,6 +508,7 @@
 <Dialog
   open={Boolean(removeTarget)}
   title="Remove shared access?"
+  {error}
   description="The member will no longer be able to use this addon through your configured account."
   onclose={() => {
     if (!submitting) removeTarget = null;

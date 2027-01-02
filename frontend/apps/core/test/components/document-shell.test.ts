@@ -71,7 +71,7 @@ describe("Documents shell", () => {
       active: "models", isAdmin: true, documents: true, navigate: vi.fn(),
     } });
     expect(screen.getAllByRole("link").map((link) => link.getAttribute("href")))
-      .toEqual(["/settings/agents", "/settings/models", "/settings/routing", "/settings/sharing", "/settings/addons", "/settings/profile"]);
+      .toEqual(["/settings/agents", "/settings/models", "/settings/routing", "/settings/addons", "/settings/profile"]);
     expect(screen.getByRole("link", { name: "Models" }).getAttribute("aria-current"))
       .toBe("page");
     expect(screen.queryByText("Policy")).toBeNull();

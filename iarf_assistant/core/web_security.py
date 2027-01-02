@@ -244,7 +244,9 @@ def configure_web_security(app: Any) -> WebSecurityPolicy:
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
         TRUSTED_HOSTS=list(policy.trusted_hosts),
         WTF_CSRF_CHECK_DEFAULT=False,
-        WTF_CSRF_TIME_LIMIT=12 * 60 * 60,
+        # The token ends with the session that it belongs to. A limit of its own would
+        # refuse what is saved from a page that has been open for longer.
+        WTF_CSRF_TIME_LIMIT=None,
     )
     if policy.profile == SERVER_PROFILE:
         app.wsgi_app = ProxyFix(
@@ -279,7 +281,13 @@ def configure_web_security(app: Any) -> WebSecurityPolicy:
     @app.errorhandler(CSRFError)
     def csrf_error(_error):
         if _wants_json_error():
-            return jsonify({"error": "CSRF validation failed."}), 400
+            return jsonify(
+                {
+                    "error": "This page is out of date. Copy what is not saved yet, "
+                    "then reload the page and try again.",
+                    "code": "csrf-invalid",
+                }
+            ), 400
         return "CSRF validation failed. Reload the page and try again.", 400
 
     return policy

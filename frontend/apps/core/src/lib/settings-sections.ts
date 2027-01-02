@@ -13,23 +13,25 @@ export function settingsSections(isAdmin: boolean, documents: boolean): Settings
     { id: "guidance", label: "Guidance", href: "/settings/guidance" },
     { id: "policy", label: "Policy", href: "/settings/policy" },
   ];
-  const shared: SettingsLink[] = [
+  const models: SettingsLink[] = [
     { id: "models", label: "Models", href: "/settings/models" },
     { id: "routing", label: "Default models", href: "/settings/routing" },
-    { id: "sharing", label: "Sharing", href: "/settings/sharing" },
-    { id: "addons", label: "Addons", href: "/settings/addons" },
   ];
+  const addons: SettingsLink = { id: "addons", label: "Addons", href: "/settings/addons" };
   if (documents) {
     return [
       ...(isAdmin ? [agents] : []),
-      ...shared,
-      { id: "profile", label: "Profile", href: "/settings/profile" },
+      ...models,
+      addons,
+      { id: "profile", label: "Account", href: "/settings/profile" },
     ];
   }
   return [
     { id: "profile", label: "Profile", href: "/settings" },
     ...(isAdmin ? administration : []),
-    ...shared,
+    ...models,
+    { id: "sharing", label: "Sharing", href: "/settings/sharing" },
+    addons,
     ...(isAdmin
       ? [{ id: "administration" as const, label: "Administration", href: "/settings/administration" }]
       : []),

@@ -40,6 +40,7 @@
     createServerRestartAction,
     type AddonPendingAction,
   } from "../../lib/addon-manager-actions.ts";
+  import { reloadAfterRestart } from "../../lib/restart-reconnect.ts";
   import { announceRestartRequired } from "../../lib/restart-required.ts";
   import { createAddonManagerResources } from "../../lib/addon-manager-resources.ts";
   import AddonSettingsDialog from "./AddonSettingsDialog.svelte";
@@ -103,6 +104,11 @@
   let confirmationText = $state("");
   let actionPending = $state(false);
   let installOpen = $state(false);
+  const dialogOpen = $derived(pendingAction !== null || installOpen);
+  // A dialog shows what went wrong in it, and nothing from before it was opened.
+  $effect(() => {
+    if (dialogOpen) error = "";
+  });
   let installFile = $state<File | null>(null);
   let installTrustApproved = $state(false);
   let installDependencyNotices = $state<FrontendAddonDependencyNotice[]>([]);
@@ -116,6 +122,7 @@
   let catalogDependencyApproved = $state(false);
   let catalogInstallPending = $state(false);
   let restartRequired = $state(false);
+  let stopWaitingForRestart: (() => void) | undefined;
   let settingsOpen = $state(false);
   let connections = $state<FrontendConnectionRecord[]>([]);
   let capabilityResolution = $state<FrontendCapabilityResolutionReport | null>(null);
@@ -227,6 +234,7 @@
       void loadOperations({ initial: true });
     }, 500);
     return () => {
+      stopWaitingForRestart?.();
       resources.abortAll();
       if (operationInitialTimer !== null) {
         window.clearTimeout(operationInitialTimer);
@@ -603,7 +611,12 @@
 
       if (action.kind === "restart-server") {
         restartRequired = false;
-        window.setTimeout(() => window.location.reload(), 2600);
+        stopWaitingForRestart?.();
+        stopWaitingForRestart = reloadAfterRestart(api, response.handoff_id ?? "", {
+          onTimeout: () => {
+            notice = "The restart is taking longer than expected. Reload this page in a moment.";
+          },
+        });
         return;
       }
 
@@ -827,7 +840,7 @@
     {categories}
   />
 
-  {#if error}
+  {#if error && !installOpen && !pendingAction}
     <p class="page-feedback page-feedback--error" role="alert">{error}</p>
   {:else if notice}
     <p class="page-feedback" role="status">
@@ -941,6 +954,7 @@
   bind:dependencyNotices={installDependencyNotices}
   bind:dependencyReviewApproved={installDependencyReviewApproved}
   pending={installPending}
+  {error}
   onclose={closeLocalInstall}
   oninstall={() => void installAddon()}
 />
@@ -948,6 +962,7 @@
   action={pendingAction}
   bind:confirmation={confirmationText}
   pending={actionPending}
+  {error}
   onclose={closePendingAction}
   onconfirm={() => void performPendingAction()}
 />

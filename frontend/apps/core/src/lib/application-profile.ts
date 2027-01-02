@@ -79,7 +79,7 @@ export function frontendSettingsRoute(
   if (path === "/settings" && !url.search) {
     return bootstrap.user.is_admin ? "/settings/agents" : null;
   }
-  return ["guidance", "policy", "administration"].some(
+  return ["guidance", "policy", "administration", "sharing"].some(
     (section) => path === `/settings/${section}`
       || path.startsWith(`/settings/${section}/`),
   ) ? "/settings/models" : null;

@@ -199,10 +199,12 @@
         <small>{user.is_admin ? "Administrator" : "Member"}</small>
       </span>
     </a>
-    <div class="build">
-      <span>Core</span>
-      <span>{buildId ? buildId.slice(0, 7) : "local"}</span>
-    </div>
+    {#if buildId}
+      <div class="build">
+        <span>Core</span>
+        <span>{buildId.slice(0, 7)}</span>
+      </div>
+    {/if}
     <button class="collapse-toggle" onclick={ontoggle} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
       <Icon name={collapsed ? "chevron-right" : "chevron-left"} size={16} />
       <span>Collapse</span>

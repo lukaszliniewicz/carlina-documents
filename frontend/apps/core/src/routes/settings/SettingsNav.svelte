@@ -20,15 +20,8 @@
   const sections = $derived(settingsSections(isAdmin, documents));
 
   function revealActiveLink(): void {
-    if (
-      !links ||
-      typeof window === "undefined" ||
-      !window.matchMedia("(max-width: 68rem)").matches
-    ) {
-      return;
-    }
     links
-      .querySelector<HTMLAnchorElement>('a[aria-current="page"]')
+      ?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
@@ -62,10 +55,7 @@
 </script>
 
 <nav aria-label="Settings sections">
-  <div class="settings-nav__heading">
-    <span>Settings</span>
-    <p>{documents ? "Agents, models, access, and document tools" : "Personal context, intelligence, access, and capabilities"}</p>
-  </div>
+  <span class="settings-nav__heading">Settings</span>
   <div
     class="settings-nav__links"
     role="group"
@@ -104,33 +94,27 @@
   }
 
   .settings-nav__heading {
-    display: flex;
-    align-items: baseline;
-    gap: 0.75rem;
-    padding-block: 1.25rem 0.85rem;
-  }
-
-  .settings-nav__heading span {
-    color: var(--color-clay);
+    align-self: center;
+    color: var(--color-ink-muted);
     font-size: 0.75rem;
     font-weight: 600;
-  }
-
-  .settings-nav__heading p {
-    margin: 0;
-    color: var(--color-ink-muted);
-    font-family: var(--font-editorial);
-    font-size: 0.9rem;
   }
 
   .settings-nav__links {
     min-width: 0;
     display: flex;
     align-items: stretch;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: none;
+  }
+
+  .settings-nav__links::-webkit-scrollbar {
+    display: none;
   }
 
   a {
-    min-width: 7rem;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -141,6 +125,7 @@
     font-size: 0.72rem;
     font-weight: 680;
     text-decoration: none;
+    white-space: nowrap;
   }
 
   a:last-child {
@@ -163,12 +148,6 @@
     outline-offset: -2px;
   }
 
-  @media (max-width: 82rem) {
-    .settings-nav__heading p {
-      display: none;
-    }
-  }
-
   @media (max-width: 68rem) {
     nav {
       display: block;
@@ -176,37 +155,20 @@
     }
 
     .settings-nav__heading {
-      padding-inline: 1rem;
+      display: block;
+      padding: 1rem 1rem 0.7rem;
     }
 
     .settings-nav__links {
       max-width: 100%;
-      overflow-x: auto;
-      overscroll-behavior-inline: contain;
       border-top: 1px solid var(--color-rule);
-      scrollbar-width: none;
       touch-action: pan-x;
-    }
-
-    .settings-nav__links::-webkit-scrollbar {
-      display: none;
-    }
-
-    a {
-      flex: 0 0 auto;
     }
   }
 
   @media (max-width: 34rem) {
-    .settings-nav__heading p {
-      display: none;
-    }
-
     a {
-      min-width: 6.5rem;
-      flex-direction: column;
-      gap: 0.15rem;
-      padding: 0.52rem 0.7rem;
+      padding: 0.7rem;
     }
   }
 </style>

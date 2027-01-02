@@ -9,11 +9,13 @@
     oninput?: (value: string) => void;
   }
 
+  // Two fields on one page must not share an id: the label would name the first.
+  const ownId = $props.id();
   let {
     value = "",
     label = "Search",
     placeholder = "Search",
-    id = "search-field",
+    id = ownId,
     oninput = () => undefined,
     ...rest
   }: Props = $props();

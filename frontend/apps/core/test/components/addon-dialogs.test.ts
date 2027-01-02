@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 
 import AddonActionDialog from "../../src/routes/settings/addon-manager/AddonActionDialog.svelte";
@@ -38,6 +38,21 @@ describe("addon lifecycle dialogs", () => {
     expect(confirm.disabled).toBe(false);
     await fireEvent.click(confirm);
     expect(onconfirm).toHaveBeenCalledOnce();
+  });
+
+  it("says in the dialog why the action failed", () => {
+    render(AddonActionDialog, {
+      props: {
+        action: {
+          title: "Remove Email?", description: "", confirmLabel: "Remove", danger: true,
+          requiresIdentifier: false, confirmationPhrase: "",
+        },
+        confirmation: "", pending: false, error: "A job is still running.",
+        onclose: vi.fn(), onconfirm: vi.fn(),
+      },
+    });
+    const dialog = screen.getByRole("dialog", { name: "Remove Email?" });
+    expect(within(dialog).getByRole("alert").textContent).toContain("A job is still running.");
   });
 
   it("requires both a ZIP and explicit native-code approval", async () => {

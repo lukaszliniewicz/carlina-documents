@@ -372,7 +372,7 @@ def test_missing_csrf_token_is_rejected_by_existing_security_boundary(
     )
 
     assert response.status_code == 400
-    assert response.json == {"error": "CSRF validation failed."}
+    assert response.json["code"] == "csrf-invalid"
     _assert_private_api_headers(response)
     with access_app.app_context():
         assert McpAccessKey.query.count() == 0
