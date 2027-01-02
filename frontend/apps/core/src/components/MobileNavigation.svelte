@@ -1,32 +1,33 @@
 <script lang="ts">
   import type { FrontendNavigationItem } from "@carlina/sdk";
-  import { Icon, type IconName } from "@carlina/ui";
+  import { Icon } from "@carlina/ui";
 
   import { isCurrentDestination } from "../lib/application-profile.ts";
+  import { navigationIcon } from "../lib/navigation-icon.ts";
 
   interface Props {
     navigation: FrontendNavigationItem[];
     currentPath: string;
+    /** The open menu covers the page; nothing behind it takes the focus. */
+    inert?: boolean;
     onnavigate: (item: FrontendNavigationItem, event: MouseEvent) => void;
   }
 
-  let { navigation, currentPath, onnavigate }: Props = $props();
+  let { navigation, currentPath, inert = false, onnavigate }: Props = $props();
+  // The main destinations, then others while there is room. The menu has them all.
   const items = $derived(
-    navigation.filter((item) => item.section === "primary").slice(0, 4),
+    [
+      ...navigation.filter((item) => item.section === "primary"),
+      ...navigation.filter((item) => item.section !== "primary"),
+    ].slice(0, 4),
   );
-
-  function iconName(value: string): IconName {
-    return (["chat", "workspaces", "activity", "book"].includes(value)
-      ? value
-      : "workspaces") as IconName;
-  }
 
   function isActive(item: FrontendNavigationItem): boolean {
     return isCurrentDestination(item.href, currentPath);
   }
 </script>
 
-<nav aria-label="Mobile destinations">
+<nav aria-label="Main destinations" {inert}>
   {#each items as item (item.id)}
     <a
       href={item.href}
@@ -34,7 +35,7 @@
       aria-current={isActive(item) ? "page" : undefined}
       onclick={(event) => onnavigate(item, event)}
     >
-      <Icon name={iconName(item.icon)} size={17} />
+      <Icon name={navigationIcon(item.icon)} size={17} />
       <span>{item.label}</span>
     </a>
   {/each}
@@ -45,9 +46,10 @@
     position: fixed;
     z-index: 35;
     inset: auto 0 0;
-    height: 3.75rem;
+    height: var(--shell-bottom-height);
     display: none;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     border-top: 1px solid var(--color-rule-strong);
     background: var(--color-surface);
   }
@@ -60,8 +62,8 @@
     gap: 0.24rem;
     border-right: 1px solid var(--color-rule);
     color: var(--color-ink-muted);
-    font-size: 0.58rem;
-    font-weight: 650;
+    font-size: 0.75rem;
+    font-weight: 600;
     text-decoration: none;
   }
 

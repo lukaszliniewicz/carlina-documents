@@ -2,6 +2,7 @@
   import { shouldUseClientNavigation } from "@carlina/sdk";
   import { Icon } from "@carlina/ui";
   import type { SettingsSection } from "../../lib/model-settings.ts";
+  import { settingsSections } from "../../lib/settings-sections.ts";
 
   interface Props {
     active: SettingsSection;
@@ -16,27 +17,7 @@
 
   let { active, isAdmin, documents = false, navigate }: Props = $props();
   let links = $state<HTMLDivElement>();
-  const sections = $derived([
-    ...(documents ? (isAdmin ? [
-      { id: "agents", label: "AI agents", href: "/settings/agents" },
-    ] : []) : [
-      { id: "profile", label: "Profile", href: "/settings" },
-    ]),
-    ...(isAdmin && !documents ? [
-      { id: "guidance", label: "Guidance", href: "/settings/guidance" },
-      { id: "policy", label: "Policy", href: "/settings/policy" },
-    ] : []),
-    { id: "models", label: "Models", href: "/settings/models" },
-    { id: "routing", label: "Default models", href: "/settings/routing" },
-    { id: "sharing", label: "Sharing", href: "/settings/sharing" },
-    { id: "addons", label: "Addons", href: "/settings/addons" },
-    ...(isAdmin && !documents ? [
-      { id: "administration", label: "Administration", href: "/settings/administration" },
-    ] : []),
-    ...(documents ? [
-      { id: "profile", label: "Profile", href: "/settings/profile" },
-    ] : []),
-  ]);
+  const sections = $derived(settingsSections(isAdmin, documents));
 
   function revealActiveLink(): void {
     if (

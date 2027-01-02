@@ -45,6 +45,7 @@
   --shell-sidebar-width: 15rem;
   --shell-sidebar-rail-width: 4rem;
   --shell-header-height: 4rem;
+  --shell-bottom-height: 3.75rem;
   --shell-transition: 150ms cubic-bezier(0.2, 0, 0, 1);
   --scrollbar-thumb: color-mix(
     in srgb,

@@ -4,16 +4,21 @@
     FrontendNavigationItem,
   } from "@carlina/sdk";
   import { findAddonApplication } from "@carlina/sdk";
-  import { Badge, Dialog, Icon, SearchField } from "@carlina/ui";
+  import { Dialog, Icon, SearchField, type IconName } from "@carlina/ui";
 
-  interface CommandItem {
+  import { frontendApplication } from "../lib/application-profile.ts";
+  import { navigationIcon } from "../lib/navigation-icon.ts";
+  import { settingsSections } from "../lib/settings-sections.ts";
+  import { listWork, matching, type FoundWork } from "../lib/work-search.ts";
+
+  interface Entry {
     id: string;
     label: string;
     detail: string;
+    icon: IconName;
     href?: string;
     componentId?: string;
     clientRoute: boolean;
-    kind: "component" | "destination" | "workspace";
   }
 
   interface Props {
@@ -34,100 +39,119 @@
     onselect,
   }: Props = $props();
 
+  const MOST_WORK = 20;
+
   let query = $state("");
   let selectedIndex = $state(0);
+  let work = $state.raw<FoundWork[] | null>(null);
+  let workComplete = $state(true);
   const searchId = "iarf-command-search";
+  const resultsId = "iarf-command-results";
 
-  const commands = $derived.by<CommandItem[]>(() => {
+  const commands = $derived.by<Entry[]>(() => {
     const destinations = navigation.map((item) => ({
       id: `navigation:${item.id}`,
       label: item.label,
-      detail: item.section === "primary" ? "Core destination" : "System",
+      detail: "",
+      icon: navigationIcon(item.icon),
       href: item.href,
       clientRoute: item.client_route,
-      kind: "destination" as const,
     }));
+    const known = new Set(destinations.map((item) => item.href));
+    const usable = (status: string) => ["active", "degraded"].includes(status);
     const workspaces = bootstrap.ui_contributions
-      .filter(
-        (item) =>
-          ["active", "degraded"].includes(item.status) &&
-          item.routes.length > 0,
-      )
+      .filter((item) => usable(item.status) && item.routes.length > 0 && !known.has(item.routes[0]))
       .map((item) => ({
         id: `workspace:${item.id}`,
         label: item.title,
-        detail: `${item.section || "Workspace"} · ${item.addon_id}`,
+        detail: item.section || "Workspace",
+        icon: "workspaces" as const,
         href: item.routes[0],
-        clientRoute: Boolean(
-          findAddonApplication(bootstrap, item.routes[0]),
-        ),
-        kind: "workspace" as const,
+        clientRoute: Boolean(findAddonApplication(bootstrap, item.routes[0])),
       }));
+    const settings = settingsSections(
+      bootstrap.user.is_admin,
+      frontendApplication(bootstrap).profile === "documents",
+    ).map((item) => ({
+      id: `settings:${item.id}`,
+      label: item.label,
+      detail: "Settings",
+      icon: "settings" as const,
+      href: item.href,
+      clientRoute: true,
+    }));
     const availableComponents = new Set(
       bootstrap.ui_components
         .filter(
           (component) =>
-            ["active", "degraded"].includes(component.status) &&
+            usable(component.status) &&
             component.compatible &&
             Boolean(component.module_url),
         )
         .map((component) => component.id),
     );
-    const componentCommands = new Map<string, CommandItem>();
+    const tools = new Map<string, Entry>();
     for (const contribution of bootstrap.ui_contributions) {
       const componentId = contribution.component_id;
       if (
         !componentId ||
         !availableComponents.has(componentId) ||
-        !["active", "degraded"].includes(contribution.status) ||
+        !usable(contribution.status) ||
         !contribution.entrypoint_kinds.some((kind) =>
           ["command_palette", "quick_access"].includes(kind),
         )
       ) {
         continue;
       }
-      componentCommands.set(componentId, {
+      tools.set(componentId, {
         id: `component:${componentId}`,
         label: contribution.title,
-        detail: `${contribution.section || "Component"} · ${contribution.addon_id}`,
+        detail: contribution.section || "Tool",
+        icon: "plus",
         componentId,
         clientRoute: true,
-        kind: "component",
       });
     }
-    return [...destinations, ...workspaces, ...componentCommands.values()];
+    return [...destinations, ...workspaces, ...tools.values(), ...settings];
   });
 
-  const filteredCommands = $derived.by(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    if (!needle) return commands;
-    return commands.filter((item) =>
-      `${item.label} ${item.detail}`.toLocaleLowerCase().includes(needle),
-    );
+  const typed = $derived(query.trim());
+  const foundWork = $derived(typed ? matching(work ?? [], typed) : []);
+  const results = $derived<Entry[]>([
+    ...foundWork.slice(0, MOST_WORK).map((item) => ({
+      ...item,
+      icon: item.id.startsWith("document:") ? "book" as const : "workspaces" as const,
+      clientRoute: true,
+    })),
+    ...matching(commands, typed),
+  ]);
+
+  // The list can get shorter while it loads.
+  $effect(() => {
+    if (selectedIndex >= results.length) selectedIndex = Math.max(0, results.length - 1);
   });
+  const searching = $derived(Boolean(typed) && work === null);
 
   $effect(() => {
     if (!open) return;
     query = "";
     selectedIndex = 0;
     queueMicrotask(() => document.getElementById(searchId)?.focus());
+    const controller = new AbortController();
+    void listWork(bootstrap, controller.signal).then((listed) => {
+      if (controller.signal.aborted) return;
+      work = listed.work;
+      workComplete = listed.complete;
+    });
+    return () => controller.abort();
   });
 
-  $effect(() => {
-    if (filteredCommands.length === 0) {
-      selectedIndex = 0;
-    } else if (
-      selectedIndex < 0 ||
-      selectedIndex >= filteredCommands.length
-    ) {
-      selectedIndex = Math.max(
-        0,
-        Math.min(selectedIndex, filteredCommands.length - 1),
-      );
-    }
-  });
+  function search(value: string): void {
+    query = value;
+    selectedIndex = 0;
+  }
 
-  function activate(item: CommandItem) {
+  function activate(item: Entry): void {
     if (item.componentId) {
       onopencomponent(item.componentId);
     } else if (item.href) {
@@ -136,80 +160,79 @@
     onclose();
   }
 
-  function handleKeys(event: KeyboardEvent) {
+  function select(index: number): void {
+    selectedIndex = Math.max(0, Math.min(results.length - 1, index));
+    queueMicrotask(() =>
+      document.getElementById(`${resultsId}-${selectedIndex}`)?.scrollIntoView({ block: "nearest" }),
+    );
+  }
+
+  function handleKeys(event: KeyboardEvent): void {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      selectedIndex = Math.min(
-        Math.max(0, filteredCommands.length - 1),
-        selectedIndex + 1,
-      );
+      select(selectedIndex + 1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      selectedIndex = Math.max(0, selectedIndex - 1);
+      select(selectedIndex - 1);
     } else if (event.key === "Enter") {
-      const item = filteredCommands[selectedIndex];
+      const item = results[selectedIndex];
       if (item) {
         event.preventDefault();
         activate(item);
       }
+    } else if (event.key === "Escape") {
+      // The browser would only empty the field.
+      event.preventDefault();
+      onclose();
     }
   }
 </script>
 
-<Dialog
-  {open}
-  title="Go anywhere"
-  description="Destinations, addon workspaces, and reusable tools—loaded only when you choose them."
-  onclose={onclose}
-  size="lg"
->
+<Dialog {open} title="Find anything" {onclose} size="lg">
   <div class="command-palette">
     <SearchField
       id={searchId}
       value={query}
-      label="Search destinations, workspaces, and tools"
-      placeholder="Type a destination, workspace, or tool…"
-      oninput={(value) => (query = value)}
+      label="Search documents, translations and pages"
+      placeholder="Document, translation or page…"
+      role="combobox"
+      aria-expanded="true"
+      aria-controls={resultsId}
+      aria-activedescendant={results.length ? `${resultsId}-${selectedIndex}` : undefined}
+      autocomplete="off"
+      oninput={search}
       onkeydown={handleKeys}
     />
 
-    <div class="results" role="listbox" aria-label="Navigation results">
-      {#if filteredCommands.length}
-        {#each filteredCommands as item, index (item.id)}
-          <button
-            class:selected={index === selectedIndex}
-            role="option"
-            aria-selected={index === selectedIndex}
-            onmouseenter={() => (selectedIndex = index)}
-            onclick={() => activate(item)}
-          >
-            <span class="result-icon">
-              <Icon
-                name={item.kind === "workspace"
-                  ? "workspaces"
-                  : item.kind === "component"
-                    ? "plus"
-                    : "arrow-right"}
-                size={17}
-              />
-            </span>
-            <span class="result-copy">
-              <strong>{item.label}</strong>
-              <small>{item.detail}</small>
-            </span>
-            <Badge tone={item.clientRoute ? "success" : "neutral"}>
-              {item.kind === "component"
-                ? "Tool"
-                : item.clientRoute
-                  ? "Instant"
-                  : "Page"}
-            </Badge>
-          </button>
-        {/each}
-      {:else}
-        <p class="no-results">No destination matches “{query}”.</p>
-      {/if}
+    <div class="results" id={resultsId} role="listbox" aria-label="Results">
+      {#each results as item, index (item.id)}
+        <button
+          id={`${resultsId}-${index}`}
+          type="button"
+          tabindex="-1"
+          class:selected={index === selectedIndex}
+          role="option"
+          aria-selected={index === selectedIndex}
+          onmouseenter={() => (selectedIndex = index)}
+          onclick={() => activate(item)}
+        >
+          <Icon name={item.icon} size={17} />
+          <strong>{item.label}</strong>
+          <small>{item.detail}</small>
+        </button>
+      {/each}
     </div>
+    <p class="state" role="status">
+      {#if searching}
+        Looking through your documents…
+      {:else if typed && !workComplete}
+        Not all documents and translations could be searched.
+      {:else if foundWork.length > MOST_WORK}
+        {foundWork.length - MOST_WORK} more documents and translations match. Type more of the name.
+      {:else if !results.length}
+        Nothing matches “{typed}”.
+      {/if}
+    </p>
   </div>
 
   {#snippet footer()}
@@ -228,75 +251,56 @@
   }
 
   .results {
-    max-height: min(23rem, 50vh);
+    max-height: min(26rem, 50vh);
     overflow-y: auto;
-    border-block: 1px solid var(--color-rule);
   }
 
   .results button {
     width: 100%;
-    min-height: 3.8rem;
+    min-height: 2.75rem;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, auto) minmax(0, 1fr);
     align-items: center;
-    gap: 0.8rem;
+    gap: 0.75rem;
     border: 0;
     border-bottom: 1px solid var(--color-rule);
-    padding: 0.65rem 0.75rem;
+    padding: 0.4rem 0.75rem;
     background: transparent;
-    color: inherit;
+    color: var(--color-ink-muted);
     cursor: pointer;
-    text-align: left;
+    text-align: start;
   }
 
-  .results button:last-child {
-    border-bottom: 0;
-  }
-
-  .results button:hover,
   .results button.selected {
     background: var(--color-clay-muted);
     box-shadow: inset 3px 0 0 var(--color-clay);
   }
 
-  .result-icon {
-    width: 2rem;
-    height: 2rem;
-    display: grid;
-    place-items: center;
-    border: 1px solid var(--color-rule);
-    color: var(--color-clay);
-  }
-
-  .result-copy {
-    min-width: 0;
-    display: grid;
-    gap: 0.16rem;
-  }
-
-  .result-copy strong {
+  .results strong,
+  .results small {
     overflow: hidden;
-    font-family: var(--font-editorial);
-    font-size: 1rem;
-    font-weight: 550;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .result-copy small {
-    overflow: hidden;
-    color: var(--color-ink-muted);
-    font-size: 0.67rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .results strong {
+    color: var(--color-ink);
+    font-size: 0.9rem;
+    font-weight: 600;
   }
 
-  .no-results {
+  .results small {
+    font-size: 0.78rem;
+  }
+
+  .state {
     margin: 0;
-    padding: 2.5rem 1rem;
     color: var(--color-ink-muted);
-    font-family: var(--font-editorial);
-    text-align: center;
+    font-size: 0.85rem;
+  }
+
+  .state:empty {
+    display: none;
   }
 
   .key-guide {
@@ -306,7 +310,7 @@
     gap: 1rem;
     margin: 0;
     color: var(--color-ink-muted);
-    font-size: 0.64rem;
+    font-size: 0.75rem;
   }
 
   .key-guide span {
@@ -320,6 +324,12 @@
     padding: 0.15rem 0.28rem;
     background: var(--color-surface);
     font-family: inherit;
-    font-size: 0.6rem;
+    font-size: 0.75rem;
+  }
+
+  @media (pointer: coarse) {
+    .key-guide {
+      display: none;
+    }
   }
 </style>

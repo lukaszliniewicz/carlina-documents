@@ -7,6 +7,7 @@ import type {
 } from "@carlina/sdk";
 
 import Header from "../../src/components/Header.svelte";
+import MobileNavigation from "../../src/components/MobileNavigation.svelte";
 import Sidebar from "../../src/components/Sidebar.svelte";
 import SettingsNav from "../../src/routes/settings/SettingsNav.svelte";
 import DocumentsHomePage from "../../src/routes/DocumentsHomePage.svelte";
@@ -42,6 +43,26 @@ describe("Documents shell", () => {
     expect(screen.queryByRole("button", { name: "Restart server" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open notifications" })).toBeNull();
     expect(screen.getByRole("button", { name: /^Find anything/ })).toBeTruthy();
+  });
+
+  it("offers the menu and the settings on a small screen", async () => {
+    const onmenu = vi.fn();
+    render(Header, { props: {
+      product, user, pickers: [], onmenu,
+      onpicker: vi.fn(), oncommand: vi.fn(), onnotifications: vi.fn(), onrestart: vi.fn(),
+    } });
+    const trigger = screen.getByRole("button", { name: "Open menu" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    expect(onmenu).toHaveBeenCalledOnce();
+
+    const destination = (id: string, section: string) => ({ id, label: id, href: `/${id}`, icon: "book", section, client_route: true });
+    render(MobileNavigation, { props: {
+      navigation: [destination("settings", "utility"), destination("library", "primary"), destination("translations", "primary")],
+      currentPath: "/library", onnavigate: vi.fn(),
+    } });
+    expect(screen.getAllByRole("link").slice(-3).map((link) => link.textContent?.trim()))
+      .toEqual(["library", "translations", "settings"]);
   });
 
   it("keeps supported model and tool settings accessible to an administrator", () => {
