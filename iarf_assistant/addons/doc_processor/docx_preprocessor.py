@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup, NavigableString, Tag
-from carlina.core.diagram_rendering import project_diagrams_html
+from carlina.core.export_notes import finished_page
 from carlina.core.text_formats import flatten_ruby_for_text_formats
 
 from iarf_assistant.core.upload_paths import resolve_upload_reference
@@ -564,4 +564,4 @@ def preprocess_html_for_docx(
 
     # Canonical and owned-resource checks above apply to the source. Render the
     # restricted diagram only after the final semantic validation.
-    return project_diagrams_html(str(soup))
+    return finished_page(str(soup), problems)

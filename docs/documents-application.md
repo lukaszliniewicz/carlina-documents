@@ -213,6 +213,16 @@ and so does PDF, which cannot draw it. An export job lists `warnings` for
 equations left as source (`equation-not-converted`, `equation-not-drawn`), and
 the EPUB quality report lists the former.
 
+A PDF has all of its document. Tables that are too wide get smaller type, then
+divided columns with the first one repeated, and rows taller than half a page are
+divided, side-by-side translations after the same sentence where both have as
+many. Long lines of code and addresses wrap, and a picture that does not fit goes
+to the next page. Pictures that are missing or unreadable are replaced with their
+descriptions in every format, and the job lists them as `image-left-out`. After
+rendering, the letters of the PDF are counted against the document; if a passage
+is missing, the export fails with `pdf-text-missing`. Characters that no font of
+the PDF has are listed as `character-not-printed`.
+
 ### Revising accepted image crops
 
 Completed PDFs offer **Adjust image crops** in the document actions menu. The

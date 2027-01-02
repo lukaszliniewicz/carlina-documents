@@ -1767,7 +1767,7 @@ runtime, with heading bookmarks and clickable references. Notes keep their
 semantic position as linked endnotes; they are not laid out as Word footnotes.
 The renderer receives only exact owned or embedded raster image bytes in an
 in-memory resource archive, cannot fetch source URLs, and runs with a bounded
-timeout. Missing image resources fail the export. PDF metadata includes title,
+timeout. Missing image resources or missing text fail the export. PDF metadata includes title,
 authors, description and language; full edition metadata remains available in
 HTML, EPUB and DOCX properties. The historical segment-engine export path keeps
 its existing formats and behaviour.

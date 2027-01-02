@@ -10,6 +10,7 @@ import re
 import subprocess
 import tempfile
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -30,9 +31,12 @@ from .semantic_document import validate_semantic_export
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _NS = {"w": _WORD_NS}
 _DATA_IMAGE = re.compile(
-    r"data:image/(?:png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]+)", re.IGNORECASE
+    r"data:image/(?:png|jpeg|gif|webp|bmp|tiff);base64,([A-Za-z0-9+/=\s]+)",
+    re.IGNORECASE,
 )
 _MAX_IMAGE_BYTES = 25 * 1024 * 1024
+# A few letters may read differently in a PDF although they are all there.
+_MISSING_CHARACTERS_ALLOWED = 20
 # MuPDF Story does not honor CSS overflow-wrap within table cells and can
 # silently clip a long, uninterrupted run in a bilingual PDF column. Add
 # invisible opportunities in the *print copy only*, never the verified source.
@@ -260,6 +264,7 @@ def render_pdf_export(
     images: Mapping[str, bytes] | None = None,
     run_managed_process: Callable[..., Any],
     start_h2_on_new_page: bool = False,
+    problems: Counter[str] | None = None,
 ) -> bytes:
     """Render with the locked add-on runtime in a timeout-bounded subprocess.
 
@@ -321,6 +326,8 @@ def render_pdf_export(
         svg_images = []
         for index, image in enumerate(soup.find_all("img")):
             source = str(image.get("src") or "")
+            if not source:
+                continue  # The renderer prints the description in its place.
             generated_svg = source in generated_svg_sources
             data = None if generated_svg else (images or {}).get(source)
             if data is None:
@@ -405,4 +412,13 @@ def render_pdf_export(
             raise RuntimeError("document-export-pdf-conversion-failed") from None
         if not data.startswith(b"%PDF-"):
             raise RuntimeError("document-export-pdf-conversion-failed")
+        report_path = directory / "report.json"
+        report = json.loads(report_path.read_bytes()) if report_path.is_file() else {}
+        if report.get("characters_missing", 0) > _MISSING_CHARACTERS_ALLOWED:
+            raise RuntimeError("document-export-pdf-text-missing")
+        if problems is not None:
+            problems["image-left-out"] += report.get("images_left_out", 0)
+            problems["character-not-printed"] += report.get(
+                "characters_without_sign", 0
+            )
         return data

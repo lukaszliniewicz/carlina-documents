@@ -23,6 +23,12 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from carlina.core.diagram_rendering import validate_svg
+from carlina.core.export_notes import describe_missing_pictures
+from carlina.core.print_layout import (
+    fit_tables,
+    let_long_words_break,
+    missing_characters,
+)
 
 _MAX_IMAGE_BYTES = 25 * 1024 * 1024
 
@@ -49,7 +55,7 @@ table.carlina-bilingual-pair pre { white-space: pre-wrap; overflow-wrap: anywher
 figure { margin: 10pt 0; }
 figcaption, caption { font-size: 10pt; line-height: 12pt; font-style: italic; }
 [role="doc-endnotes"], [role="doc-endnote"] { font-size: 10pt; line-height: 12pt; }
-pre, code { font-family: monospace; font-size: 10pt; }
+pre, code { font-family: monospace; font-size: 10pt; white-space: pre-wrap; }
 hr { border: 0; border-top: 0.5pt solid black; margin: 10pt 0; }
 ol[type='1'] { list-style-type: decimal; }
 ol[type='a'] { list-style-type: lower-alpha; }
@@ -326,7 +332,7 @@ def _remove_empty_layout_pages(document) -> None:
         document.delete_pages(empty)
 
 
-def render(job_path: Path, output_path: Path) -> None:
+def render(job_path: Path, output_path: Path) -> dict[str, int]:
     job = json.loads(job_path.read_text(encoding="utf-8"))
     if type(job.get("start_h2_on_new_page")) is not bool:
         raise ValueError("pdf-option")
@@ -334,6 +340,7 @@ def render(job_path: Path, output_path: Path) -> None:
     archive = fitz.Archive()
     dimensions = {}
     archive_names = {}
+    unreadable = {""}
     svg_images = job.get("svg_images", [])
     if not isinstance(svg_images, list) or any(
         not isinstance(name, str) or name not in job["images"] for name in svg_images
@@ -357,7 +364,11 @@ def render(job_path: Path, output_path: Path) -> None:
             # temporary job still carries exact image-N.bin resource bytes.
             archive_name = name.removesuffix(".bin") + ".svg"
         else:
-            pixmap = fitz.Pixmap(data)
+            try:
+                pixmap = fitz.Pixmap(data)
+            except Exception:  # MuPDF has classes of its own for damaged files.
+                unreadable.add(name)
+                continue
             dimensions[name] = (pixmap.width * 0.75, pixmap.height * 0.75)
             archive_name = name
         archive.add(data, archive_name)
@@ -368,14 +379,30 @@ def render(job_path: Path, output_path: Path) -> None:
     content_box = page_box + (margin, margin, -margin, -margin)
     for image in soup.find_all("img"):
         name = str(image.get("src") or "")
+        if name in unreadable:
+            image.attrs.pop("src", None)
+            continue
         if name not in dimensions:
             raise ValueError("pdf-resource")
         width, height = dimensions[name]
-        scale = min(1.0, content_box.width / width, (content_box.height - 60) / height)
+        available = content_box.width
+        cell = image.find_parent(["td", "th"])
+        if cell is not None and cell.parent is not None:
+            columns = len(cell.parent.find_all(["td", "th"], recursive=False))
+            available = content_box.width / columns - 10
+        scale = min(1.0, available / width, (content_box.height - 60) / height)
         image.attrs.pop("width", None)
         image.attrs.pop("height", None)
         image["src"] = archive_names[name]
-        image["style"] = f"width: {width * scale:.3f}pt; height: {height * scale:.3f}pt"
+        style = f"width: {width * scale:.3f}pt; height: {height * scale:.3f}pt"
+        # Story shrinks a picture in a line to what is left of the page. A block goes
+        # to the next page instead. Pictures side by side stay in their line.
+        beside = image.parent.find_all("img") if image.parent is not None else []
+        if height * scale > 30 and len(beside) < 2:
+            style += "; display: block"
+        image["style"] = style
+
+    images_left_out = describe_missing_pictures(soup)
 
     # Only navigable external URLs and document-local links may become actions.
     for link in soup.find_all("a", href=True):
@@ -388,12 +415,24 @@ def render(job_path: Path, output_path: Path) -> None:
     css = _CSS + (
         "h2 { page-break-before: always; }" if job["start_h2_on_new_page"] else ""
     )
+
+    def measure(html: str) -> tuple[float, float]:
+        story = fitz.Story(html=html, user_css=css, archive=archive)
+        _more, used = story.place((0, 0, content_box.width, 1_000_000))
+        return used[2] - 1, used[3]
+
+    let_long_words_break(soup)
+    # A row of up to half a page does not leave much of the page before it empty.
+    fit_tables(
+        soup, measure, width=content_box.width, height=content_box.height / 2
+    )
     story = fitz.Story(html=str(soup), user_css=css, archive=archive)
     headings = []
 
     def position(position):
         if position.heading and position.open_close & 1 and position.text:
-            headings.append((position.heading, position.text, position.page_num))
+            title = position.text.replace("\u200b", "")
+            headings.append((position.heading, title, position.page_num))
 
     def rectangle(_number, _filled):
         return page_box, content_box, None
@@ -408,6 +447,10 @@ def render(job_path: Path, output_path: Path) -> None:
         if outline:
             document.set_toc(outline)
         _remove_empty_layout_pages(document)
+        printed = "".join(str(page.get_text()) for page in document)
+        # A character that no font has is an empty box, and reads as a null.
+        without_sign = printed.count("\0")
+        missing = missing_characters((soup.body or soup).get_text(), printed)
         for page in document:
             footer = fitz.Rect(
                 margin,
@@ -438,6 +481,11 @@ def render(job_path: Path, output_path: Path) -> None:
                 document.pdf_catalog(), "Lang", fitz.get_pdf_str(language)
             )
         document.save(output_path, garbage=4, deflate=True)
+    return {
+        "characters_missing": max(0, missing - without_sign),
+        "characters_without_sign": without_sign,
+        "images_left_out": images_left_out,
+    }
 
 
 def main() -> int:
@@ -446,7 +494,8 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        render(args.input, args.output)
+        report = render(args.input, args.output)
+        args.input.with_name("report.json").write_text(json.dumps(report))
     except Exception:  # Do not print private document content or filesystem errors.
         print("PDF export failed.", file=sys.stderr)
         return 1

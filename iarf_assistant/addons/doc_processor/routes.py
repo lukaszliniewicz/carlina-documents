@@ -35,7 +35,11 @@ from PIL import Image, ImageFilter, ImageOps
 from sqlalchemy.orm import defer, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
-from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.export_notes import (
+    describe_missing_pictures,
+    finished_page,
+    normalize_export_note_roles,
+)
 from carlina.core.export_problems import explained, known_problem
 from carlina.core.file_names import (
     attachment_headers,
@@ -4059,6 +4063,7 @@ def download_job_result(job_id):
 def _document_markdown(document, numbering: MarkdownNumbering) -> str:
     soup = export_soup(document, document.output_html)
     _embed_local_images_in_html(soup, document)
+    describe_missing_pictures(soup)
     return markdown_from_soup(soup, numbering)
 
 
@@ -4071,22 +4076,21 @@ def _standalone_document_html(
 ) -> str:
     """One document as a self-contained HTML file."""
 
-    from carlina.core.diagram_rendering import project_diagrams_html
-
     soup = export_soup(document, raw_html)
     _embed_local_images_in_html(soup, document)
     direction = unwrap_document(soup)
     unconverted = embed_mathml([soup])
     if problems is not None:
         problems["equation-not-converted"] += len(unconverted)
-    return project_diagrams_html(
+    return finished_page(
         _build_standalone_html(
             str(soup),
             title,
             language,
             styles=_PORTABLE_EXPORT_STYLES,
             direction=direction,
-        )
+        ),
+        problems,
     )
 
 
@@ -4556,6 +4560,16 @@ def convert_document():
         ), 503
 
 
+def _as_png(data: bytes) -> bytes:
+    """Convert a picture that browsers or the PDF renderer may not show."""
+
+    output = io.BytesIO()
+    with Image.open(io.BytesIO(data)) as picture:
+        plain = picture if picture.mode in {"1", "L", "LA", "RGB", "RGBA"} else None
+        (plain or picture.convert("RGB")).save(output, format="PNG")
+    return output.getvalue()
+
+
 def _embed_local_images_in_html(
     soup: BeautifulSoup, document: ProcessedDocument
 ) -> None:
@@ -4572,9 +4586,12 @@ def _embed_local_images_in_html(
         try:
             data = local_img_path.read_bytes()
             mime_type = EXPORT_IMAGE_MIME_TYPES[local_img_path.suffix.lower()]
+            if mime_type in {"image/bmp", "image/tiff"}:
+                data, mime_type = _as_png(data), "image/png"
             base64_data = base64.b64encode(data).decode("utf-8")
             img["src"] = f"data:{mime_type};base64,{base64_data}"
-        except OSError:
+        except (OSError, ValueError, Image.DecompressionBombError):
+            del img["src"]
             current_app.logger.warning(
                 "Unable to embed export image '%s'.",
                 local_img_path,
@@ -5345,8 +5362,6 @@ def _project_text_archive(entries, export_format: str) -> bytes:
 def _project_text_file(entries, export_format: str, title: str) -> str:
     """All documents of a project in one Markdown or HTML file."""
 
-    from carlina.core.diagram_rendering import project_diagrams_html
-
     from .print_export import has_leading_source_title
 
     parts = []
@@ -5370,6 +5385,8 @@ def _project_text_file(entries, export_format: str, title: str) -> str:
                 soup, namespace=f"project-doc-{document_index}"
             )
         _embed_local_images_in_html(soup, doc)
+        if export_format == "md":
+            describe_missing_pictures(soup)
         document_metadata = get_canonical_document_metadata(doc)
         doc_title = get_document_display_title(doc, document_metadata)
         language = document_metadata.get("language")
@@ -5412,7 +5429,7 @@ def _project_text_file(entries, export_format: str, title: str) -> str:
         shared_language(languages),
         styles=_PORTABLE_EXPORT_STYLES,
     )
-    return project_diagrams_html(final_html)
+    return finished_page(final_html)
 
 
 @blueprint.route("/api/projects/<project_id>/export", methods=["GET"])

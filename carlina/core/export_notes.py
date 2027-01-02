@@ -10,8 +10,45 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from collections import Counter
 
 from bs4 import BeautifulSoup, Tag
+
+from .diagram_rendering import project_diagrams_html
+
+_PICTURE_WITHOUT_SOURCE = re.compile(r"<img\b(?![^>]*\ssrc=\"[^\"])")
+
+
+def describe_missing_pictures(soup: BeautifulSoup) -> int:
+    """Put its description in the place of each picture that has no file."""
+
+    missing = [
+        image
+        for image in soup.find_all("img")
+        if not str(image.get("src") or "").strip()
+    ]
+    for image in missing:
+        description = str(image.get("alt") or "").strip()
+        place = Tag(name="span", attrs={"id": image["id"]} if image.get("id") else {})
+        place.string = f"[{description or '\u2026'}]"
+        image.replace_with(place)
+    return len(missing)
+
+
+def finished_page(html: str, problems: Counter[str] | None = None) -> str:
+    """Draw the diagrams of a page, then describe the pictures that have no file.
+
+    In this order, because drawing checks that each long description has a picture.
+    """
+
+    html = project_diagrams_html(html)
+    if not _PICTURE_WITHOUT_SOURCE.search(html):
+        return html
+    soup = BeautifulSoup(html, "html.parser")
+    left_out = describe_missing_pictures(soup)
+    if problems is not None:
+        problems["image-left-out"] += left_out
+    return str(soup)
 
 
 def _tokens(tag: Tag, attribute: str) -> set[str]:

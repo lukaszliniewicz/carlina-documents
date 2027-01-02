@@ -15,6 +15,7 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from functools import lru_cache
 from html.parser import HTMLParser
 from itertools import pairwise
 from pathlib import Path
@@ -43,6 +44,8 @@ MAX_RENDER_SECONDS = 5.0
 MAX_PROJECTION_SECONDS = 30.0
 MAX_SVG_COORDINATE = 100_000.0
 
+_INLINE_PICTURE = re.compile(r"data:image/[a-z+.-]+;base64,[A-Za-z0-9+/=]{1000,}")
+_INLINE_PICTURE_PLACE = re.compile(r"data:image/png;base64,carlinapicture(\d+)=")
 _SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 _SVG = f"{{{_SVG_NAMESPACE}}}"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -744,6 +747,13 @@ def _run_graphviz(
     return output
 
 
+@lru_cache(maxsize=64)
+def _drawn(dot_source: str, output_format: OutputFormat) -> bytes:
+    """Draw a diagram once for the pages and exports that show it again."""
+
+    return _run_graphviz(dot_source, output_format, None, MAX_RENDER_SECONDS)
+
+
 def _render_flowchart(
     flowchart: ParsedFlowchart,
     output_format: OutputFormat,
@@ -754,7 +764,11 @@ def _render_flowchart(
     language: str = "en",
     title_language: str = "en",
 ) -> bytes:
-    rendered = _run_graphviz(_flowchart_dot(flowchart), output_format, runner, timeout)
+    dot = _flowchart_dot(flowchart)
+    if runner is None:
+        rendered = _drawn(dot, output_format)
+    else:
+        rendered = _run_graphviz(dot, output_format, runner, timeout)
     if output_format == "svg":
         rendered = _add_accessible_description(
             rendered,
@@ -1047,6 +1061,20 @@ def _projected_figure(
     )
 
 
+def _without_inline_pictures(html: str) -> tuple[str, list[str]]:
+    """Take out embedded pictures, which are no work here but can be many megabytes."""
+
+    pictures: list[str] = []
+    if _INLINE_PICTURE_PLACE.search(html):
+        return html, pictures
+
+    def take(match: re.Match[str]) -> str:
+        pictures.append(match[0])
+        return f"data:image/png;base64,carlinapicture{len(pictures) - 1}="
+
+    return _INLINE_PICTURE.sub(take, html), pictures
+
+
 def project_diagrams_html(
     html: str,
     *,
@@ -1063,9 +1091,10 @@ def project_diagrams_html(
         marker in html for marker in (DIAGRAM_CLASS, LABELS_CLASS, "mermaid-template")
     ):
         return html
-    deadline = time.monotonic() + MAX_PROJECTION_SECONDS
     if not _has_diagram_markers(html):
         return html
+    original = html
+    html, pictures = _without_inline_pictures(html)
     if not SAFE_LANGUAGE_RE.fullmatch(default_language):
         raise _source_free_error("diagram-language-invalid")
     try:
@@ -1086,9 +1115,7 @@ def project_diagrams_html(
         and DIAGRAM_CLASS in _figure_classes(tag)
     ]
     if not figures:
-        if time.monotonic() > deadline:
-            raise TimeoutError("diagram-projection-timeout")
-        return html
+        return original
 
     spans = _figure_source_spans(html)
     if len(spans) != len(figures):
@@ -1097,6 +1124,8 @@ def project_diagrams_html(
         if current[0] < previous[1]:
             raise _source_free_error("diagram-html-invalid")
 
+    # Reading a long document is not part of the time for drawing.
+    deadline = time.monotonic() + MAX_PROJECTION_SECONDS
     replacements: list[str] = []
     reserved_ids = {str(tag["id"]) for tag in soup.find_all(True) if tag.has_attr("id")}
     total_image_bytes = 0
@@ -1104,7 +1133,7 @@ def project_diagrams_html(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("diagram-projection-timeout")
-        flowchart = parse_validated_flowchart(figure)
+        flowchart = parse_validated_flowchart(figure, document_checked=True)
         language = _diagram_language(figure, default_language)
         short, _, _ = image_description_parts(figure)
         generated_language, words = _description_words(language)
@@ -1150,6 +1179,6 @@ def project_diagrams_html(
         raise _source_free_error("diagram-html-invalid") from error
     if output_size > MAX_OUTPUT_BYTES:
         raise _source_free_error("diagram-output-limit")
-    if time.monotonic() > deadline:
-        raise TimeoutError("diagram-projection-timeout")
-    return output
+    if not pictures:
+        return output
+    return _INLINE_PICTURE_PLACE.sub(lambda match: pictures[int(match[1])], output)
