@@ -43,6 +43,7 @@ from carlina.core.file_names import (
     safe_stem,
     stored_file_name,
 )
+from carlina.core.language import is_rtl_language
 from carlina.core.utc import utc_now_db
 from ...core.agent_activity import agent_activity
 from iarf_assistant.core.upload_paths import resolve_upload_reference, uploads_root
@@ -52,6 +53,14 @@ from iarf_assistant.pages import render_frontend_shell
 
 from . import epub_validation
 from .format_utils import html_to_markdown_on_the_fly, markdown_to_html_on_the_fly
+from .text_export import (
+    MarkdownNumbering,
+    export_soup,
+    language_attributes,
+    markdown_from_soup,
+    shared_language,
+    unwrap_document,
+)
 from .image_crops import (
     ImageCropError,
     ImageReviewError,
@@ -1829,185 +1838,6 @@ def _normalize_pdf_processing_options(pdf_options: dict) -> dict:
     return _shared_normalize_pdf_processing_options(pdf_options)
 
 
-def _legacy_sanitize_document_html(html_content: str) -> str:
-    soup = BeautifulSoup(str(html_content or ""), "html.parser")
-    allowed_tags = {
-        "a",
-        "abbr",
-        "article",
-        "aside",
-        "b",
-        "blockquote",
-        "body",
-        "br",
-        "caption",
-        "cite",
-        "code",
-        "col",
-        "colgroup",
-        "dd",
-        "del",
-        "div",
-        "dl",
-        "dt",
-        "em",
-        "figcaption",
-        "figure",
-        "footer",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "header",
-        "hr",
-        "html",
-        "i",
-        "img",
-        "ins",
-        "li",
-        "main",
-        "mark",
-        "nav",
-        "ol",
-        "p",
-        "pre",
-        "q",
-        "s",
-        "section",
-        "small",
-        "span",
-        "strong",
-        "sub",
-        "sup",
-        "table",
-        "tbody",
-        "td",
-        "tfoot",
-        "th",
-        "thead",
-        "tr",
-        "u",
-        "ul",
-    }
-    remove_with_contents = {
-        "script",
-        "style",
-        "iframe",
-        "object",
-        "embed",
-        "form",
-        "input",
-        "button",
-    }
-    global_attrs = {
-        "aria-describedby",
-        "aria-label",
-        "aria-labelledby",
-        "class",
-        "data-footnote-label",
-        "data-footnote-scope",
-        "data-label",
-        "dir",
-        "epub:type",
-        "id",
-        "lang",
-        "role",
-        "title",
-    }
-    tag_attrs = {
-        "a": {"href", "name", "rel", "target"},
-        "img": {"alt", "height", "src", "width"},
-        "ol": {"reversed", "start", "type"},
-        "li": {"value"},
-        "td": {"colspan", "headers", "rowspan"},
-        "th": {"colspan", "headers", "rowspan", "scope"},
-        "col": {"span"},
-        "colgroup": {"span"},
-        "table": {"summary"},
-    }
-    uri_attrs = {"href", "src"}
-
-    for tag in list(soup.find_all(True)):
-        tag_name = tag.name.lower()
-        if tag_name in remove_with_contents:
-            tag.decompose()
-            continue
-        if tag_name not in allowed_tags:
-            tag.unwrap()
-            continue
-
-        allowed_attrs = global_attrs | tag_attrs.get(tag_name, set())
-        for attr_name in list(tag.attrs.keys()):
-            normalized_attr = attr_name.lower()
-            if (
-                normalized_attr.startswith("on")
-                or normalized_attr == "style"
-                or normalized_attr not in allowed_attrs
-            ):
-                del tag.attrs[attr_name]
-                continue
-
-            if normalized_attr in uri_attrs:
-                attr_value = tag.attrs.get(attr_name)
-                value = (
-                    " ".join(attr_value)
-                    if isinstance(attr_value, list)
-                    else str(attr_value or "")
-                )
-                lowered_value = value.strip().lower()
-                safe_data_image = (
-                    tag_name == "img"
-                    and normalized_attr == "src"
-                    and lowered_value.startswith(
-                        (
-                            "data:image/bmp;base64,",
-                            "data:image/gif;base64,",
-                            "data:image/jpeg;base64,",
-                            "data:image/png;base64,",
-                            "data:image/tiff;base64,",
-                            "data:image/webp;base64,",
-                        )
-                    )
-                )
-                if (
-                    lowered_value.startswith(("javascript:", "vbscript:", "data:"))
-                    and not safe_data_image
-                ):
-                    del tag.attrs[attr_name]
-            elif normalized_attr == "class":
-                classes = tag.attrs.get(attr_name)
-                if isinstance(classes, str):
-                    classes = classes.split()
-                cleaned_classes = [
-                    class_name
-                    for class_name in (classes or [])
-                    if class_name not in {"docproc-selected-block", "docproc-editing"}
-                ]
-                if cleaned_classes:
-                    tag.attrs[attr_name] = cleaned_classes
-                else:
-                    del tag.attrs[attr_name]
-
-    _normalize_document_html(soup)
-
-    if soup.body:
-        return soup.body.decode_contents()
-    return str(soup)
-
-
-def _sanitize_document_html(html_content: str) -> str:
-    """Compatibility helper for export call sites without a document object.
-
-    Persistent paths must call :func:`canonicalize_document_html` with owner
-    context.  This helper deliberately has no authority to preserve local
-    images, so it is safe for old fragment-only callers.
-    """
-
-    return _legacy_sanitize_document_html(html_content)
-
-
 def _slugify_heading_id(text: str, seen_ids: set[str]) -> str:
     base = "-".join(str(text or "").lower().split())
     base = "".join(
@@ -2021,55 +1851,6 @@ def _slugify_heading_id(text: str, seen_ids: set[str]) -> str:
         suffix += 1
     seen_ids.add(candidate)
     return candidate
-
-
-def _normalize_document_html(soup: BeautifulSoup) -> None:
-    # 1. Clean up empty/whitespace paragraphs
-    for p in soup.find_all("p"):
-        text = p.get_text(strip=True)
-        if not text and not p.find_all(["img", "iframe", "object", "embed", "table"]):
-            p.decompose()
-            continue
-
-        # 2. Convert double <br> inside paragraphs to separate paragraphs
-        content = p.decode_contents()
-        if "<br" in content:
-            import re
-
-            parts = re.split(r"(?:<br\s*/?>\s*){2,}", content, flags=re.IGNORECASE)
-            if len(parts) > 1:
-                parent = p.parent
-                if parent:
-                    try:
-                        p_index = parent.contents.index(p)
-                    except ValueError:
-                        continue
-
-                    inserted_count = 0
-                    for part in parts:
-                        if part.strip():
-                            new_p = soup.new_tag("p")
-                            new_p.append(BeautifulSoup(part, "html.parser"))
-                            if p.has_attr("class"):
-                                new_p["class"] = p["class"]
-                            parent.insert(p_index + inserted_count, new_p)
-                            inserted_count += 1
-                    p.decompose()
-
-    # 3. Ensure headings have unique IDs for anchor links and EPUB chapter generation
-    seen_ids = set()
-    for tag in soup.find_all(id=True):
-        val = tag.get("id")
-        if val:
-            if isinstance(val, list):
-                seen_ids.update(val)
-            else:
-                seen_ids.add(val)
-
-    for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
-        if not heading.get("id"):
-            heading_text = heading.get_text(" ", strip=True)
-            heading["id"] = _slugify_heading_id(heading_text, seen_ids)
 
 
 _PORTABLE_EXPORT_STYLES = """
@@ -2143,7 +1924,11 @@ a {
 
 
 def _build_standalone_html(
-    content: str, title: str, language: str | None = None, styles: str | None = None
+    content: str,
+    title: str,
+    language: str | None = None,
+    styles: str | None = None,
+    direction: str | None = None,
 ) -> str:
     soup = BeautifulSoup(content or "", "html.parser")
     normalize_export_note_roles(soup)
@@ -2152,6 +1937,9 @@ def _build_standalone_html(
         return content
 
     lang_attr = f" lang='{html_lib.escape(language)}'" if language else ""
+    direction = direction or ("rtl" if is_rtl_language(language) else None)
+    if direction:
+        lang_attr += f" dir='{html_lib.escape(direction)}'"
     style_tag = f"<style>\n{styles}\n</style>\n" if styles else ""
     return (
         "<!DOCTYPE html>\n"
@@ -4267,6 +4055,33 @@ def download_job_result(job_id):
     )
 
 
+def _document_markdown(document, numbering: MarkdownNumbering) -> str:
+    soup = export_soup(document, document.output_html)
+    _embed_local_images_in_html(soup, document)
+    return markdown_from_soup(soup, numbering)
+
+
+def _standalone_document_html(
+    document, raw_html: str, title: str, language: str | None
+) -> str:
+    """One document as a self-contained HTML file."""
+
+    from carlina.core.diagram_rendering import project_diagrams_html
+
+    soup = export_soup(document, raw_html)
+    _embed_local_images_in_html(soup, document)
+    direction = unwrap_document(soup)
+    return project_diagrams_html(
+        _build_standalone_html(
+            str(soup),
+            title,
+            language,
+            styles=_PORTABLE_EXPORT_STYLES,
+            direction=direction,
+        )
+    )
+
+
 def _render_text_document_export(document, export_format: str) -> tuple[str, str]:
     """Render the same portable text artifact for HTTP and queued MCP exports."""
     safe_name = document_stem(document.filename)
@@ -4277,36 +4092,19 @@ def _render_text_document_export(document, export_format: str) -> tuple[str, str
 
     if export_format == "md":
         if document.output_html:
-            markdown_source = BeautifulSoup(document.output_html, "html.parser")
-            if str(document.file_path or "").lower().endswith(".pdf"):
-                from .parsers.pdf_utils import remove_source_toc_blocks
-
-                remove_source_toc_blocks(markdown_source)
-            content = html_to_markdown_on_the_fly(str(markdown_source))
+            content = _document_markdown(document, MarkdownNumbering())
         else:
             content = document.output_markdown or "No markdown content available."
         return content, "text/markdown"
 
     if export_format == "html":
-        raw_content = document.output_html or "No HTML content available."
-        sanitized_content = _sanitize_document_html(raw_content)
-        soup = BeautifulSoup(sanitized_content, "html.parser")
-        if str(document.file_path or "").lower().endswith(".pdf"):
-            from .parsers.pdf_utils import remove_source_toc_blocks
-
-            remove_source_toc_blocks(soup)
-        _embed_local_images_in_html(soup, document)
-        content = str(soup)
-
-        content = _build_standalone_html(
-            content,
+        content = _standalone_document_html(
+            document,
+            document.output_html or "No HTML content available.",
             document_title,
             document_metadata.get("language"),
-            styles=_PORTABLE_EXPORT_STYLES,
         )
-        from carlina.core.diagram_rendering import project_diagrams_html
-
-        return project_diagrams_html(content), "text/html"
+        return content, "text/html"
 
     raise ValueError("Unsupported text export format.")
 
@@ -4420,13 +4218,10 @@ def export_document(document_id):
         return jsonify({"error": "Heading pagination requires DOCX or PDF."}), 400
 
     if export_format in {"md", "html"}:
-        if export_format == "md":
+        try:
             content, mimetype = _render_text_document_export(document, export_format)
-        else:
-            try:
-                content, mimetype = _render_text_document_export(document, export_format)
-            except (OSError, RuntimeError, ValueError):
-                return jsonify({"error": "Diagram rendering is unavailable. Please try the export again."}), 503
+        except (OSError, RuntimeError, ValueError) as error:
+            return _text_export_refusal(error)
         name = f"{document_stem(document.filename)}.{export_format}"
         return Response(content, mimetype=mimetype, headers=attachment_headers(name))
 
@@ -5485,25 +5280,129 @@ def reorder_project_documents(project_id):
     return jsonify({"project": project.to_dict()})
 
 
+def _text_export_refusal(error: BaseException):
+    current_app.logger.warning("A text export failed.", exc_info=error)
+    message = explained(
+        error,
+        "The file could not be made, because the stored text does not pass its check "
+        "or a diagram cannot be drawn.",
+    )
+    return jsonify({"error": message}), 503
+
+
+def _project_text_archive(entries, export_format: str) -> bytes:
+    """Every document of a project as a Markdown or HTML file of its own."""
+
+    import io
+    import zipfile
+
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        seen_filenames = set()
+        for entry in entries:
+            doc = entry.document
+            if export_format == "md":
+                content = (
+                    _document_markdown(doc, MarkdownNumbering())
+                    if doc.output_html
+                    else doc.output_markdown or ""
+                )
+                ext = "md"
+            else:  # html
+                document_metadata = get_canonical_document_metadata(doc)
+                content = _standalone_document_html(
+                    doc,
+                    doc.output_html or "",
+                    get_document_display_title(doc, document_metadata),
+                    document_metadata.get("language"),
+                )
+                ext = "html"
+
+            base_name = doc.filename.rsplit(".", 1)[0]
+            filename = f"{base_name}.{ext}"
+            counter = 1
+            while filename in seen_filenames:
+                filename = f"{base_name}_{counter}.{ext}"
+                counter += 1
+            seen_filenames.add(filename)
+
+            zip_file.writestr(filename, content)
+
+    return zip_buffer.getvalue()
+
+
+def _project_text_file(entries, export_format: str, title: str) -> str:
+    """All documents of a project in one Markdown or HTML file."""
+
+    from carlina.core.diagram_rendering import project_diagrams_html
+
+    from .print_export import has_leading_source_title
+
+    parts = []
+    languages = []
+    numbering = MarkdownNumbering()
+    for document_index, entry in enumerate(entries, start=1):
+        doc = entry.document
+        raw_html = doc.output_html or (
+            markdown_to_html_on_the_fly(doc.output_markdown or "")
+            if export_format == "md"
+            else ""
+        )
+        if not raw_html:
+            continue
+
+        soup = export_soup(doc, raw_html, user_id=current_user.id)
+        unwrap_document(soup)
+        if export_format == "html":
+            namespace_semantic_fragment(
+                soup, namespace=f"project-doc-{document_index}"
+            )
+        _embed_local_images_in_html(soup, doc)
+        document_metadata = get_canonical_document_metadata(doc)
+        doc_title = get_document_display_title(doc, document_metadata)
+        language = document_metadata.get("language")
+        languages.append(language)
+        # A document that opens with its own title keeps its levels.
+        heading = ""
+        if not has_leading_source_title(str(soup), doc_title):
+            for level in range(5, 0, -1):
+                for element in soup.find_all(f"h{level}"):
+                    element.name = f"h{level + 1}"
+            heading = f"<h1>{html_lib.escape(doc_title)}</h1>\n"
+
+        if export_format == "md":
+            body = markdown_from_soup(soup, numbering)
+            if heading:
+                title_line = markdown_from_soup(
+                    BeautifulSoup(heading, "html.parser"), numbering
+                )
+                body = f"{title_line}\n{body}"
+            parts.append(body)
+        else:
+            parts.append(
+                '<section class="project-document" '
+                f'data-filename="{html_lib.escape(doc.filename)}"'
+                f"{language_attributes(language)}>\n"
+                f"  {heading}  {soup}\n"
+                "</section>"
+            )
+
+    if export_format == "md":
+        return "\n---\n\n".join(parts)
+
+    final_html = _build_standalone_html(
+        '\n<hr class="project-separator" />\n'.join(parts),
+        title,
+        shared_language(languages),
+        styles=_PORTABLE_EXPORT_STYLES,
+    )
+    return project_diagrams_html(final_html)
+
+
 @blueprint.route("/api/projects/<project_id>/export", methods=["GET"])
 @login_required
 def export_project(project_id):
     """Exports a project's completed documents, either concatenated or as a ZIP archive."""
-    import io
-    import re
-    import zipfile
-
-    from bs4 import BeautifulSoup
-
-    from iarf_assistant.addons.doc_processor.format_utils import (
-        html_to_markdown_on_the_fly,
-    )
-    from iarf_assistant.addons.doc_processor.routes import (
-        _build_standalone_html,
-        _embed_local_images_in_html,
-        _sanitize_document_html,
-    )
-
     project = DocumentProject.query.filter_by(
         id=project_id, user_id=current_user.id
     ).first_or_404()
@@ -5581,141 +5480,28 @@ def export_project(project_id):
                 }
             ), 202
 
-        zip_buffer = io.BytesIO()
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            seen_filenames = set()
-            for entry in completed_entries:
-                doc = entry.document
-                if export_format == "md":
-                    content = doc.output_markdown or (
-                        html_to_markdown_on_the_fly(doc.output_html)
-                        if doc.output_html
-                        else ""
-                    )
-                    ext = "md"
-                else:  # html
-                    raw_content = doc.output_html or ""
-                    sanitized_content = _sanitize_document_html(raw_content)
-                    soup = BeautifulSoup(sanitized_content, "html.parser")
-                    _embed_local_images_in_html(soup, doc)
-
-                    document_metadata = get_canonical_document_metadata(doc)
-                    document_title = get_document_display_title(doc, document_metadata)
-                    content = _build_standalone_html(
-                        str(soup),
-                        document_title,
-                        document_metadata.get("language"),
-                        styles=_PORTABLE_EXPORT_STYLES,
-                    )
-                    ext = "html"
-                    from carlina.core.diagram_rendering import project_diagrams_html
-
-                    content = project_diagrams_html(content)
-
-                base_name = doc.filename.rsplit(".", 1)[0]
-                filename = f"{base_name}.{ext}"
-                counter = 1
-                while filename in seen_filenames:
-                    filename = f"{base_name}_{counter}.{ext}"
-                    counter += 1
-                seen_filenames.add(filename)
-
-                zip_file.writestr(filename, content)
-
+        try:
+            archive = _project_text_archive(completed_entries, export_format)
+        except (OSError, RuntimeError, ValueError) as error:
+            return _text_export_refusal(error)
         return Response(
-            zip_buffer.getvalue(),
+            archive,
             mimetype="application/zip",
             headers=attachment_headers(f"{safe_project_name}.zip"),
         )
 
     if export_mode == "concatenated":
-        if export_format == "md":
-            concatenated_md = []
-            for entry in completed_entries:
-                doc = entry.document
-                content = doc.output_markdown or (
-                    html_to_markdown_on_the_fly(doc.output_html)
-                    if doc.output_html
-                    else ""
+        if export_format in {"md", "html"}:
+            try:
+                content = _project_text_file(
+                    completed_entries, export_format, project.name
                 )
-                if not content:
-                    continue
-
-                document_metadata = get_canonical_document_metadata(doc)
-                doc_title = get_document_display_title(doc, document_metadata)
-
-                # Demote headings by 1
-                lines = content.splitlines()
-                demoted_lines = []
-                for line in lines:
-                    m = re.match(r"^(#{1,5})\s+(.*)$", line)
-                    if m:
-                        hashes, text = m.groups()
-                        demoted_lines.append(f"{'#' * (len(hashes) + 1)} {text}")
-                    elif re.match(r"^######\s+(.*)$", line):
-                        demoted_lines.append(line)
-                    else:
-                        demoted_lines.append(line)
-                demoted_content = "\n".join(demoted_lines)
-
-                concatenated_md.append(f"# {doc_title}\n\n{demoted_content}")
-
-            final_content = "\n\n---\n\n".join(concatenated_md)
+            except (OSError, RuntimeError, ValueError) as error:
+                return _text_export_refusal(error)
             return Response(
-                final_content,
-                mimetype="text/markdown",
-                headers=attachment_headers(f"{safe_project_name}.md"),
-            )
-
-        elif export_format == "html":
-            combined_body_html = []
-            for document_index, entry in enumerate(completed_entries, start=1):
-                doc = entry.document
-                raw_html = doc.output_html or ""
-                if not raw_html:
-                    continue
-
-                sanitized_html = _sanitize_document_html(raw_html)
-                soup = BeautifulSoup(sanitized_html, "html.parser")
-                namespace_semantic_fragment(
-                    soup, namespace=f"project-doc-{document_index}",
-                )
-
-                for level in range(5, 0, -1):
-                    old_tag = f"h{level}"
-                    new_tag = f"h{level + 1}"
-                    for elem in soup.find_all(old_tag):
-                        elem.name = new_tag
-
-                _embed_local_images_in_html(soup, doc)
-
-                document_metadata = get_canonical_document_metadata(doc)
-                doc_title = get_document_display_title(doc, document_metadata)
-
-                section_html = (
-                    f'<section class="project-document" data-filename="{html_lib.escape(doc.filename)}">\n'
-                    f"  <h1>{html_lib.escape(doc_title)}</h1>\n"
-                    f"  {str(soup)}\n"
-                    f"</section>"
-                )
-                combined_body_html.append(section_html)
-
-            body_content = '\n<hr class="project-separator" />\n'.join(
-                combined_body_html
-            )
-
-            final_html = _build_standalone_html(
-                body_content,
-                project.name,
-                "en",
-                styles=_PORTABLE_EXPORT_STYLES,
-            )
-            from carlina.core.diagram_rendering import project_diagrams_html
-
-            return Response(
-                project_diagrams_html(final_html),
-                mimetype="text/html",
-                headers=attachment_headers(f"{safe_project_name}.html"),
+                content,
+                mimetype="text/markdown" if export_format == "md" else "text/html",
+                headers=attachment_headers(f"{safe_project_name}.{export_format}"),
             )
 
         elif export_format in ["epub", "docx", "pdf"]:

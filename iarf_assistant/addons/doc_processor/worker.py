@@ -101,6 +101,7 @@ from .reference_repair import (
     page_findings,
     with_repair_issues,
 )
+from .text_export import export_soup, language_attributes, shared_language
 
 logger = logging.getLogger("DocProcessorWorker")
 logger.setLevel(logging.INFO)
@@ -2213,8 +2214,7 @@ def export_document(
 
     elif fmt == "pdf":
         from .print_export import render_pdf_export
-        from .routes import _embed_local_images_in_html, _sanitize_document_html
-        from bs4 import BeautifulSoup
+        from .routes import _embed_local_images_in_html
 
         output_path = output_path_override or (
             Path(tempfile.gettempdir()) / f"{safe_name}-{job_id}.pdf"
@@ -2224,7 +2224,7 @@ def export_document(
                 "status": "processing", "progress": 30, "message": "Preparing PDF export...",
             })
             raw_html = doc.output_html or markdown_to_html_on_the_fly(doc.output_markdown or "")
-            soup = BeautifulSoup(_sanitize_document_html(raw_html), "html.parser")
+            soup = export_soup(doc, raw_html)
             _embed_local_images_in_html(soup, doc)
             metadata = get_canonical_document_metadata(doc)
             metadata["title"] = get_document_display_title(doc, metadata) or safe_name
@@ -2291,6 +2291,7 @@ def export_document(
                 uploads_dir=uploads_dir,
                 user_id=doc.user_id,
                 settings=doc.settings,
+                language=get_canonical_document_metadata(doc).get("language"),
             )
 
             task_queue.set_status(
@@ -2315,6 +2316,8 @@ def export_document(
             document_metadata = get_canonical_document_metadata(doc)
             doc_title = get_document_display_title(doc, document_metadata) or safe_name
             extra_args.append(f"--metadata=title:{doc_title}")
+            if document_metadata.get("language"):
+                extra_args.append(f"--metadata=lang:{document_metadata['language']}")
 
             authors = get_primary_creator_names(document_metadata)
             if authors:
@@ -3010,7 +3013,6 @@ def export_project(payload: dict, task_queue, job_id: str):
         _prepare_html_for_epub_export,
         _resolve_export_image_src,
         _resolve_local_path,
-        _sanitize_document_html,
         _validate_epub_file,
     )
     from .print_export import (
@@ -3044,25 +3046,7 @@ def export_project(payload: dict, task_queue, job_id: str):
             if not raw_html:
                 continue
 
-            if is_current_semantic_document(getattr(doc, "settings", None)):
-                sanitized_html = semantic_result_for_stored_html(
-                    raw_html,
-                    doc.settings,
-                ).html
-            else:
-                sanitized_html = canonicalize_document_html(
-                    raw_html,
-                    user_id=getattr(doc, "user_id", project.user_id),
-                    source_file_path=doc.file_path,
-                    relaxed=True,
-                ).html
-            soup = BeautifulSoup(sanitized_html, "html.parser")
-            if str(doc.file_path or "").lower().endswith(".pdf"):
-                from iarf_assistant.addons.doc_processor.parsers.pdf_utils import (
-                    remove_source_toc_blocks,
-                )
-
-                remove_source_toc_blocks(soup)
+            soup = export_soup(doc, raw_html, user_id=project.user_id)
 
             source_path = _resolve_local_path(doc.file_path)
             if source_path:
@@ -3096,7 +3080,8 @@ def export_project(payload: dict, task_queue, job_id: str):
                         elem.name = new_tag
 
             section_html = (
-                f'<section class="project-document" data-filename="{html_lib.escape(doc.filename)}">\n'
+                f'<section class="project-document" data-filename="{html_lib.escape(doc.filename)}"'
+                f"{language_attributes(document_metadata.get('language'))}>\n"
                 + ("" if source_has_title else f"  <h1>{html_lib.escape(doc_title)}</h1>\n")
                 + f"  {str(soup)}\n"
                 + "</section>"
@@ -3104,6 +3089,9 @@ def export_project(payload: dict, task_queue, job_id: str):
             combined_body_html.append(section_html)
 
         body_content = '\n<hr class="project-separator" />\n'.join(combined_body_html)
+        language = shared_language(
+            metadata.get("language") for metadata in combined_metadata
+        )
         if export_format in {"epub", "pdf"}:
             from types import SimpleNamespace
 
@@ -3117,9 +3105,6 @@ def export_project(payload: dict, task_queue, job_id: str):
                         result.append(cleaned)
                 return result
 
-            languages = unique_values(
-                metadata.get("language") for metadata in combined_metadata
-            )
             aggregate_contributors = {
                 "authors": [],
                 "editors": [],
@@ -3161,11 +3146,7 @@ def export_project(payload: dict, task_queue, job_id: str):
 
             project_metadata = {
                 "title": project.name,
-                "language": languages[0]
-                if len(languages) == 1
-                else "mul"
-                if languages
-                else "en",
+                "language": language or "en",
                 "contributors": aggregate_contributors,
                 "subjects": unique_values(aggregate_subjects),
             }
@@ -3246,7 +3227,10 @@ def export_project(payload: dict, task_queue, job_id: str):
                 output_path.unlink(missing_ok=True)
                 raise
 
-        source_content = _build_standalone_html(body_content, project.name, "en")
+        # Word is told one language only; a mixture keeps Pandoc's default.
+        if language == "mul":
+            language = None
+        source_content = _build_standalone_html(body_content, project.name, language)
 
         if export_format == "docx":
             from iarf_assistant.addons.doc_processor.docx_preprocessor import (
@@ -3257,6 +3241,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                 source_content,
                 uploads_dir=uploads_root(),
                 allowed_resource_roots=allowed_image_roots,
+                language=language,
             )
 
         temp_html_path = None
@@ -3271,7 +3256,8 @@ def export_project(payload: dict, task_queue, job_id: str):
         ]
         extra_args.append(f"--metadata=title:{project.name}")
         extra_args.append(f"--metadata=identifier:urn:uuid:{project.id}")
-        extra_args.append("--metadata=lang:en")
+        if language:
+            extra_args.append(f"--metadata=lang:{language}")
 
         if export_format == "docx":
             extra_args.append(f"--reference-doc={ensure_default_reference_doc()}")
@@ -3402,7 +3388,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                         continue
 
                     if export_format == "pdf":
-                        soup = BeautifulSoup(_sanitize_document_html(raw_html), "html.parser")
+                        soup = export_soup(doc, raw_html, user_id=project.user_id)
                         _embed_local_images_in_html(soup, doc)
                         document_metadata = get_canonical_document_metadata(doc)
                         document_title = get_document_display_title(doc, document_metadata) or doc_safe_name
@@ -3448,6 +3434,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                             uploads_dir=uploads_root(),
                             user_id=doc.user_id,
                             settings=doc.settings,
+                            language=document_metadata.get("language"),
                         )
 
                     temp_html_path = None

@@ -18,7 +18,10 @@ from zipfile import ZipFile
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from lxml import etree
 from carlina.core.diagram_rendering import project_diagrams_html, validate_svg
-from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.export_notes import (
+    normalize_export_note_roles,
+    without_picture_sources,
+)
 from carlina.core.text_formats import flatten_ruby_for_text_formats
 
 from .note_marks import settle_note_marks
@@ -107,6 +110,20 @@ def has_leading_source_title(html: str, title: str | None = None) -> bool:
                 continue
             return False
     return False
+
+
+def _set_page_break_before(properties: Any, value: str) -> None:
+    """Set the option where the schema wants it: before ``w:bidi`` and the rest."""
+
+    setting = properties.find("w:pageBreakBefore", _NS)
+    if setting is None:
+        setting = etree.Element(f"{{{_WORD_NS}}}pageBreakBefore")
+        earlier = {
+            f"{{{_WORD_NS}}}{name}" for name in ("pStyle", "keepNext", "keepLines")
+        }
+        position = sum(child.tag in earlier for child in properties)
+        properties.insert(position, setting)
+    setting.set(f"{{{_WORD_NS}}}val", value)
 
 
 def finish_docx_export(
@@ -210,12 +227,7 @@ def finish_docx_export(
                     "Heading2",
                 }:
                     properties = paragraph.find("w:pPr", _NS)
-                    setting = properties.find("w:pageBreakBefore", _NS)
-                    if setting is None:
-                        setting = etree.SubElement(
-                            properties, f"{{{_WORD_NS}}}pageBreakBefore"
-                        )
-                    setting.set(f"{{{_WORD_NS}}}val", "0")
+                    _set_page_break_before(properties, "0")
                 break
 
         styles = etree.fromstring(archive.read("word/styles.xml"), parser)
@@ -223,10 +235,7 @@ def finish_docx_export(
             properties = heading.find("w:pPr", _NS)
             if properties is None:
                 properties = etree.SubElement(heading, f"{{{_WORD_NS}}}pPr")
-            setting = properties.find("w:pageBreakBefore", _NS)
-            if setting is None:
-                setting = etree.SubElement(properties, f"{{{_WORD_NS}}}pageBreakBefore")
-            setting.set(f"{{{_WORD_NS}}}val", "1" if start_h2_on_new_page else "0")
+            _set_page_break_before(properties, "1" if start_h2_on_new_page else "0")
         changed = {
             "word/document.xml": etree.tostring(
                 document, xml_declaration=True, encoding="UTF-8", standalone=True
@@ -241,7 +250,7 @@ def finish_docx_export(
                 output.writestr(
                     entry, changed.get(entry.filename, archive.read(entry.filename))
                 )
-    return buffer.getvalue()
+    return without_picture_sources(buffer.getvalue())
 
 
 def render_pdf_export(

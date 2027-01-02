@@ -753,12 +753,15 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
 
     def test_html_export_embeds_local_images_and_adds_portable_styles(self):
         with tempfile.TemporaryDirectory() as temp_dir:
-            source_path = Path(temp_dir) / "source.pdf"
-            image_path = Path(temp_dir) / "figure.png"
+            owner_dir = Path(temp_dir) / "7"
+            owner_dir.mkdir()
+            source_path = owner_dir / "source.pdf"
+            image_path = owner_dir / "figure.png"
             source_path.write_bytes(b"pdf")
             image_path.write_bytes(b"\x89PNG\r\n\x1a\nimage-data")
             document = SimpleNamespace(
                 id="doc-1",
+                user_id=7,
                 filename="Example Book.pdf",
                 file_path=str(source_path),
                 settings={"document_metadata": {"title": "Example"}},
@@ -770,6 +773,7 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
                 output_markdown=None,
             )
             app = self._app()
+            app.config["CARLINA_UPLOADS_DIR"] = temp_dir
 
             with app.test_request_context(
                 "/addons/doc_processor/api/documents/doc-1/export?format=html"
@@ -926,18 +930,6 @@ class DocProcessorRouteWorkerBoundaryTests(unittest.TestCase):
                 owner_root = (uploads_root / "7" / "doc_processor_docs").resolve()
                 assert routes._get_document_output_folder(document) == owner_root
                 assert routes._managed_document_storage_dir(document) is None
-
-    def test_preview_sanitizer_returns_body_fragment_without_active_content(self):
-        preview = routes._sanitize_document_html(
-            "<!DOCTYPE html><html><head><style>bad</style></head>"
-            "<body><main><p onclick='bad()'>Safe</p><script>bad()</script></main></body></html>"
-        )
-
-        self.assertIn("<main>", preview)
-        self.assertIn("<p>Safe</p>", preview)
-        self.assertNotIn("<html", preview)
-        self.assertNotIn("<script", preview)
-        self.assertNotIn("onclick", preview)
 
 
 class DocProcessorPromptRouteTests(unittest.TestCase):
@@ -1454,33 +1446,6 @@ class DocProcessorMetadataHelpersTests(unittest.TestCase):
 
 
 class DocProcessorHtmlNormalizationTests(unittest.TestCase):
-    def test_empty_paragraphs_removed(self):
-        html = "<p>First</p><p></p><p>  </p><p>&nbsp;</p><p>Second</p>"
-        result = routes._sanitize_document_html(html)
-        soup = BeautifulSoup(result, "html.parser")
-        paragraphs = [p.text.strip() for p in soup.find_all("p")]
-        self.assertEqual(paragraphs, ["First", "Second"])
-
-    def test_double_breaks_split(self):
-        html = "<p>First paragraph part.<br><br>Second paragraph part.</p>"
-        result = routes._sanitize_document_html(html)
-        soup = BeautifulSoup(result, "html.parser")
-        paragraphs = [p.text.strip() for p in soup.find_all("p")]
-        self.assertEqual(
-            paragraphs, ["First paragraph part.", "Second paragraph part."]
-        )
-
-    def test_heading_ids_generated(self):
-        html = "<h1>Heading One</h1><h2>Heading Two!</h2>"
-        result = routes._sanitize_document_html(html)
-        soup = BeautifulSoup(result, "html.parser")
-
-        h1 = soup.find("h1")
-        h2 = soup.find("h2")
-
-        self.assertEqual(h1.get("id"), "heading-one")
-        self.assertEqual(h2.get("id"), "heading-two")
-
     def test_footnote_container_cleaned(self):
         html = '<div id="footnotes" epub:type="endnotes" role="doc-endnotes"><div class="footnote" role="doc-endnote" epub:type="footnote">Footnote</div></div>'
         soup = BeautifulSoup(html, "html.parser")

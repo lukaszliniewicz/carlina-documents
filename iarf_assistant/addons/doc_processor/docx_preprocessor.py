@@ -12,6 +12,7 @@ from carlina.core.text_formats import flatten_ruby_for_text_formats
 
 from iarf_assistant.core.upload_paths import resolve_upload_reference
 
+from .epub_structure import epub_labels
 from .note_marks import settle_note_marks
 from .semantic_document import (
     canonicalize_document_html,
@@ -34,6 +35,9 @@ SAFE_DOCX_IMAGE_SUFFIXES = {
     ".tiff",
     ".webp",
 }
+
+
+_GENERATED_NOTE_ID = re.compile(r"^fn(ref)?[0-9]+(-[0-9]+)?$")
 
 
 def _attribute_tokens(value: object) -> set[str]:
@@ -170,6 +174,27 @@ def _remove_duplicate_docx_note_heading(
         heading.decompose()
 
 
+def strip_note_markers(
+    note: Tag, reference_ids: Sequence[str], reference_labels: set[str]
+) -> None:
+    """Take out what only presents a note whose number the target format writes.
+
+    A leading number in the body can be a date, a quantity or a citation, so only
+    explicit markers, return links and a heading that repeats the label go.
+    """
+
+    for marker in note.find_all(True):
+        if (
+            marker.parent is not None
+            and _attribute_tokens(marker.get("class")) & _DOCX_NOTE_MARKER_CLASSES
+        ):
+            marker.decompose()
+    for backlink in note.find_all("a"):
+        if _is_docx_note_return_link(backlink, reference_ids):
+            backlink.decompose()
+    _remove_duplicate_docx_note_heading(note, reference_labels)
+
+
 def _is_hidden_inline(tag: Tag) -> bool:
     return tag.name in {"span", "a"} and (
         tag.has_attr("hidden") or "hidden" in _attribute_tokens(tag.get("class"))
@@ -210,6 +235,7 @@ def preprocess_html_for_docx(
     allowed_resource_roots: list[Path] | None = None,
     user_id: int | None = None,
     settings: dict | None = None,
+    language: str | None = None,
 ) -> str:
     """
     Preprocesses rich HTML to optimize it for Pandoc conversion to DOCX.
@@ -336,6 +362,16 @@ def preprocess_html_for_docx(
         if is_doc_endnote(element) or is_legacy_note_id(fn_id):
             footnote_targets[fn_id] = element
 
+    # Word cannot nest footnotes, so a reference inside a note becomes plain text.
+    note_ids = {id(target) for target in footnote_targets.values()}
+    nested_refs = [
+        ref
+        for ref in refs
+        if any(id(parent) in note_ids for parent in ref.parents)
+    ]
+    nested_ids = {id(ref) for ref in nested_refs}
+    refs = [ref for ref in refs if id(ref) not in nested_ids]
+
     # Re-map references and assign sequential numbers
     ref_mappings = {}  # original_target_id -> (num, [unique ref ids])
     reference_labels_by_target: dict[str, set[str]] = {}
@@ -388,6 +424,31 @@ def preprocess_html_for_docx(
             separator.string = ","
             ref.insert_before(separator)
 
+    for ref in nested_refs:
+        href = str(ref.get("href") or "")
+        mapped = ref_mappings.get(unquote(href[1:]))
+        sup = soup.new_tag("sup")
+        # The number the reader sees in the body; else the mark as printed.
+        sup.string = str(mapped[0]) if mapped else ref.get_text(strip=True)
+        if ref.get("id"):
+            # An ordinary link may lead to this mark.
+            place = soup.new_tag("span", id=str(ref["id"]))
+            place.append(sup)
+            sup = place
+        ref.replace_with(sup)
+
+    # The generated names fn1 and fnref1 may be in use for something else.
+    ids = {str(element["id"]) for element in soup.find_all(id=True)}
+    for element in soup.find_all(id=_GENERATED_NOTE_ID):
+        name = str(element["id"])
+        if id(element) in rewritten_reference_nodes or name in ref_mappings:
+            continue
+        free = f"{name}-source"
+        while free in ids:
+            free += "-source"
+        ids.add(free)
+        element["id"] = link_target_mappings[name] = free
+
     # Note markers and targets receive Pandoc IDs. Keep ordinary links to
     # those nodes valid as well, including links inside copied note bodies.
     # Already rewritten noterefs must not be mapped twice when source IDs
@@ -413,28 +474,9 @@ def preprocess_html_for_docx(
             # Create standard li element
             li = soup.new_tag("li", id=f"fn{num}", role="doc-endnote")
 
-            # Remove only explicit presentation markers. A leading number in
-            # the body can be a date, quantity, quotation, or citation.
             fn_copy = copy.deepcopy(fn_element)
-
-            # Remove every explicitly marked presentation node before heading
-            # inspection. A leading heading is handled separately below, only
-            # when its target-local reference label proves that it is a
-            # duplicate marker.
-            for marker in fn_copy.find_all(True):
-                if (
-                    marker.parent is not None
-                    and _attribute_tokens(marker.get("class"))
-                    & _DOCX_NOTE_MARKER_CLASSES
-                ):
-                    marker.decompose()
-            # Remove semantic backlinks, plus unmarked return arrows aimed at
-            # this note's own rewritten references. Ordinary links remain.
-            for backlink in fn_copy.find_all("a"):
-                if _is_docx_note_return_link(backlink, ref_ids):
-                    backlink.decompose()
-            _remove_duplicate_docx_note_heading(
-                fn_copy, reference_labels_by_target.get(target_id, set())
+            strip_note_markers(
+                fn_copy, ref_ids, reference_labels_by_target.get(target_id, set())
             )
 
             # Preserve the source order and all body nodes.  The previous
@@ -466,64 +508,53 @@ def preprocess_html_for_docx(
     for target in footnote_targets.values():
         target.decompose()
 
-    # Remove any empty container sections for footnotes (e.g. #footnotes, #document-footnotes)
-    for footnotes_sec in soup.find_all(id=["footnotes", "document-footnotes"]):
-        footnotes_sec.decompose()
+    # Remove containers that the notes left empty. A heading that happens to be
+    # called "Footnotes" has the same id and stays.
+    for container in soup.find_all(
+        ["section", "div", "ol", "footnotes"],
+        id=["footnotes", "document-footnotes"],
+    ):
+        if container.decomposed:
+            continue
+        if not container.get_text(strip=True) and container.find("img") is None:
+            container.decompose()
 
     # Append the new clean footnotes section at the bottom of the body
-    if ordered_footnotes or unlinked_targets:
+    if ordered_footnotes:
         section = soup.new_tag("section", role="doc-endnotes", **{"class": "footnotes"})
         hr = soup.new_tag("hr")
         section.append(hr)
-        if ordered_footnotes:
-            ol = soup.new_tag("ol")
-            for li in ordered_footnotes:
-                ol.append(li)
-            section.append(ol)
-        if unlinked_targets:
-            unlinked_list = soup.new_tag(
-                "ol",
-                **{"class": "unlinked-notes", "data-unlinked-notes": "true"},
-            )
-            for target_id, fn_element in unlinked_targets:
-                li = soup.new_tag(
-                    "li",
-                    id=target_id,
-                    **{"class": "unlinked-footnote", "data-unlinked-footnote": "true"},
-                )
-                fn_copy = fn_element
-                fn_copy.attrs.pop("id", None)
-                fn_copy.attrs.pop("role", None)
-                fn_copy.attrs.pop("epub:type", None)
-                if fn_copy.name in {"li", "div", "section"}:
-                    for child in list(fn_copy.contents):
-                        li.append(child)
-                else:
-                    li.append(fn_copy)
-                unlinked_list.append(li)
-            section.append(unlinked_list)
+        ol = soup.new_tag("ol")
+        for li in ordered_footnotes:
+            ol.append(li)
+        section.append(ol)
         soup.append(section)
+    if unlinked_targets:
+        # Pandoc consumes the whole endnotes section, so notes that nothing cites
+        # go into the body, under a heading.
+        root = soup.find("html")
+        if language is None and root is not None:
+            language = str(root.get("lang") or "")
+        remainder = soup.new_tag("section", attrs={"class": "unlinked-notes"})
+        heading = soup.new_tag("h2")
+        heading.string = epub_labels(language or "en")["notes"]
+        remainder.append(heading)
+        unlinked_list = soup.new_tag("ol")
+        for target_id, fn_element in unlinked_targets:
+            li = soup.new_tag("li", id=str(fn_element.get("id") or target_id))
+            fn_element.attrs.pop("id", None)
+            fn_element.attrs.pop("role", None)
+            fn_element.attrs.pop("epub:type", None)
+            if fn_element.name in {"li", "div", "section"}:
+                for child in list(fn_element.contents):
+                    li.append(child)
+            else:
+                li.append(fn_element)
+            unlinked_list.append(li)
+        remainder.append(unlinked_list)
+        (soup.body or soup).append(remainder)
 
     validate_semantic_export(soup, export_name="DOCX export")
-
-    # 3. Math delimiter sanitation
-    # Pandoc reads \( ... \) for inline math and \[ ... \] for display math.
-    # Standard output might contain $ ... $ or $$ ... $$.
-    for text_node in soup.find_all(string=True):
-        if text_node.parent and text_node.parent.name in [
-            "script",
-            "style",
-            "code",
-            "pre",
-        ]:
-            continue
-        text = text_node.string
-        if text:
-            # Replace $$ ... $$ with \[ ... \]
-            text = re.sub(r"\$\$(.*?)\$\$", r"\[\1\]", text, flags=re.DOTALL)
-            # Replace $ ... $ with \( ... \)
-            text = re.sub(r"\$(.*?)\$", r"\(\1\)", text)
-            text_node.replace_with(text)
 
     # Canonical and owned-resource checks above apply to the source. Render the
     # restricted diagram only after the final semantic validation.

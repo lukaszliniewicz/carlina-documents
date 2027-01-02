@@ -1,12 +1,15 @@
-"""Project retained note markup to current publishing accessibility semantics.
+"""Rules for the files handed to a reader.
 
-This changes only an export DOM. Stored source/revisions and note identities
-remain intact; EPUB types continue to identify the targets for readers.
+Note markup gets current publishing accessibility semantics, and Word files lose
+local picture paths. Only exports change: stored source, revisions and note
+identities remain intact, and EPUB types still identify the targets.
 """
 
 from __future__ import annotations
 
+import io
 import re
+import zipfile
 
 from bs4 import BeautifulSoup, Tag
 
@@ -131,3 +134,30 @@ def normalize_export_note_roles(soup: BeautifulSoup) -> None:
     for collection in soup.find_all(True):
         if "doc-endnotes" in _tokens(collection, "role"):
             _normalize_marked_note_lists(collection)
+
+
+# Pandoc writes the source of every picture here: a local path, or a whole data
+# URI. Word shows the description on ``wp:docPr``, which holds the real one.
+_PICTURE_SOURCE = re.compile(rb'(<pic:cNvPr\b[^>]*?\sdescr=")[^"]*(")')
+
+
+def without_picture_sources(data: bytes) -> bytes:
+    """Return the DOCX with the source of every picture blanked."""
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        changed: dict[str, bytes] = {}
+        for name in archive.namelist():
+            if name.startswith("word/") and name.endswith(".xml"):
+                member = archive.read(name)
+                cleaned = _PICTURE_SOURCE.sub(rb"\1\2", member)
+                if cleaned != member:
+                    changed[name] = cleaned
+        if not changed:
+            return data
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as updated:
+            for entry in archive.infolist():
+                updated.writestr(
+                    entry, changed.get(entry.filename, archive.read(entry))
+                )
+    return output.getvalue()

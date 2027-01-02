@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 
 import mistune
@@ -107,8 +108,52 @@ def flatten_ruby_for_text_formats(soup: BeautifulSoup | Tag) -> int:
     return count
 
 
-def html_to_markdown_on_the_fly(html_text: str) -> str:
-    """Convert HTML into semantic Markdown with safe, deterministic fallbacks."""
+_MATH_SPAN_RE = re.compile(r"(\\\(.*?\\\)|\\\[.*?\\\])", re.DOTALL)
+# What Markdown or a browser would read as markup. LaTeX is left as written.
+_MARKUP_LIKE_RE = re.compile(
+    r"<(?=[A-Za-z!/?])|&(?=#?\w+;)|`|(?<=\S)\*|\*(?=\S)|(?<!\w)_|_(?!\w)"
+    r"|\[(?=[^\[\]]*\]\()|\\(?=[!-/:-@\[-`{-~])"
+)
+_LINE_OPENER_RE = re.compile(r"^(\s*)(?=#{1,6}\s|>|[-+*](?:\s|-))")
+_NUMBER_OPENER_RE = re.compile(r"^(\s*\d{1,9})(?=[.)]\s)")
+_LINE_BLOCKS = frozenset(
+    {"[document]", "blockquote", "body", "dd", "div", "li", "main", "p", "section"}
+)
+
+
+def _starts_a_line(node: NavigableString) -> bool:
+    for sibling in node.previous_siblings:
+        if isinstance(sibling, Tag):
+            return sibling.name == "br"
+        if str(sibling).strip():
+            return False
+    return node.parent is not None and node.parent.name in _LINE_BLOCKS
+
+
+def _escape_markup_like_text(soup: BeautifulSoup) -> None:
+    """Keep prose such as ``<tag>``, ``# 4`` or ``1. May`` from becoming markup."""
+
+    for node in list(soup.find_all(string=True)):
+        if type(node) is not NavigableString or node.find_parent(
+            ["code", "kbd", "pre", "samp"]
+        ):
+            continue
+        parts = _MATH_SPAN_RE.split(str(node))
+        parts[::2] = [_MARKUP_LIKE_RE.sub(r"\\\g<0>", part) for part in parts[::2]]
+        text = "".join(parts)
+        if _starts_a_line(node):
+            text = _LINE_OPENER_RE.sub(r"\1\\", text)
+            text = _NUMBER_OPENER_RE.sub(r"\1\\", text)
+        if text != str(node):
+            node.replace_with(NavigableString(text))
+
+
+def html_to_markdown_on_the_fly(html_text: str, *, portable: bool = False) -> str:
+    """Convert HTML into semantic Markdown with safe, deterministic fallbacks.
+
+    ``portable`` is for files that people read: superscripts and subscripts stay,
+    and prose that looks like markup is escaped. Stored Markdown uses the default.
+    """
 
     if not html_text:
         return ""
@@ -118,10 +163,13 @@ def html_to_markdown_on_the_fly(html_text: str) -> str:
         for tag in soup(["script", "style", "head", "meta", "title"]):
             tag.decompose()
         flatten_ruby_for_text_formats(soup)
+        sub, sup = ("<sub>", "<sup>") if portable else ("", "")
+        if portable:
+            _escape_markup_like_text(soup)
 
         clean_html = str(soup)
         try:
-            from html_to_markdown import convert
+            from html_to_markdown import ConversionOptions, convert
         except ImportError:
             # The optional Rust implementation is supplied by add-ons that need
             # high-throughput conversion; the core runtime owns the portable path.
@@ -131,7 +179,9 @@ def html_to_markdown_on_the_fly(html_text: str) -> str:
             )
         else:
             try:
-                result = convert(clean_html)
+                result = convert(
+                    clean_html, ConversionOptions(sub_symbol=sub, sup_symbol=sup)
+                )
                 if isinstance(result, dict) and "content" in result:
                     return result["content"] or ""
                 if hasattr(result, "content"):
@@ -149,6 +199,8 @@ def html_to_markdown_on_the_fly(html_text: str) -> str:
                 clean_html,
                 heading_style="ATX",
                 strip=["div", "main", "section", "article", "span"],
+                sub_symbol=sub,
+                sup_symbol=sup,
             )
         except Exception as exc:  # noqa: BLE001 - preserve the plain-text fallback
             logger.warning("markdownify conversion failed: %s", exc)

@@ -2907,6 +2907,7 @@ def export_project(payload: dict, task_queue, job_id: str):
     if export_format not in {"docx", "epub", "plain"}:
         raise ValueError("Unsupported export format.")
     _check_cancel(operation, task_queue, job_id)
+    from carlina.core.export_notes import without_picture_sources
     from iarf_assistant.addons.translator.rendering import render_project_html
 
     try:
@@ -2943,6 +2944,8 @@ def export_project(payload: dict, task_queue, job_id: str):
             outputfile=str(output),
             extra_args=["--quiet"],
         )
+        if export_format == "docx":
+            output.write_bytes(without_picture_sources(output.read_bytes()))
         _check_cancel(operation, task_queue, job_id)
         result = {
             "kind": "file_download",

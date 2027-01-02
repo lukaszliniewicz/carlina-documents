@@ -357,8 +357,11 @@ class DocProcessorExportTests(unittest.TestCase):
         )
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            source_path = Path(temp_dir) / "source.pdf"
-            image_path = Path(temp_dir) / "figure.png"
+            owner_dir = Path(temp_dir) / "7"
+            owner_dir.mkdir()
+            app.config["CARLINA_UPLOADS_DIR"] = temp_dir
+            source_path = owner_dir / "source.pdf"
+            image_path = owner_dir / "figure.png"
             source_path.write_bytes(b"pdf")
             image_path.write_bytes(b"\x89PNG\r\n\x1a\nimage-data")
 
@@ -768,10 +771,8 @@ class DocProcessorExportTests(unittest.TestCase):
         preprocessed = preprocess_html_for_docx(raw_html)
         soup = BeautifulSoup(preprocessed, "html.parser")
 
-        # Check math delimiters
-        self.assertIn("\\(E=mc^2\\)", preprocessed)
-        self.assertIn("\\[x = y\\]", preprocessed)
-        self.assertNotIn("$", preprocessed)
+        # Dollar signs are ordinary text; only \\( \\) and \\[ \\] mark equations.
+        self.assertIn("$E=mc^2$ and block math $$x = y$$", preprocessed)
 
         # Check footnote ref rewriting
         ref_link = soup.find("a", class_="footnote-ref")
@@ -850,15 +851,11 @@ class DocProcessorExportTests(unittest.TestCase):
             .get_text(" ", strip=True)
             .startswith("2024 is the publication year.")
         )
-        unlinked = section.find("li", id="fn-2", class_="unlinked-footnote")
-        assert unlinked is not None
-        assert "Orphan note" in unlinked.get_text(" ", strip=True)
-        assert "must survive" in unlinked.get_text(" ", strip=True)
-        unlinked_list = section.find("ol", class_="unlinked-notes")
-        assert unlinked_list is not None
-        assert unlinked_list.get("data-unlinked-notes") == "true"
-        assert "Unlinked source notes" not in section.get_text(" ", strip=True)
-        assert "These notes were present" not in section.get_text(" ", strip=True)
+        # Pandoc consumes the endnotes section, so the orphan is listed in the body.
+        remainder = soup.find("section", class_="unlinked-notes")
+        assert remainder is not None and section.find("li", id="fn-2") is None
+        assert remainder.h2.get_text() == "Notes"
+        assert "Orphan note must survive" in remainder.ol.li.get_text()
 
     def test_docx_preprocessor_normalizes_whole_block_note_backlinks(self):
         from iarf_assistant.addons.doc_processor.docx_preprocessor import (

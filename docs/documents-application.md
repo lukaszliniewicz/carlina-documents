@@ -198,6 +198,15 @@ owned PDF when the HTML witness still matches. Explicit replacement retires the
 sole image resource of the original cover and preserves body text, note
 identities and links.
 
+### What exported files keep
+
+Exports change only the file, never the stored text. Dollar amounts stay as
+written. Word files list notes that nothing cites under a heading, carry the
+document language and hold no local paths. HTML keeps ruby and opens
+right-to-left languages from the right. HTML and PDF start from the same
+canonical HTML. Markdown has real footnotes, keeps superscripts and subscripts,
+draws flowcharts as Mermaid and embeds pictures as data at the end of the file.
+
 ### Revising accepted image crops
 
 Completed PDFs offer **Adjust image crops** in the document actions menu. The

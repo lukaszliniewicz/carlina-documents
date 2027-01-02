@@ -607,7 +607,9 @@ def export_semantic_document(
             except ImportError:
                 raise SemanticExportError("semantic-export-docx-unavailable") from None
             prepared = preprocess_html_for_docx(
-                _docx_metadata_html(html), allowed_resource_roots=[directory]
+                _docx_metadata_html(html),
+                allowed_resource_roots=[directory],
+                language=str(request.metadata.get("language") or "") or None,
             )
             try:
                 executor = run_managed_process

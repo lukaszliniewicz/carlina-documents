@@ -1,6 +1,7 @@
 """Provider-neutral language-tag normalization shared by media applications."""
 
 import re
+from itertools import takewhile
 
 _LANGUAGE_NAMES = {
     "ar": ("arabic", "ara"),
@@ -244,3 +245,20 @@ def seam_whitespace_is_spurious(left: str, right: str) -> bool:
         and right_text
         and _joins_without_space(left_text, right_text)
     )
+
+
+# Languages whose usual script is written from right to left, and such scripts.
+RTL_LANGUAGES = frozenset(
+    {"ar", "ckb", "dv", "fa", "he", "ps", "sd", "syr", "ug", "ur", "yi"}
+)
+_RTL_SCRIPTS = frozenset({"adlm", "arab", "hebr", "nkoo", "rohg", "syrc", "thaa"})
+
+
+def is_rtl_language(language: object) -> bool:
+    """Tell the direction of a BCP 47 tag; a script it names decides."""
+
+    primary, *rest = str(language or "").strip().replace("_", "-").lower().split("-")
+    # A single letter begins an extension, in which four letters are no script.
+    named = takewhile(lambda part: len(part) > 1, rest)
+    script = next((part for part in named if len(part) == 4 and part.isalpha()), None)
+    return script in _RTL_SCRIPTS if script else primary in RTL_LANGUAGES
