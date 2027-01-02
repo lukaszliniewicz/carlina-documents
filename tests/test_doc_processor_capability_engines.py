@@ -118,3 +118,12 @@ def test_engine_failure_is_logged_without_returning_internal_detail():
 
     assert result == "Error: The extraction engine failed."
     assert "secret" not in result
+
+
+def test_an_old_word_file_is_refused_before_an_engine_is_looked_for():
+    context = Context()
+    client = DocProcessorClient(context, {"current_user_id": 1})
+
+    for engine in ("auto", "pymupdf"):
+        assert "DOCX" in client.parse_document("Old.DOC", engine=engine)
+    assert context.calls == []

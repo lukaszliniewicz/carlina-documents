@@ -83,6 +83,10 @@ _ISSUE_REASONS = {
         "Embedded content, such as a drawing, video or form field, was left out. "
         "Add it as a picture or text if the document needs it."
     ),
+    "attribute_shortened": (
+        "The description of a picture or link was longer than 4,096 bytes and has been "
+        "cut. Move the rest into the text if it matters."
+    ),
     "equation_unconverted": (
         "A formula could not be turned into TeX, so only its plain characters are "
         "kept. Compare it with the source."
@@ -141,7 +145,7 @@ def canonicalize_complete_document(
     if not result.errors and not diagnose_semantic_export(
         BeautifulSoup(result.html, "html.parser")
     ):
-        return result, ()
+        return result, _shortened_texts(result)
     repaired, repairs = repair_document_references(result.html)
     final = canonicalize_document_html(
         repaired, user_id=user_id, source_file_path=source_file_path
@@ -156,7 +160,20 @@ def canonicalize_complete_document(
     ]
     earlier = [item for item in result.diagnostics if item["level"] == "warning"]
     later = [item for item in final.diagnostics if item not in earlier]
-    return replace(final, diagnostics=(*notes, *later, *earlier)), repairs
+    return (
+        replace(final, diagnostics=(*notes, *later, *earlier)),
+        (*repairs, *_shortened_texts(result)),
+    )
+
+
+def _shortened_texts(result: SemanticDocumentResult) -> tuple[ReferenceRepair, ...]:
+    """Name the descriptions that were too long to keep whole."""
+
+    return tuple(
+        ReferenceRepair("attribute_shortened")
+        for item in result.diagnostics
+        if item["code"] == "attribute_shortened"
+    )
 
 
 def repair_document_references(html: str) -> tuple[str, tuple[ReferenceRepair, ...]]:

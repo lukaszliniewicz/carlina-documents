@@ -24,6 +24,7 @@ _parsers = import_module(f"{_ADDON}.parsers")
 _fb2 = import_module(f"{_ADDON}.parsers.fb2_parser")
 _txt = import_module(f"{_ADDON}.parsers.txt_parser")
 _quality = import_module(f"{_ADDON}.epub_quality")
+_packager = import_module(f"{_ADDON}.epub_packager")
 _review = import_module(f"{_ADDON}.document_review")
 _semantic = import_module(f"{_ADDON}.semantic_document")
 _repair = import_module(f"{_ADDON}.reference_repair")
@@ -135,7 +136,8 @@ def test_text_in_forms_and_buttons_stays(tmp_path):
 
     assert "Title" in html
     assert "Body text" in _canonical(html)
-    assert codes == ["embedded_content_removed"]
+    # The entry that was filled in, and the film.
+    assert codes == ["embedded_content_removed"] * 2
 
 
 def test_a_page_with_nothing_to_keep_is_refused(tmp_path):
@@ -403,6 +405,109 @@ def test_a_picture_without_source_goes_unless_something_points_to_it():
 
     with pytest.raises(ValueError, match="protected"):
         _without_picture(f'<p>See <a href="#plate">the plate</a>.</p>{figure}')
+
+
+def test_entries_and_words_in_drawings_are_named_and_a_query_is_no_loss(tmp_path):
+    (tmp_path / "plate.png").write_bytes(_png())
+    body = (
+        '<form>Name <input value="Anna"><input type="hidden" value="x"></form>'
+        "<svg><foreignObject><p>Important text</p><svg><text>Inner</text></svg>"
+        "</foreignObject></svg>"
+        '<p><img src="plate.png?v=1" alt="Plate"></p>'
+    )
+    parser = HtmlEpubParser(str(_html_file(tmp_path, body)), 1, None)
+    html = parser.process()[1]
+
+    assert [(repair.code, repair.excerpt) for repair in parser.import_repairs] == [
+        ("embedded_content_removed", "input Anna"),
+        ("embedded_content_removed", "Drawing (SVG)"),
+    ]
+    assert "Important text" in html and html.count("Inner") == 1
+    assert 'src="plate.png"' in html
+
+
+def test_a_formula_of_endless_depth_costs_only_itself(tmp_path):
+    deep = "<mrow>" * 3_000 + "<mi>x</mi>" + "</mrow>" * 3_000
+    html, codes = _import(
+        _html_file(tmp_path, f"<p>Before <math>{deep}</math> after.</p>")
+    )
+
+    assert "Before x after." in html
+    assert codes == ["equation_unconverted"]
+
+
+def test_a_shortened_description_is_listed():
+    html = f'<p>Text <img alt="a" title="{"x" * 5_000}" src="a.png"></p>'
+    _result, repairs = _repair.canonicalize_complete_document(
+        html, user_id=1, source_file_path=None
+    )
+
+    assert "attribute_shortened" in [repair.code for repair in repairs]
+    assert "has been cut" in _repair.import_issues(repairs)[0]["reason"]
+
+
+def test_a_lost_picture_takes_no_page_mark_or_cited_target_with_it():
+    for figure, rest in (
+        ('<figure><span role="doc-pagebreak"></span><img alt="x"/></figure>', ""),
+        (
+            '<figure><img id="plate" alt="lost"/></figure>',
+            '<blockquote cite="#plate">Words</blockquote>',
+        ),
+    ):
+        with pytest.raises(ValueError, match="protected"):
+            _without_picture(f"<p>Text</p>{figure}{rest}")
+
+
+def test_a_lost_picture_leaves_its_long_description_as_text():
+    soup = BeautifulSoup(
+        '<figure><img alt="Plate" hidden id="p">'
+        '<div class="image-description-v1" id="d">Details.</div></figure>',
+        "html.parser",
+    )
+    _packager._describe_lost_image(soup, soup.img)
+
+    assert str(soup.span) == '<span hidden="" id="p">Plate</span>'
+    assert soup.find(id="d").get_text() == "Details."
+    assert soup.find(id="d").get("class") is None
+
+
+def test_a_body_without_a_name_is_read_by_what_it_holds(tmp_path):
+    def headings(second: str) -> list[str]:
+        path = tmp_path / "book.fb2"
+        path.write_text(
+            '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+            'xmlns:l="http://www.w3.org/1999/xlink"><body>'
+            "<section><title><p>I</p></title><p>Chapter"
+            '<a type="note" l:href="#n1">1</a></p></section></body>'
+            f"<body>{second}</body></FictionBook>",
+            encoding="utf-8",
+        )
+        html = _fb2.Fb2Parser(str(path), 1, None).process()[1]
+        found = BeautifulSoup(html, "html.parser").find_all(["h1", "h2", "h3"])
+        return [title.get_text(strip=True) for title in found]
+
+    nested = "<section><title><p>A</p></title><p>A note.</p></section>"
+    note = f'<section id="n1">{nested}</section>'
+    chapter = "<section><title><p>II</p></title><p>Text.</p></section>"
+    assert headings(note + "<section><p>Nobody cites it.</p></section>") == ["I"]
+    assert headings(chapter + chapter + note) == ["I", "II", "II", "A"]
+
+
+def test_a_section_of_notes_does_not_turn_a_book_into_notes(tmp_path):
+    path = tmp_path / "book.fb2"
+    path.write_text(
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" '
+        'xmlns:l="http://www.w3.org/1999/xlink"><body>'
+        "<section><title><p>I</p></title><p>Chapter"
+        '<a type="note" l:href="#n1">1</a></p></section>'
+        '<section id="n1"><p>A note.</p></section></body></FictionBook>',
+        encoding="utf-8",
+    )
+    soup = BeautifulSoup(_fb2.Fb2Parser(str(path), 1, None).process()[1], "html.parser")
+
+    assert [title.get_text(strip=True) for title in soup.find_all(["h1", "h2"])] == [
+        "I"
+    ]
 
 
 @pytest.mark.parametrize(

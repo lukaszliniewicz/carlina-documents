@@ -114,8 +114,8 @@ _MARKUP_LIKE_RE = re.compile(
     r"<(?=[A-Za-z!/?])|&(?=#?\w+;)|`|(?<=\S)\*|\*(?=\S)|(?<!\w)_|_(?!\w)"
     r"|\[(?=[^\[\]]*\]\()|\\(?=[!-/:-@\[-`{-~])"
 )
-_LINE_OPENER_RE = re.compile(r"^(\s*)(?=#{1,6}\s|>|[-+*](?:\s|-))")
-_NUMBER_OPENER_RE = re.compile(r"^(\s*\d{1,9})(?=[.)]\s)")
+_LINE_OPENER_RE = re.compile(r"^([ \t]*)(?=#{1,6}\s|>|[-+*](?:\s|-))", re.MULTILINE)
+_NUMBER_OPENER_RE = re.compile(r"^([ \t]*\d{1,9})(?=[.)]\s)", re.MULTILINE)
 _LINE_BLOCKS = frozenset(
     {"[document]", "blockquote", "body", "dd", "div", "li", "main", "p", "section"}
 )
@@ -141,9 +141,11 @@ def _escape_markup_like_text(soup: BeautifulSoup) -> None:
         parts = _MATH_SPAN_RE.split(str(node))
         parts[::2] = [_MARKUP_LIKE_RE.sub(r"\\\g<0>", part) for part in parts[::2]]
         text = "".join(parts)
-        if _starts_a_line(node):
-            text = _LINE_OPENER_RE.sub(r"\1\\", text)
-            text = _NUMBER_OPENER_RE.sub(r"\1\\", text)
+        # A line that the source wraps inside a paragraph begins one here as well.
+        kept = 0 if _starts_a_line(node) else text.find("\n") + 1 or len(text)
+        first, rest = text[:kept], text[kept:]
+        rest = _LINE_OPENER_RE.sub(r"\1\\", rest)
+        text = first + _NUMBER_OPENER_RE.sub(r"\1\\", rest)
         if text != str(node):
             node.replace_with(NavigableString(text))
 
@@ -201,6 +203,9 @@ def html_to_markdown_on_the_fly(html_text: str, *, portable: bool = False) -> st
                 strip=["div", "main", "section", "article", "span"],
                 sub_symbol=sub,
                 sup_symbol=sup,
+                # Portable text has been escaped above.
+                escape_asterisks=not portable,
+                escape_underscores=not portable,
             )
         except Exception as exc:  # noqa: BLE001 - preserve the plain-text fallback
             logger.warning("markdownify conversion failed: %s", exc)

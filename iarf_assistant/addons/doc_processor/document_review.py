@@ -2291,7 +2291,7 @@ class DocumentReview:
 
         found: set[str] = set()
         for tag in self._soup.find_all(True):
-            for attribute in ("href", "xlink:href"):
+            for attribute in ("href", "xlink:href", "cite"):
                 target = tag.get(attribute)
                 if isinstance(target, str) and target.startswith("#"):
                     found.add(unquote(target[1:]))
@@ -2341,15 +2341,20 @@ class DocumentReview:
                 # something else in the document points to it.
                 protected = any(
                     isinstance(descendant, Tag)
-                    and not (
-                        _is_lost_image(descendant)
-                        and str(descendant.get("id") or "") not in self._referenced_ids
-                    )
                     and (
-                        descendant.has_attr("id")
-                        or str(descendant.name or "").casefold() == "img"
-                        or _is_page_marker(descendant)
+                        _is_page_marker(descendant)
                         or _is_noteref(descendant)
+                        or (
+                            (
+                                descendant.has_attr("id")
+                                or str(descendant.name or "").casefold() == "img"
+                            )
+                            and not (
+                                _is_lost_image(descendant)
+                                and str(descendant.get("id") or "")
+                                not in self._referenced_ids
+                            )
+                        )
                     )
                     for descendant in [node.tag, *node.tag.find_all(True)]
                 )

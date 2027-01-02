@@ -94,7 +94,8 @@
   $: visibleBlocks = blocks.slice(editorPage * editorPageSize, (editorPage + 1) * editorPageSize);
   $: busy = saving || metadataSaving || metadataReextracting;
   $: if (open && documentPayload) reportView(activeTab);
-  $: changeView(initialView);
+  $: loaded = Boolean(documentPayload);
+  $: if (loaded) changeView(initialView);
   $: dirty = contentPatches.length > 0 || metadataDirty;
 
   onDestroy(() => loadAbortController?.abort());
@@ -128,7 +129,8 @@
   }
 
   function namedElement(id: string): HTMLElement | null {
-    return id && previewPane ? previewPane.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) : null;
+    const name = CSS.escape(id);
+    return id && previewPane ? previewPane.querySelector<HTMLElement>(`[id="${name}"], a[name="${name}"]`) : null;
   }
 
   function decoded(name: string): string {

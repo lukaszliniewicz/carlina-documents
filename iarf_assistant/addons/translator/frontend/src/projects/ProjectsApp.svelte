@@ -266,7 +266,7 @@
       // The form can be open already. What was typed into it stays, and so does an
       // agent, which nobody but the user can have chosen before the models are known.
       const choices = modelChoices();
-      form = { ...form, ...choices, execution_mode: isForAgent(form) ? "passive" : choices.execution_mode };
+      form = { ...form, ...choices, execution_mode: form.execution_mode === "passive" ? "passive" : choices.execution_mode };
     }
   }
 

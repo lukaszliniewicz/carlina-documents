@@ -21,7 +21,7 @@
   import BlockWorkspaceSettingsDialog from "./BlockWorkspaceSettingsDialog.svelte";
   import ResearchDossierDialog from "./ResearchDossierDialog.svelte";
   import AgentHandoffDialog from "./AgentHandoffDialog.svelte";
-  import { agentRequest, requestProblem } from "./agent-handoff.js";
+  import { agentRequest, requestProblem, resumeRequest } from "./agent-handoff.js";
   import RetranslationDialog from "./RetranslationDialog.svelte";
   import RetranslationRequestsDialog from "./RetranslationRequestsDialog.svelte";
   import QADiagnosticsDialog from "./QADiagnosticsDialog.svelte";
@@ -2108,6 +2108,7 @@
       return;
     }
     await refresh();
+    if (lifecycleController.signal.aborted) return;
     polling.start();
     loadFlagIndex();
   });
@@ -2260,7 +2261,7 @@
 
       <BlockOperationState
         {operation}
-        agentMessage={agentRequest(workspaceProject)}
+        agentMessage={resumeRequest(workspaceProject)}
         canStop={ownerAccess && operationActive}
         {stopBusy}
         onStop={stopActiveOperation}

@@ -42,6 +42,13 @@ SAFE_DOCX_IMAGE_SUFFIXES = {
 _GENERATED_NOTE_ID = re.compile(r"^fn(ref)?[0-9]+(-[0-9]+)?$")
 
 
+def _follows_note_mark(reference: Tag) -> bool:
+    previous = reference.previous_sibling
+    while isinstance(previous, NavigableString) and not previous.strip():
+        previous = previous.previous_sibling
+    return isinstance(previous, Tag) and is_doc_noteref(previous)
+
+
 def _attribute_tokens(value: object) -> set[str]:
     if isinstance(value, (list, tuple, set)):
         return {token.casefold() for item in value for token in str(item).split()}
@@ -429,20 +436,23 @@ def preprocess_html_for_docx(
 
         # Adjacent source and translator references must read as "1,2", not
         # the single footnote number "12", after Word assigns native numbers.
-        previous = ref.previous_sibling
-        while isinstance(previous, NavigableString) and not previous.strip():
-            previous = previous.previous_sibling
-        if isinstance(previous, Tag) and is_doc_noteref(previous):
+        if _follows_note_mark(ref):
             separator = soup.new_tag("sup")
             separator.string = ","
             ref.insert_before(separator)
 
+    # Notes that the text does not cite follow the others and count on.
+    numbers = {target_id: number for target_id, (number, _refs) in ref_mappings.items()}
+    for target_id in footnote_targets:
+        numbers.setdefault(target_id, len(numbers) + 1)
+    adjacent = {id(ref) for ref in nested_refs if _follows_note_mark(ref)}
     for ref in nested_refs:
-        href = str(ref.get("href") or "")
-        mapped = ref_mappings.get(unquote(href[1:]))
+        number = numbers.get(unquote(str(ref.get("href") or "")[1:]))
         sup = soup.new_tag("sup")
-        # The number the reader sees in the body; else the mark as printed.
-        sup.string = str(mapped[0]) if mapped else ref.get_text(strip=True)
+        # The number the reader sees at the note; else the mark as printed.
+        sup.string = str(number or ref.get_text(strip=True))
+        if id(ref) in adjacent:
+            sup.string = f",{sup.string}"
         if ref.get("id"):
             # An ordinary link may lead to this mark.
             place = soup.new_tag("span", id=str(ref["id"]))
@@ -457,10 +467,16 @@ def preprocess_html_for_docx(
         if id(element) in rewritten_reference_nodes or name in ref_mappings:
             continue
         free = f"{name}-source"
-        while free in ids:
+        while any(used == free or used.startswith(f"{free}--") for used in ids):
             free += "-source"
         ids.add(free)
         element["id"] = link_target_mappings[name] = free
+        # The labels of a diagram are named after it.
+        for label in element.find_all(id=re.compile(rf"^{re.escape(name)}--")):
+            renamed = f"{free}{str(label['id'])[len(name):]}"
+            ids.add(renamed)
+            link_target_mappings[str(label["id"])] = renamed
+            label["id"] = renamed
 
     # Note markers and targets receive Pandoc IDs. Keep ordinary links to
     # those nodes valid as well, including links inside copied note bodies.
@@ -553,6 +569,8 @@ def preprocess_html_for_docx(
         heading.string = epub_labels(language or "en")["notes"]
         remainder.append(heading)
         unlinked_list = soup.new_tag("ol")
+        if ordered_footnotes:
+            unlinked_list["start"] = str(len(ordered_footnotes) + 1)
         for target_id, fn_element in unlinked_targets:
             li = soup.new_tag("li", id=str(fn_element.get("id") or target_id))
             fn_element.attrs.pop("id", None)

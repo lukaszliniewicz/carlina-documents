@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App.svelte";
 import { documentAddress, libraryAddress, readAddress } from "./lib/address";
-import { getDocument, loadDocuments, loadEngines, loadModels, loadProjects, uploadDocument, uploadProjectDocuments } from "./lib/api";
+import { createProject, getDocument, loadDocuments, loadEngines, loadModels, loadProjects, uploadDocument, uploadProjectDocuments } from "./lib/api";
 import type { DocumentProject, ProcessedDocument } from "./lib/types";
 
 vi.mock("./lib/api", async (importOriginal) => ({
@@ -16,7 +16,8 @@ vi.mock("./lib/api", async (importOriginal) => ({
   loadDocuments: vi.fn(),
   getDocument: vi.fn(),
   uploadDocument: vi.fn(),
-  uploadProjectDocuments: vi.fn()
+  uploadProjectDocuments: vi.fn(),
+  createProject: vi.fn()
 }));
 
 const river: ProcessedDocument = {
@@ -78,6 +79,7 @@ beforeEach(() => {
   });
   vi.mocked(uploadDocument).mockReset().mockResolvedValue(river);
   vi.mocked(uploadProjectDocuments).mockReset().mockResolvedValue(letters);
+  vi.mocked(createProject).mockReset().mockResolvedValue(letters);
   navigate.mockClear();
 });
 
@@ -95,6 +97,7 @@ describe("addresses", () => {
     [documentAddress("river"), { document: "river", view: "text", collection: null }],
     [libraryAddress("letters"), { document: null, collection: "letters" }],
     ["/addons/doc_processor/?document_id=river", { document: "river", review: null }],
+    ["/addons/doc_processor/documents/100%", { document: null, collection: null }],
     ["/addons/doc_processor/?document_id=river&review=images", { document: null, review: "images", reviewed: "river" }]
   ])("reads %s", (path, expected) => {
     expect(readAddress(path)).toMatchObject(expected);
@@ -242,6 +245,25 @@ describe("an import", () => {
     expect(target.querySelector("dialog[open]")).toBeNull();
   });
 
+  it("uses for every file the settings that it was started with", async () => {
+    const sent: unknown[] = [];
+    let finish = () => {};
+    vi.mocked(uploadDocument).mockImplementation((_file, settings) => {
+      sent.push(settings);
+      return new Promise((resolve) => { finish = () => resolve(river); });
+    });
+    await open();
+    await choose(new File(["a"], "a.txt"), new File(["b"], "b.txt"));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const before = structuredClone(sent[0]);
+    finish();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toBe(sent[0]);
+    expect(sent[1]).toEqual(before);
+    finish();
+    await vi.waitFor(() => expect(target.textContent).toContain("Imported 2 documents."));
+  });
+
   it("goes into the collection that is open", async () => {
     vi.mocked(loadProjects).mockResolvedValue([letters]);
     vi.mocked(loadModels).mockResolvedValue([]);
@@ -250,5 +272,25 @@ describe("an import", () => {
     await vi.waitFor(() => expect(uploadProjectDocuments).toHaveBeenCalledOnce());
     expect(vi.mocked(uploadProjectDocuments).mock.calls[0][0]).toBe("letters");
     await vi.waitFor(() => expect(target.textContent).toContain("Added second.txt to “Letters”."));
+  });
+});
+
+describe("a new collection", () => {
+  it("keeps the name and says in the dialog why it was refused", async () => {
+    vi.mocked(createProject).mockRejectedValueOnce(new Error("There is a collection of that name."));
+    await open();
+    button("New collection").click();
+    await tick();
+    const name = target.querySelector<HTMLInputElement>("#dp-collection-name")!;
+    name.value = "Letters";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    button("Create collection").click();
+    await vi.waitFor(() => expect(target.querySelector('dialog [role="alert"]')?.textContent).toBe("There is a collection of that name."));
+    expect(target.querySelector<HTMLInputElement>("#dp-collection-name")!.value).toBe("Letters");
+
+    button("Create collection").click();
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith("/addons/doc_processor/collections/letters"));
+    expect(target.querySelector("#dp-collection-name")).toBeNull();
   });
 });

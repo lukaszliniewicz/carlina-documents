@@ -185,6 +185,22 @@ it("shows the models of the provider that was chosen last", async () => {
   expect(screen.queryByText("Model of Second")).toBeNull();
 });
 
+it("tells offered models of one name apart and keeps the search that found few", async () => {
+  const offers = Array.from({ length: 13 }, (_, index) => (
+    { db_id: null as number | null, id: `custom_u1_stub/maker-${index}/reader`, name: "reader", model_type: "chat" }
+  ));
+  await openWithEndpoint(() => offers);
+  const search = await screen.findByRole("searchbox", { name: "Search offered models" });
+  await fireEvent.input(search, { target: { value: "maker-12" } });
+  expect(screen.getAllByRole("checkbox", { name: /reader/ })).toHaveLength(1);
+  await fireEvent.click(screen.getByRole("checkbox", { name: "reader maker-12/reader" }));
+  offers[12]!.db_id = 40;
+  await fireEvent.click(screen.getByRole("button", { name: "Use this model" }));
+  await screen.findByText("reader can be used now.");
+  expect(await screen.findByRole("searchbox", { name: "Search offered models" })).toBeTruthy();
+  expect(screen.queryByRole("checkbox", { name: /reader/ })).toBeNull();
+});
+
 it("leads from a new endpoint to its models and uses the ticked ones", async () => {
   const offers = [
     { db_id: null, id: "custom_u1_stub/reader", name: "reader", model_type: "chat" },

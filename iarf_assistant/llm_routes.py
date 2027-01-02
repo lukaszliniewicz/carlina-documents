@@ -609,7 +609,7 @@ def get_managed_models():
                 resolved_type = 'chat'
                 if db_model:
                     resolved_type = db_model.model_type
-                elif 'embed' in model_id_str.lower() or 'embed' in full_model_id.lower():
+                elif 'embed' in model_id_str.lower():
                     resolved_type = 'embedding'
 
                 # Filter by model type if specified

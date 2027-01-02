@@ -58,6 +58,11 @@
     }
   }
 
+  /** As the endpoint calls it, without the name that Carlina gives the endpoint. */
+  function identifier(model: OfferedModel): string {
+    return model.id.slice(model.id.indexOf("/") + 1);
+  }
+
   function toggle(id: string): void {
     chosen = chosen.includes(id) ? chosen.filter((item) => item !== id) : [...chosen, id];
   }
@@ -108,7 +113,7 @@
     <p>Everything that {provider.name} offers is in the list of models.</p>
   {:else}
     <p>Tick the models that you want to use.</p>
-    {#if unused.length > SEARCH_FROM}
+    {#if query || unused.length > SEARCH_FROM}
       <SearchField value={query} placeholder="Find a model…" label="Search offered models" oninput={(value) => (query = value)} />
     {/if}
     <ul>
@@ -116,7 +121,11 @@
         <li>
           <label>
             <input type="checkbox" checked={chosen.includes(model.id)} disabled={adding} onchange={() => toggle(model.id)} />
-            <span>{model.name}{#if model.model_type === "embedding"} <small>embedding</small>{/if}</span>
+            <span>
+              {model.name}
+              {#if identifier(model) !== model.name}<small>{identifier(model)}</small>{/if}
+              {#if model.model_type === "embedding"}<small>embedding</small>{/if}
+            </span>
           </label>
         </li>
       {/each}

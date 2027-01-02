@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, tick, unmount } from "svelte";
+import { createClassComponent } from "svelte/legacy";
 import DocumentPreviewModal from "./DocumentPreviewModal.svelte";
 import { getDocument, updateDocumentContent, loadCropPages } from "../lib/api";
 
@@ -258,4 +259,20 @@ it('names the block that cannot be saved and goes to it',async () => {
   expect(updateDocumentContent).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(document.activeElement?.closest('[data-block]')?.textContent).toContain('Link text'));
   await unmount(component);
+});
+
+it('follows a change of view made while the document loads, and links to old anchors',async () => {
+  let answer = (_value: unknown) => {};
+  vi.mocked(getDocument).mockImplementation(()=>new Promise(resolve=>{answer=resolve as never;}));
+  const scrolled = vi.fn(); Element.prototype.scrollIntoView = scrolled;
+  const target = document.createElement('div'); document.body.append(target);
+  const component = createClassComponent({component:DocumentPreviewModal,target,props:{open:true,documentId:'doc-1',initialView:'details'}});
+  await tick();
+  component.$set({initialView:'text'}); await tick();
+  const html = '<p><a href="#old">Go</a></p><p><a name="old"></a>Here</p>';
+  answer({id:'doc-1',filename:'a.html',status:'completed',output_html:html,preview_html:html});
+  await vi.waitFor(()=>expect(target.querySelector('a[href="#old"]')).toBeTruthy());
+  target.querySelector<HTMLAnchorElement>('a[href="#old"]')!.click(); await tick();
+  expect(scrolled).toHaveBeenCalled();
+  component.$destroy();
 });

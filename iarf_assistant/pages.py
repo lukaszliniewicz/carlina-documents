@@ -1,3 +1,4 @@
+import mimetypes
 from pathlib import Path
 
 from flask import (
@@ -130,6 +131,16 @@ def redirect_short_url(code):
     return redirect(url_for('index'))
 
 
+def _may_run_foreign_scripts(path, uploads_dir):
+    """Whether a stored file is markup that somebody else may have written."""
+
+    kind = mimetypes.guess_type(path.name)[0] or ""
+    if kind == "text/html":
+        # Add-ons also store pages of their own, which need their scripts.
+        return "doc_processor_docs" in path.relative_to(uploads_dir).parts
+    return kind.endswith("xml")
+
+
 @pages_blueprint.route('/uploads/<path:filename>')
 @login_required
 def uploaded_file(filename):
@@ -149,7 +160,14 @@ def uploaded_file(filename):
             abort(404)
     if not requested.is_file():
         abort(404)
-    return send_from_directory(requested.parent, requested.name)
+    response = send_from_directory(requested.parent, requested.name)
+    if _may_run_foreign_scripts(requested, uploads_dir):
+        # Opened on its own, such a file could run scripts as the signed-in user.
+        # Inside a page, where pictures are shown, this changes nothing.
+        response.headers["Content-Security-Policy"] = (
+            "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+        )
+    return response
 
 
 @pages_blueprint.route('/')

@@ -600,3 +600,13 @@ def test_unicode_identifier_support_does_not_allow_unsafe_tokens(identifier):
     assert not soup.p.has_attr("id")
     assert not soup.a.has_attr("href")
     assert {item["code"] for item in result.diagnostics} == {"invalid_attribute_removed"}
+
+
+def test_a_translation_keeps_the_empty_description_of_a_decoration():
+    html = _sanitize_document_html(
+        '<p>Text <img src="data:image/png;base64,iVBORw0KGgo=" alt=""></p>',
+        project=None,
+        for_export=False,
+        uploads_dir=None,
+    )
+    assert 'alt=""' in html

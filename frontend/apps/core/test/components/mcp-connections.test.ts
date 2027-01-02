@@ -55,6 +55,7 @@ describe("AI agents", () => {
     expect(container.innerHTML).not.toContain(TOKEN);
     await fireEvent.click(screen.getByRole("button", { name: "Copy with the key" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(MCP_CLIENTS[0]!.setup!(gateway.url, TOKEN)));
+    expect(MCP_CLIENTS[0]!.setup!(gateway.url, TOKEN)).toContain(` "${gateway.url}" `);
     await fireEvent.click(screen.getByLabelText("Codex"));
     expect(screen.getByLabelText("Setup for Codex").textContent).toContain("[mcp_servers.carlina]");
     await fireEvent.click(screen.getByRole("button", { name: "Show key" }));

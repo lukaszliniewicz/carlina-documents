@@ -230,6 +230,10 @@ def _safe_attr(
         boolean_value = _attribute_value(raw_value).strip().casefold()
         return "hidden" if boolean_value in {"", "hidden"} else None
 
+    if attr_name == "alt" and not _attribute_value(raw_value).strip():
+        # An empty description marks a decoration.
+        return ""
+
     value = _safe_scalar(raw_value, maximum=4096)
     if value is None:
         return None

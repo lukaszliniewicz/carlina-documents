@@ -15,10 +15,19 @@ export interface LibraryAddress {
 
 const VIEWS: DocumentView[] = ["text", "markdown", "details", "issues"];
 
+/** A damaged address leads to the library, which has to open all the same. */
+function decoded(part: string): string | null {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return null;
+  }
+}
+
 export function readAddress(path: string): LibraryAddress {
   const url = new URL(path || BASE, window.location.origin);
   const [kind, id = ""] = url.pathname.replace(BASE, "").split("/");
-  const named = (name: string) => (kind === name && id ? decodeURIComponent(id) : null);
+  const named = (name: string) => (kind === name && id ? decoded(id) : null);
   const query = url.searchParams;
   const review = query.get("review");
   const view = query.get("view") as DocumentView;

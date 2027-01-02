@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import re
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -284,8 +285,75 @@ def test_markdown_shows_a_note_that_only_a_note_cites_and_an_unlinked_one(tmp_pa
         "md",
     )
 
-    assert "[^1]: First[^2]" in markdown and "[^2]: Second" in markdown
+    assert "[^1]: First<sup>2</sup>\n\n    <sup>2</sup> Second" in markdown
+    assert "[^2]" not in markdown
     assert "Nobody cites this." in markdown
+    shown = pypandoc.convert_text(markdown, "html", format="gfm")
+    assert "Second" in shown and "Nobody cites this." in shown
+
+
+def test_markdown_leads_to_a_note_that_two_notes_share(tmp_path):
+    def note(name: str, text: str, cited: str = "") -> str:
+        mark = '<a role="doc-noteref" href="#c">3</a>' if cited else ""
+        return f'<aside role="doc-footnote" id="{name}"><p>{text}{mark}</p></aside>'
+
+    marks = "".join(
+        f'<a role="doc-noteref" href="#{name}">{number}</a>'
+        for number, name in enumerate("ab", 1)
+    )
+    markdown = _text_export(
+        _document(
+            tmp_path,
+            f"<p>x{marks}</p>{note('a', 'First', 'c')}{note('b', 'Second', 'c')}"
+            f"{note('c', 'Shared')}",
+        ),
+        "md",
+    )
+
+    assert "[^1]: First<sup>3</sup>\n\n    <sup>3</sup> Shared" in markdown
+    assert "[^2]: Second[^1]" in markdown
+    assert markdown.count("Shared") == 1
+
+
+def test_markdown_keeps_a_wrapped_paragraph_one_paragraph(tmp_path, monkeypatch):
+    html = "<p>The result was\n# 4 in the list\n- and a dash\n2. May *x*</p>"
+    monkeypatch.setitem(sys.modules, "html_to_markdown", None)
+    markdown = _text_export(_document(tmp_path, html), "md")
+    shown = BeautifulSoup(
+        pypandoc.convert_text(markdown, "html", format="gfm"), "html.parser"
+    )
+
+    assert [tag.name for tag in shown.find_all(True)] == ["p"]
+    words = " ".join(shown.get_text().split())
+    assert words == "The result was # 4 in the list - and a dash 2. May *x*"
+
+
+def test_word_names_notes_of_notes_by_the_number_they_have(tmp_path):
+    prepared = BeautifulSoup(
+        preprocess_html_for_docx(
+            '<p>x<a role="doc-noteref" href="#a">1</a></p>'
+            '<aside role="doc-footnote" id="a"><p>See '
+            '<a role="doc-noteref" href="#b">*</a>'
+            '<a role="doc-noteref" href="#c">2</a></p></aside>'
+            '<aside role="doc-footnote" id="b"><p>Second</p></aside>'
+            '<aside role="doc-footnote" id="c"><p>Third</p></aside>'
+        ),
+        "html.parser",
+    )
+
+    assert "See 2,3" in prepared.find(id="fn1").get_text()
+    later = prepared.find(class_="unlinked-notes").ol
+    assert later["start"] == "2"
+    assert [item.get_text(strip=True) for item in later("li")] == ["Second", "Third"]
+
+
+def test_word_renames_the_labels_of_a_diagram_with_it():
+    prepared = preprocess_html_for_docx(
+        '<figure class="mermaid-diagram-v1" id="fnref1"><figcaption>Flow</figcaption>'
+        '<pre class="mermaid-template"><code>flowchart TD\nn0["{{a}}"]</code></pre>'
+        '<div class="mermaid-labels"><p id="fnref1--a">Start</p></div></figure>'
+    )
+    assert "Start" in prepared
 
 
 def test_markdown_draws_a_flowchart_with_its_labels(tmp_path):

@@ -28,6 +28,8 @@ _models = import_module(f"{_program}.models")
 _translator = import_module(f"{_program}.addons.translator.routes")
 _documents = import_module(f"{_program}.addons.doc_processor.models")
 _utc = import_module("carlina.core.utc")
+_intake = import_module(f"{_program}.addons.doc_processor.intake")
+_reasoning = import_module(f"{_program}.addons.doc_processor.reasoning_snapshot")
 
 NO_MODEL = "Choose a model that can read images."
 
@@ -80,6 +82,33 @@ def test_a_pdf_for_an_agent_needs_no_model(library: Any) -> None:
     assert (status, document["status"], queued) == (201, "created", [])
     (shown,) = _listed(library)
     assert shown["agent"] == {"state": "waiting", "last_activity_at": None}
+
+
+def test_an_agent_reads_whatever_the_chosen_models_can_do(library: Any) -> None:
+    refused = _reasoning.ReasoningSnapshotError("This model only thinks a little.")
+    form = {"parsing_model": "maker/reader", "metadata_model": "maker/reader"}
+    with db.session.no_autoflush:
+        collection = _documents.DocumentProject(user_id=1, name="Letters")
+        db.session.add(collection)
+        db.session.commit()
+    target = f"/api/projects/{collection.id}/documents/upload"
+
+    with patch.object(_intake, "build_reasoning_snapshot", side_effect=refused):
+        for reader, expected in (("agent", 201), ("model", 400)):
+            status, answer, _ = _upload(
+                library, "book.pdf", choices._pdf(), reader=reader, **form
+            )
+            assert status == expected, answer
+            status, answer, _ = _post(
+                library,
+                "upload_project_documents",
+                target,
+                str(collection.id),
+                files=(io.BytesIO(choices._pdf()), "letter.pdf"),
+                reader=reader,
+                **form,
+            )
+            assert status == expected, answer
 
 
 def test_an_agent_starts_the_pdf_that_was_left_for_it(library: Any) -> None:

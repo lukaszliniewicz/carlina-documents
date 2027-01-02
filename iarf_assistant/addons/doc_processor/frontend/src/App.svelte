@@ -81,6 +81,7 @@
   let promptSaving = false;
   let promptStudioOpen = false;
   let creatingProject = false;
+  let collectionProblem = "";
   let newCollectionOpen = false;
   let notice: Notice | null = null;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -292,18 +293,20 @@
     importing = true;
     importProblem = "";
     const files = importFiles;
+    // The dialog stays open, and what is changed there now is for the next import.
+    const chosen = structuredClone(settings);
     const collection = projects.find((project) => project.id === importCollection);
-    const forAgent = settings.reader === "agent" && files.some((file) => file.name.toLowerCase().endsWith(".pdf"));
+    const forAgent = chosen.reader === "agent" && files.some((file) => file.name.toLowerCase().endsWith(".pdf"));
     const what = files.length === 1 ? files[0].name : `${files.length} documents`;
     try {
       if (collection) {
-        await uploadProjectDocuments(collection.id, files, settings);
+        await uploadProjectDocuments(collection.id, files, chosen);
       } else {
         // One after another, so that a file that is refused does not take the others with it.
         const failed: Array<{ file: File; reason: string }> = [];
         for (const file of files) {
           try {
-            await uploadDocument(file, settings);
+            await uploadDocument(file, chosen);
           } catch (error) {
             failed.push({ file, reason: error instanceof Error ? error.message : "The import failed." });
           }
@@ -355,15 +358,24 @@
     promptSaving = false;
   }
 
+  function openNewCollection() {
+    collectionProblem = "";
+    newCollectionOpen = true;
+  }
+
   async function handleCreateProject(name: string) {
     creatingProject = true;
-    await runAction(async () => {
+    collectionProblem = "";
+    try {
       const created = await createProject(name, 2);
-      await refresh();
       newCollectionOpen = false;
+      await refresh().catch(() => undefined);
       navigate(libraryAddress(created.id));
-    }, "The collection could not be created.");
-    creatingProject = false;
+    } catch (error) {
+      collectionProblem = error instanceof Error ? error.message : "The collection could not be created.";
+    } finally {
+      creatingProject = false;
+    }
   }
 
   function handleDeleteDocument(documentId: string) {
@@ -528,6 +540,8 @@
   }
 
   export async function showPath(path: string) {
+    // The library may still be loading, and follows this address when it has.
+    currentPath = path;
     await follow(path);
   }
 
@@ -572,7 +586,7 @@
           <Button variant="quiet" size="sm" onclick={() => navigate(libraryAddress())}><Icon name="arrow-left" size={15} /> Library</Button>
         {:else}
           <Button variant="quiet" size="sm" disabled={promptSaving} onclick={openPrompts}>Prompts</Button>
-          <Button variant="quiet" size="sm" onclick={() => (newCollectionOpen = true)}>New collection</Button>
+          <Button variant="quiet" size="sm" onclick={openNewCollection}>New collection</Button>
         {/if}
         <Button size="sm" onclick={() => openImport()}><Icon name="upload" size={15} /> Import</Button>
       {/snippet}
@@ -646,7 +660,7 @@
 {/if}
 
 {#if newCollectionOpen}
-  <NewCollectionDialog busy={creatingProject} oncreate={handleCreateProject} onclose={() => (newCollectionOpen = false)} />
+  <NewCollectionDialog busy={creatingProject} problem={collectionProblem} oncreate={handleCreateProject} onclose={() => (newCollectionOpen = false)} />
 {/if}
 
 {#if detailsDocument}

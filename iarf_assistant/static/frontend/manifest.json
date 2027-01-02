@@ -136,7 +136,7 @@
     ]
   },
   "src/main.ts": {
-    "file": "assets/core-CTIjXkO8.js",
+    "file": "assets/core-B4rYvN9v.js",
     "name": "main",
     "src": "src/main.ts",
     "isEntry": true,
@@ -200,7 +200,7 @@
     ]
   },
   "src/routes/ChatPage.svelte": {
-    "file": "assets/ChatPage-DymuP89Z.js",
+    "file": "assets/ChatPage-DsAN9KLC.js",
     "name": "ChatPage",
     "src": "src/routes/ChatPage.svelte",
     "isDynamicEntry": true,
@@ -213,7 +213,7 @@
       "src/components/context/ContextInspector.svelte"
     ],
     "css": [
-      "assets/core-DxXgbjXi.css"
+      "assets/core-B4DGoN6L.css"
     ]
   },
   "src/routes/DocumentsHomePage.svelte": {
@@ -302,7 +302,7 @@
     ]
   },
   "src/routes/SettingsPage.svelte": {
-    "file": "assets/SettingsPage-Tyg9sb3G.js",
+    "file": "assets/SettingsPage-C4d5Q2kD.js",
     "name": "SettingsPage",
     "src": "src/routes/SettingsPage.svelte",
     "isDynamicEntry": true,
@@ -373,7 +373,7 @@
     ]
   },
   "src/routes/settings/AgentSettingsPage.svelte": {
-    "file": "assets/AgentSettingsPage-CnonCSE9.js",
+    "file": "assets/AgentSettingsPage-B9SlOmH6.js",
     "name": "AgentSettingsPage",
     "src": "src/routes/settings/AgentSettingsPage.svelte",
     "isDynamicEntry": true,
@@ -397,7 +397,7 @@
     ]
   },
   "src/routes/settings/CredentialSharingPage.svelte": {
-    "file": "assets/CredentialSharingPage-Bs97Bi5x.js",
+    "file": "assets/CredentialSharingPage-BMcbfUQa.js",
     "name": "CredentialSharingPage",
     "src": "src/routes/settings/CredentialSharingPage.svelte",
     "isDynamicEntry": true,
@@ -422,7 +422,7 @@
     ]
   },
   "src/routes/settings/ModelSettingsPage.svelte": {
-    "file": "assets/ModelSettingsPage-CUxuPBrC.js",
+    "file": "assets/ModelSettingsPage-dSNRmocx.js",
     "name": "ModelSettingsPage",
     "src": "src/routes/settings/ModelSettingsPage.svelte",
     "isDynamicEntry": true,

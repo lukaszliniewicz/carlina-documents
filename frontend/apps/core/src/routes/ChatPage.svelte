@@ -1553,7 +1553,7 @@
 <style>
   .chat-workspace {
     position: relative;
-    height: calc(100vh - var(--shell-header-height));
+    height: 100%;
     min-height: 32rem;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1832,12 +1832,6 @@
     .chat-heading__identity p,
     .chat-heading__actions > button span {
       display: none;
-    }
-  }
-
-  @media (max-width: 64rem) {
-    .chat-workspace {
-      height: calc(100vh - var(--shell-header-height) - 3.75rem);
     }
   }
 </style>

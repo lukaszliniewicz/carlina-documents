@@ -367,11 +367,8 @@ class _Fb2Renderer:
             name = _local_name(element.tag)
             body_kind = inherited_body
             if name == "body":
-                if (_attribute(element, "name") or "").casefold() in _NOTE_BODY_NAMES or any(
-                    (_attribute(section, "id") or "").strip() in note_links
-                    for section in element.iter()
-                    if _local_name(section.tag) == "section"
-                ):
+                named = (_attribute(element, "name") or "").casefold()
+                if named in _NOTE_BODY_NAMES or self._holds_notes(element, note_links):
                     self.note_bodies.add(element)
                 body_kind = "notes" if element in self.note_bodies else "main"
             identifier = (_attribute(element, "id") or "").strip()
@@ -715,6 +712,26 @@ class _Fb2Renderer:
             content.append(_escape_text(child.tail))
         tag = "section"
         return f"<{tag}{_attrs(attributes)}>{''.join(content)}</{tag}>"
+
+    def _holds_notes(self, body: Element, note_links: set[str]) -> bool:
+        """Whether a body without a telling name consists of notes."""
+
+        # The first body is the text, even if it ends with a section of notes.
+        if body is next(
+            item for item in self.root.iter() if _local_name(item.tag) == "body"
+        ):
+            return False
+        parts = [child for child in body if _local_name(child.tag) == "section"]
+        cited = [
+            part
+            for part in parts
+            if any(
+                (_attribute(section, "id") or "").strip() in note_links
+                for section in part.iter()
+                if _local_name(section.tag) == "section"
+            )
+        ]
+        return bool(cited) and len(cited) * 2 >= len(parts)
 
     def _repeats_mark(self, section: Element, title: str) -> bool:
         mark = _bare_mark(title)

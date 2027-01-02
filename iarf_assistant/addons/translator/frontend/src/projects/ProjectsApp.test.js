@@ -67,10 +67,14 @@ describe("ProjectsApp", () => {
     const agent = await view.findByRole("radio", { name: /My AI agent/ });
     expect(agent.checked).toBe(false);
     await fireEvent.click(agent);
+    const source = view.getByRole("combobox", { name: /Source type/i });
+    await fireEvent.change(source, { target: { value: "subtitle_studio" } });
 
     showModels(json([{ id: "provider/reader-pro", name: "Reader" }]));
+    await vi.waitFor(() => expect(view.container.textContent).toContain("Reader"));
+    await fireEvent.change(source, { target: { value: "document" } });
     await waitFor(() => expect(view.getByRole("radio", { name: /A model/ }).disabled).toBe(false));
-    expect(agent.checked).toBe(true);
+    expect(view.getByRole("radio", { name: /My AI agent/ }).checked).toBe(true);
   });
 
   it("goes on looking for new translations while one is being made, and after a failure", async () => {
@@ -117,5 +121,7 @@ describe("ProjectsApp", () => {
     expect(view.queryByRole("heading", { name: "River" })).toBeNull();
     await fireEvent.click(view.getByRole("button", { name: "Copy message for your agent" }));
     expect(writeText.mock.calls[0][0]).toContain("project_id 7");
+    expect(writeText.mock.calls[0][0]).toContain("carlina_job_list");
+    expect(writeText.mock.calls[0][0]).not.toContain("carlina_translator_start");
   });
 });
