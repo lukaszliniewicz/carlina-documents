@@ -2,20 +2,16 @@
   import {
     addonApplicationEnabled,
     shouldUseClientNavigation,
-    type FrontendApiClient,
     type FrontendBootstrap,
   } from "@carlina/sdk";
-  import { Badge, Button, Icon, PageHeader } from "@carlina/ui";
-  import McpConnectionPanel from "../components/McpConnectionPanel.svelte";
+  import { Badge, Icon, PageHeader } from "@carlina/ui";
 
   interface Props {
     bootstrap: Pick<FrontendBootstrap, "addons" | "feature_flags"> & Partial<Pick<FrontendBootstrap, "user">>;
-    api?: FrontendApiClient;
     navigate: (href: string, clientRoute?: boolean) => unknown;
   }
 
-  let { bootstrap, navigate, api }: Props = $props();
-  let mcpSetupOpen = $state(false);
+  let { bootstrap, navigate }: Props = $props();
   const workflows = $derived([
     {
       id: "doc_processor", title: "Extract and review", action: "Open extraction",
@@ -80,32 +76,25 @@
     {/each}
   </section>
 
-  <section class="model-options" aria-label="Model connections">
+  <section class="model-options" aria-label="Who does the work">
     <div>
-      <h2>Model connections</h2>
-      <p>Connect an API provider for direct extraction and translation, or connect your AI client through MCP to run passive jobs.</p>
+      <h2>Who reads and translates</h2>
+      <p>An AI agent such as Claude Code, Codex or OpenCode can do it with its own model, or you connect a model provider and Carlina does it.</p>
     </div>
     <div class="model-actions">
+      <a href="/settings/agents" onclick={(event) => open("/settings/agents", event)}>
+        Connect an AI agent <Icon name="arrow-up-right" size={16} />
+      </a>
       <a href="/settings/models" onclick={(event) => open("/settings/models", event)}>
         Open model settings <Icon name="arrow-up-right" size={16} />
       </a>
-      <Button variant="outline" aria-expanded={mcpSetupOpen} aria-controls="mcp-setup" onclick={() => { mcpSetupOpen = !mcpSetupOpen; }}>Connect AI client</Button>
     </div>
   </section>
-  {#if mcpSetupOpen}
-    <section id="mcp-setup" class="mcp-setup" aria-label="Connect an AI client">
-      {#if api && bootstrap.user?.is_admin}
-        <McpConnectionPanel {api} />
-      {:else}
-        <p>An administrator can create an MCP connection for this account.</p>
-      {/if}
-    </section>
-  {/if}
 </div>
 
 <style>
   .documents-home { min-width: 0; padding-block-start: clamp(2rem, 4vw, 3.5rem); }
-  .documents-heading, .workflow-grid, .model-options, .setup-notice, .mcp-setup {
+  .documents-heading, .workflow-grid, .model-options, .setup-notice {
     width: min(100% - 2 * clamp(1rem, 4vw, 3.5rem), 76rem);
     margin-inline: auto;
   }
@@ -129,7 +118,6 @@
   .model-options { border-block-start: 1px solid var(--color-rule); padding-block: 1rem 2.5rem; }
   .model-options h2 { font-size: 1.15rem; }
   .model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
-  .mcp-setup { padding-block-end: 2.5rem; }
   @media (max-width: 42rem) {
     .setup-notice, .model-options { align-items: flex-start; flex-direction: column; }
   }

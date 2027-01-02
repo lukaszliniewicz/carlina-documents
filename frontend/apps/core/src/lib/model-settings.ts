@@ -9,6 +9,7 @@ import type {
 
 export type SettingsSection =
   | "profile"
+  | "agents"
   | "guidance"
   | "policy"
   | "models"
@@ -75,6 +76,7 @@ export function settingsSectionFromRoute(route: string): SettingsSection {
     /\/+$/,
     "",
   );
+  if (pathname.startsWith("/settings/agents")) return "agents";
   if (pathname.startsWith("/settings/guidance")) return "guidance";
   if (pathname.startsWith("/settings/policy")) return "policy";
   if (pathname.startsWith("/settings/routing")) return "routing";

@@ -131,14 +131,16 @@ When preparation succeeds, it prints `Pinned SaT model is ready`. To verify the
 files later without downloading them, add `--check`. Sentence splitting then
 runs locally and needs no model API key.
 
-For passive work, sign in as an administrator and select **Connect AI client**
-on the home page. The panel shows the URL of the running listener. Give the
+For passive work, sign in as an administrator and open **Settings → AI agents**.
+The page shows the address of the running listener. Choose your agent, give the
 connection a name, and optionally authorise an existing source folder on this
-computer. Without a folder, the client can work with documents that are already
-imported into the account. Copy the URL and the one-time bearer token into a
-client that supports MCP over HTTP. Save the token before you close the panel,
-because Carlina stores only its digest. The same panel lists and revokes this
-account's connections.
+computer. Without a folder, the agent can work with documents that are already
+imported into the account. You then get the command or configuration for Claude
+Code, Codex or OpenCode with its key, or the address and header for another client
+that supports MCP over HTTP. Copy it before you leave the page, because Carlina
+stores only the digest of the key. The page tells you when the agent has called for
+the first time, and lists this account's connections with their last use. Claude
+Desktop cannot send a key to a local address and therefore needs a bridge.
 
 Each connection has document, translation and passive-work scopes. Imports must
 stay inside its authorised folders. Ask the client to import and extract a small

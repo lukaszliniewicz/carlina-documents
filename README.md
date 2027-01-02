@@ -121,9 +121,9 @@ preview; feedback and reproducible bug reports are welcome in
    follow the [setup instructions](docs/documents-application.md#packaged-downloads).
    The three tools are prepared automatically; dependency downloads can take a
    few minutes. Reopening setup lets you finish an interrupted preparation.
-2. **Choose how to use AI.** Configure a model connection in Settings, or select
-   **Connect AI client** on the home page. For MCP, copy the displayed URL and
-   private bearer token into your client's MCP configuration. Keep the token
+2. **Choose how to use AI.** Connect an AI agent under **Settings → AI agents**,
+   which gives you the command for Claude Code, Codex or OpenCode, or set up a
+   model connection under **Settings → Models**. Keep the agent's key
    private. You can also review and edit documents manually in the browser.
 3. **Try a few representative pages first.** Import a document. For PDFs, use
    page selection and cropping where needed, then run extraction. Preview the
@@ -199,8 +199,8 @@ start opens the application in your browser. Keep the same terminal open for
 later commands, and use different ports if these are already taken. The dedicated
 data folder keeps this checkout separate from any existing installation.
 
-Configure a model connection in Settings, or choose **Connect AI client** on the
-home page to use MCP. Follow the
+Set up a model connection under **Settings → Models**, or connect an AI agent
+under **Settings → AI agents**. Follow the
 [model preparation step](docs/documents-application.md#prepare-sentence-segmentation)
 before sentence splitting or aligned sentence translation.
 

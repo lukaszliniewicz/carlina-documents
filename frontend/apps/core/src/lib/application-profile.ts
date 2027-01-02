@@ -61,8 +61,15 @@ export function frontendSettingsRoute(
   bootstrap: FrontendBootstrap,
   route: string,
 ): string | null {
-  if (frontendApplication(bootstrap).profile !== "documents") return null;
-  const path = new URL(route, "https://carlina.local").pathname;
+  const url = new URL(route, "https://carlina.local");
+  const path = url.pathname.replace(/\/+$/, "");
+  // Only Documents manages its agents here; the Workbench has other ways.
+  if (frontendApplication(bootstrap).profile !== "documents") {
+    return path === "/settings/agents" ? "/settings" : null;
+  }
+  if (path === "/settings" && !url.search) {
+    return bootstrap.user.is_admin ? "/settings/agents" : null;
+  }
   return ["guidance", "policy", "administration"].some(
     (section) => path === `/settings/${section}`
       || path.startsWith(`/settings/${section}/`),

@@ -36,6 +36,7 @@
     () => Promise<SettingsSectionModule>
   > = {
     profile: () => import("./ProfilePage.svelte"),
+    agents: () => import("./settings/AgentSettingsPage.svelte"),
     guidance: () => import("./settings/GuidanceSettingsPage.svelte"),
     policy: () => import("./settings/AssistantPolicyPage.svelte"),
     models: () => import("./settings/ModelSettingsPage.svelte"),
@@ -47,6 +48,7 @@
 
   const sectionLabels: Record<SettingsSection, string> = {
     profile: "profile",
+    agents: "AI agents",
     guidance: "guidance",
     policy: "assistant policy",
     models: "model settings",

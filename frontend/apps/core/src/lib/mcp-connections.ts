@@ -63,3 +63,38 @@ export function revokeMcpConnection(
     cache: "no-store",
   });
 }
+
+export interface McpClient {
+  id: string;
+  label: string;
+  /** What to do with the setup text; none for a client without one. */
+  instruction?: string;
+  setup?: (url: string, token: string) => string;
+}
+
+// Checked against the clients' documentation and their own help in January 2027.
+// Claude Desktop is missing because it cannot send a key to a local address.
+export const MCP_CLIENTS: McpClient[] = [
+  {
+    id: "claude-code",
+    label: "Claude Code",
+    instruction: "Run this in a terminal:",
+    setup: (url, token) =>
+      `claude mcp add --transport http --scope user carlina ${url} --header "Authorization: Bearer ${token}"`,
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    instruction: "Add this to the file ~/.codex/config.toml and start Codex again:",
+    setup: (url, token) =>
+      `[mcp_servers.carlina]\nurl = "${url}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`,
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    instruction: "Run this in a terminal:",
+    setup: (url, token) =>
+      `opencode mcp add carlina --global --url ${url} --header "Authorization=Bearer ${token}"`,
+  },
+  { id: "other", label: "Another client" },
+];

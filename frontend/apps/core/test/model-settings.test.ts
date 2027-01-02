@@ -139,6 +139,8 @@ function model(
 
 test("maps stable nested settings routes to their focused section", () => {
   assert.equal(settingsSectionFromRoute("/settings"), "profile");
+  assert.equal(settingsSectionFromRoute("/settings/profile"), "profile");
+  assert.equal(settingsSectionFromRoute("/settings/agents"), "agents");
   assert.equal(settingsSectionFromRoute("/settings/guidance"), "guidance");
   assert.equal(settingsSectionFromRoute("/settings/policy"), "policy");
   assert.equal(settingsSectionFromRoute("/settings/models?provider=2"), "models");

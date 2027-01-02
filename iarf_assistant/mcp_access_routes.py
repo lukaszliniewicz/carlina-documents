@@ -32,6 +32,10 @@ MCP_DOCUMENT_SCOPES = (
     "mcp.work",
 )
 _VALIDATION_ERROR = "Check the connection label and import folders."
+# The messages say what is wrong with the folder and never repeat its path.
+_FOLDER_RELATIVE = "Give the full path of the source folder, from the root or drive."
+_FOLDER_MISSING = "This source folder was not found on this computer."
+_FOLDER_IS_FILE = "The source path is a file. Give the folder that contains it."
 
 mcp_access_blueprint = Blueprint("mcp_access_api", __name__)
 
@@ -130,8 +134,13 @@ def create_mcp_access() -> Response | tuple[Response, int]:
         submitted_roots.append(root)
 
     try:
+        if any(
+            root.strip() and not Path(root).expanduser().is_absolute()
+            for root in submitted_roots
+        ):
+            return _error(_FOLDER_RELATIVE, 400)
         normalized_roots = normalize_allowed_roots(submitted_roots)
-    except UnicodeEncodeError:
+    except RuntimeError, UnicodeEncodeError:
         return _error(_VALIDATION_ERROR, 400)
     except McpError as exc:
         return _error(_VALIDATION_ERROR, exc.status_code)
@@ -140,8 +149,10 @@ def create_mcp_access() -> Response | tuple[Response, int]:
     for candidate in normalized_roots:
         path = Path(candidate)
         try:
-            if not path.is_absolute() or not path.is_dir():
-                return _error(_VALIDATION_ERROR, 400)
+            if not path.exists():
+                return _error(_FOLDER_MISSING, 400)
+            if not path.is_dir():
+                return _error(_FOLDER_IS_FILE, 400)
             canonical = path.resolve(strict=True)
         except OSError, RuntimeError, ValueError:
             return _error(_VALIDATION_ERROR, 400)

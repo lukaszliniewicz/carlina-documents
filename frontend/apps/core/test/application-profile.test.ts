@@ -76,6 +76,8 @@ test("earlier API v1 bootstraps retain Workbench navigation and branding", () =>
   assert.equal(frontendChatEnabled(bootstrap), true);
   assert.ok(frontendClientPaths(bootstrap).includes("/runtime/processes"));
   assert.equal(frontendSettingsRoute(bootstrap, "/settings/policy"), null);
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings"), null);
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings/agents"), "/settings");
 });
 
 test("Documents bookmarks resolve unsupported settings to usable model settings", () => {
@@ -84,7 +86,17 @@ test("Documents bookmarks resolve unsupported settings to usable model settings"
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}?view=old`), "/settings/models");
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}/nested`), "/settings/models");
   }
-  for (const section of ["models", "routing", "sharing", "addons"]) {
+  for (const section of ["agents", "profile", "models", "routing", "sharing", "addons"]) {
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}`), null);
   }
+});
+
+test("Settings open with the AI agents for an administrator of Documents", () => {
+  const bootstrap = documents();
+  bootstrap.user.is_admin = true;
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings"), "/settings/agents");
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings/"), "/settings/agents");
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings?oauth_status=success"), null);
+  bootstrap.user.is_admin = false;
+  assert.equal(frontendSettingsRoute(bootstrap, "/settings"), null);
 });

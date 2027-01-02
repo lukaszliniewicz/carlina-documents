@@ -195,7 +195,7 @@
   <div class="sidebar-footer">
     <a
       class="identity"
-      href="/settings"
+      href="/settings/profile"
       title={collapsed ? user.display_name : undefined}
     >
       <span class="identity__mark">{initials}</span>

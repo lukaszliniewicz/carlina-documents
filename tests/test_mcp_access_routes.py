@@ -280,11 +280,11 @@ def test_creation_rejects_hostile_or_unexpected_fields(
 
 
 @pytest.mark.parametrize(
-    "root_factory",
+    ("root_factory", "said"),
     [
-        lambda tmp_path: "relative-folder",
-        lambda tmp_path: str(tmp_path / "missing-folder"),
-        lambda tmp_path: str(tmp_path / "not-a-folder.txt"),
+        (lambda tmp_path: "relative-folder", "full path"),
+        (lambda tmp_path: str(tmp_path / "missing-folder"), "not found"),
+        (lambda tmp_path: str(tmp_path / "not-a-folder.txt"), "is a file"),
     ],
     ids=["relative", "missing", "file"],
 )
@@ -293,6 +293,7 @@ def test_invalid_import_roots_are_refused_without_echo_or_key(
     ready_gateway,
     tmp_path: Path,
     root_factory: Callable[[Path], str],
+    said: str,
 ) -> None:
     file_path = tmp_path / "not-a-folder.txt"
     file_path.write_text("synthetic", encoding="utf-8")
@@ -307,7 +308,7 @@ def test_invalid_import_roots_are_refused_without_echo_or_key(
     )
 
     assert response.status_code == 400
-    assert response.json == {"error": "Check the connection label and import folders."}
+    assert said in response.json["error"]
     assert invalid_root not in response.get_data(as_text=True)
     _assert_private_api_headers(response)
     with access_app.app_context():

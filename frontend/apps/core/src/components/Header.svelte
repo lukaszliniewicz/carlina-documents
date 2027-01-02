@@ -111,7 +111,7 @@
     {#if notificationsEnabled}
       <IconButton icon="bell" label="Open notifications" onclick={onnotifications} />
     {/if}
-    <a class="avatar" href="/settings" aria-label={`${initials}: open profile for ${user.display_name}`} title={user.display_name}>
+    <a class="avatar" href="/settings/profile" aria-label={`${initials}: open profile for ${user.display_name}`} title={user.display_name}>
       {initials}
     </a>
   </div>
