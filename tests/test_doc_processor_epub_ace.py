@@ -374,7 +374,9 @@ def test_validate_epub_file_skips_ace_after_epubcheck_failure(monkeypatch):
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("ran Ace")),
     )
 
-    result = epub_validation.validate_epub_file("book.epub", config={})
+    result = epub_validation.validate_epub_file(
+        "book.epub", config={"EPUBCHECK_REQUIRED": True}
+    )
 
     assert result.passed is False
     assert result.message == "EPUBCheck failed."
@@ -383,6 +385,50 @@ def test_validate_epub_file_skips_ace_after_epubcheck_failure(monkeypatch):
     assert result.ace == "not_run"
     assert result.ace_version is None
     assert result.ace_findings is False
+
+
+def test_a_checker_that_only_happens_to_be_installed_does_not_block(monkeypatch):
+    for name in ("EPUBCHECK_EXECUTABLE", "EPUBCHECK_JAR", "EPUBCHECK_REQUIRED"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        epub_validation, "validate_epub_structure", lambda _path: (True, None)
+    )
+    monkeypatch.setattr(
+        epub_validation,
+        "run_official_epubcheck",
+        lambda *_args, **_kwargs: epub_validation.EpubValidationResult(
+            False, "aria-labelledby", "failed", "5.4.0"
+        ),
+    )
+    monkeypatch.setattr(
+        epub_validation,
+        "run_ace",
+        lambda *_args, **_kwargs: epub_validation.EpubValidationResult(
+            True, None, "not_run"
+        ),
+    )
+
+    result = epub_validation.validate_epub_file("book.epub", config={})
+
+    assert (result.passed, result.epubcheck, result.version) == (
+        True,
+        "failed",
+        "5.4.0",
+    )
+    assert result.message == "aria-labelledby"
+
+    monkeypatch.setattr(
+        epub_validation,
+        "run_ace",
+        lambda *_args, **_kwargs: epub_validation.EpubValidationResult(
+            False, "No alternative text.", "not_run", ace="failed"
+        ),
+    )
+    stopped = epub_validation.validate_epub_file(
+        "book.epub", config={"ACE_REQUIRED": True}
+    )
+    assert (stopped.passed, stopped.message) == (False, "No alternative text.")
+    assert not stopped.rejected_by_epubcheck
 
 
 def test_validate_epub_file_merges_ace_after_epubcheck_not_run(monkeypatch):

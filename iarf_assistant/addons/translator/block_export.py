@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -202,6 +203,15 @@ class BlockExportError(ValueError):
             code = "block-export-invalid"
         self.code = code
         super().__init__(code)
+
+
+def translation_publication_id(
+    project_id: object, language: object, layout: str = "none"
+) -> str:
+    """The same for every export of one translation in one layout."""
+
+    seed = f"carlina:translation:{project_id}:{language}:{layout}"
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, seed)}"
 
 
 def normalize_epub_review_hash(value: object) -> str:
@@ -718,6 +728,12 @@ def build_semantic_export_request(
             resource for resource in resources if resource.ref in remaining_refs
         )
         metadata.pop("cover_image_id", None)
+    if export_format == "epub" and (
+        project_id := getattr(source_plan_record, "project_id", None)
+    ):
+        metadata["publication-id"] = translation_publication_id(
+            project_id, target_language, bilingual_layout
+        )
     if bilingual_layout != "none":
         metadata["bilingual-layout"] = bilingual_layout
         metadata["source-language"] = source_language
@@ -799,7 +815,7 @@ def build_semantic_export_request(
             epub_image_mode=epub_image_mode,
         )
     except SemanticExportContractError as exc:
-        raise BlockExportError("semantic-export-invalid") from exc
+        raise BlockExportError(exc.code) from exc
 
 
 __all__ = [

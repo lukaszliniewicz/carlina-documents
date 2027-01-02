@@ -790,7 +790,7 @@ def test_heading_citations_stay_live_while_labels_and_subheadings_remain_exact(
         "".join(sup.itertext()) for sup in heading.findall("xhtml:sup", XHTML_NS)
     ] == ["2", "450"]
     assert (
-        chapter_root.find("xhtml:head/xhtml:title", XHTML_NS).text == "A 2 perspective"
+        chapter_root.find("xhtml:head/xhtml:title", XHTML_NS).text == "A2 perspective"
     )
     toc = _nav(path).find(".//xhtml:nav[@epub:type='toc']", XHTML_NS)
     labels = {
@@ -798,7 +798,7 @@ def test_heading_citations_stay_live_while_labels_and_subheadings_remain_exact(
         for link in toc.findall(".//xhtml:a", XHTML_NS)
     }
     assert {key: labels[key] for key in ("chapter", "first-topic", "second-topic")} == {
-        "chapter": "A 2 perspective",
+        "chapter": "A2 perspective",
         "first-topic": "First topic",
         "second-topic": "Second topic",
     }
@@ -821,7 +821,7 @@ def test_heading_citations_stay_live_while_labels_and_subheadings_remain_exact(
         for link in legacy_toc.findall(".//xhtml:a", XHTML_NS)
         if str(link.get("href")).endswith("#chapter")
     )
-    assert legacy_chapter_label == "A 2 perspective 450"
+    assert legacy_chapter_label == "A2 perspective 450"
 
 
 def test_global_restarted_notes_keep_order_labels_ids_citations_and_all_backlinks(

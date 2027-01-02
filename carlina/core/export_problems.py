@@ -106,9 +106,18 @@ _ADVICE = {
     ),
     # Programs that make the files.
     "docx-not-made": "The Word file could not be made from this document." + _EDIT,
+    "semantic-export-resources": (
+        "The document has more pictures than one export can hold. Split it into "
+        "smaller projects, then export each."
+    ),
     "epub-not-valid": (
         "The finished EPUB did not pass its check. Run the EPUB preflight, which "
         "lists what to correct."
+    ),
+    "epubcheck-rejected": (
+        "EPUBCheck, which this installation requires, rejected the finished book. "
+        "Its report is in the application log. Use version 5.3.0, because 5.4.0 "
+        "rejects valid headings of the contents list."
     ),
     "export-unavailable": "This installation cannot make files of that format.",
     "pdf-not-made": "The PDF file could not be made from this document." + _EDIT,
@@ -133,6 +142,7 @@ _SAME_AS = {
     "semantic-export-docx-conversion-failed": "docx-not-made",
     "semantic-export-docx-unavailable": "export-unavailable",
     "semantic-export-epub-validation-failed": "epub-not-valid",
+    "semantic-export-epubcheck-failed": "epubcheck-rejected",
     "semantic-export-html-resource-media": "image-unsupported",
     "semantic-export-pdf-conversion-failed": "pdf-not-made",
     "semantic-export-pdf-unavailable": "export-unavailable",

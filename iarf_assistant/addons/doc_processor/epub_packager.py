@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import mimetypes
@@ -65,12 +66,14 @@ from .epub_quality import (
     publication_language,
 )
 from .epub_structure import (
+    SEPARATING_TAGS,
     EpubStructure,
     apply_epub_structure,
     assign_review_anchors,
     epub_label_language,
     epub_labels,
     is_cover_image,
+    label_text,
     project_selected_cover,
     publication_heading_text,
 )
@@ -152,6 +155,8 @@ ALLOWED_EXTRA_MEDIA_TYPES = CORE_IMAGE_MEDIA_TYPES | {
     "font/ttf",
 }
 MAX_CONTENT_DOCUMENT_BYTES = 250_000
+# Characters that XML 1.0 cannot hold, such as a form feed from a mis-escaped "\frac".
+_XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 JPEG_QUALITY = 85
 WEBP_QUALITY = 84
 JPEG_MODE_QUALITY = 90
@@ -330,6 +335,32 @@ def _describe_lost_image(soup: BeautifulSoup, image: Tag) -> None:
         stand_in["id"] = image["id"]
     stand_in.string = alt
     image.replace_with(stand_in)
+
+
+def _eight_bit(image: Image.Image, media_type: str) -> Image.Image | None:
+    """Scale deep greyscale to 8 bits; Pillow's convert() clips it to white.
+
+    Returns None when the value range is unknown or transparency would be lost.
+    """
+
+    mode = image.mode
+    if mode not in {"I", "F"} and not mode.startswith("I;16"):
+        return image
+    if "transparency" in image.info or (
+        not mode.startswith("I;16") and media_type != "image/png"
+    ):
+        return None
+    return image.convert("I").point(lambda value: value * (1 / 256)).convert("L")
+
+
+def _keep_deep_image(
+    data: bytes, filename: str, media_type: str
+) -> tuple[bytes, str, str]:
+    if media_type in CORE_IMAGE_MEDIA_TYPES:
+        return data, filename, media_type
+    raise ExportContentError(
+        "image-not-convertible", "A deep greyscale image cannot be converted safely."
+    )
 
 
 class EPUBPackager:
@@ -768,7 +799,10 @@ class EPUBPackager:
                         )
 
                 opened.load()
-                image = ImageOps.exif_transpose(opened)
+                eight_bit = _eight_bit(opened, media_type)
+                if eight_bit is None:
+                    return _keep_deep_image(data, filename, media_type)
+                image = ImageOps.exif_transpose(eight_bit)
                 has_transparency = self._jpeg_mode_has_transparency(image)
                 if has_transparency:
                     if media_type in {"image/png", "image/gif"}:
@@ -843,6 +877,10 @@ class EPUBPackager:
             with Image.open(io.BytesIO(data)) as image:
                 if not getattr(image, "is_animated", False):
                     image.load()
+                    eight_bit = _eight_bit(image, media_type)
+                    if eight_bit is None:
+                        return _keep_deep_image(data, filename, media_type)
+                    image = eight_bit
                 if self.image_mode == "webp":
                     return (
                         self._encode_webp(image, filename),
@@ -903,9 +941,12 @@ class EPUBPackager:
                 if media_type == "image/jpeg" and max(opened.size) <= max_edge:
                     return data, filename, media_type
                 opened.load()
-                if media_type == "image/png" and self._image_is_low_color(opened):
+                eight_bit = _eight_bit(opened, media_type)
+                if eight_bit is None or (
+                    media_type == "image/png" and self._image_is_low_color(eight_bit)
+                ):
                     return data, filename, media_type
-                image = ImageOps.exif_transpose(opened).convert("RGB")
+                image = ImageOps.exif_transpose(eight_bit).convert("RGB")
                 resized = max(image.size) > max_edge
                 image.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
                 output = io.BytesIO()
@@ -1093,7 +1134,6 @@ class EPUBPackager:
                 else "ltr"
             )
             assign_review_anchors(soup)
-        add_ruby_fallback_brackets(soup)
         self._document_root_attrs = _safe_wrapper_attrs(soup.find("html"))
         self._document_body_attrs = _safe_wrapper_attrs(soup.find("body"))
         self._content_root_attrs = _safe_wrapper_attrs(soup.find("main"))
@@ -1115,6 +1155,13 @@ class EPUBPackager:
 
         self._apply_cover(soup)
         active_options = apply_front_matter(soup, self.metadata, self.options)
+        # After the reviewed choices: their witnesses hash the markup without these.
+        add_ruby_fallback_brackets(soup)
+        if self._publishing_v2 and not soup.select_one('[epub\\:type~="cover"]'):
+            # Its own page, as for a chosen cover.
+            figure = soup.find("figure", class_="cover")
+            if figure is not None and figure.find("img") is not None:
+                figure["epub:type"] = "cover"
 
         source_is_pdf = (
             str(getattr(self.document, "file_path", "") or "").lower().endswith(".pdf")
@@ -1155,6 +1202,16 @@ class EPUBPackager:
                 ):
                     del tag.attrs[attr_name]
 
+            # Allowed in stored HTML, invalid in XHTML5.
+            if tag.name == "table" and tag.has_attr("summary"):
+                summary = str(tag.attrs.pop("summary")).strip()
+                if summary and not tag.find("caption", recursive=False):
+                    tag.attrs.setdefault("aria-label", summary)
+            if tag.name == "td":
+                tag.attrs.pop("abbr", None)
+            if tag.name == "li" and (tag.parent is None or tag.parent.name != "ol"):
+                tag.attrs.pop("value", None)
+
             if tag.name == "a":
                 href = str(tag.get("href") or "").strip()
                 if href.lower().startswith(("javascript:", "vbscript:", "data:")):
@@ -1185,30 +1242,11 @@ class EPUBPackager:
                     (item for item in self.resources if item["href"] == tag["src"]),
                     None,
                 )
-                cover_hint = str(self.metadata.get("cover_image_id") or "").strip()
-                cover_candidates = {
-                    str(tag.get("id") or ""),
-                    source,
-                    Path(urlparse(source).path).name,
-                    Path(urlparse(source).path).stem,
-                }
-                explicit_cover = (
-                    "cover" in (tag.get("class") or [])
-                    or str(tag.get("role") or "").lower() == "doc-cover"
-                    or "cover" in str(tag.get("epub:type") or "").split()
-                )
                 has_cover = any(
                     "cover-image" in str(item.get("properties") or "").split()
                     for item in self.resources
                 )
-                if (
-                    resource
-                    and not has_cover
-                    and (
-                        explicit_cover
-                        or (cover_hint and cover_hint in cover_candidates)
-                    )
-                ):
+                if resource and is_cover and not has_cover:
                     resource["properties"] = "cover-image"
 
         merged_captions = merge_figure_captions(soup) if self.options else []
@@ -1274,6 +1312,8 @@ class EPUBPackager:
                 "image-source-missing", identifier, severity="warning"
             )
         self._normalize_ids(soup)
+        if self.options:
+            self._report_control_characters(soup)
         if not self.options:
             place_chapter_notes(soup, self.metadata)
         normalize_export_note_roles(soup)
@@ -1324,6 +1364,28 @@ class EPUBPackager:
                 for image in soup.find_all("img")
             )
         return soup
+
+    def _report_control_characters(self, soup: BeautifulSoup) -> None:
+        """Say where characters are left out of the written files."""
+        found: list = [
+            text for text in soup.find_all(string=True) if _XML_ILLEGAL.search(text)
+        ]
+        found.extend(
+            tag
+            for tag in soup.find_all(True)
+            if any(_XML_ILLEGAL.search(str(value)) for value in tag.attrs.values())
+        )
+        for node in found:
+            anchor = (
+                node
+                if isinstance(node, Tag) and node.get("id")
+                else node.find_previous(id=True)
+            )
+            self._structure.issue(
+                "control-characters-removed",
+                str(anchor.get("id")) if isinstance(anchor, Tag) else "",
+                severity="warning",
+            )
 
     def _normalize_ids(self, soup: BeautifulSoup) -> None:
         seen_original: set[str] = set()
@@ -1479,18 +1541,135 @@ class EPUBPackager:
                         attrs={"id": str(main["id"]), "class": "epub-wrapper-anchor"},
                     ),
                 )
-            return [
-                child
-                for child in main.contents
-                if not isinstance(child, NavigableString) or str(child).strip()
-            ]
+            return self._open_wrappers(
+                soup,
+                [
+                    child
+                    for child in main.contents
+                    if not isinstance(child, NavigableString) or str(child).strip()
+                ],
+            )
 
         self._content_root_attrs = {}
         for main in soup.find_all("main"):
             # The XHTML serializer supplies the document's outer <main>.
             # Retained source wrappers therefore need a neutral element.
             main.name = "div"
-        return meaningful
+        return self._open_wrappers(soup, meaningful)
+
+    @staticmethod
+    def _is_neutral_wrapper(node) -> bool:
+        """A grouping element without meaning of its own, safe to repeat."""
+        return (
+            isinstance(node, Tag)
+            and node.name in {"section", "article", "div"}
+            and not any(
+                node.has_attr(name)
+                for name in (
+                    "role",
+                    "epub:type",
+                    "data-epub-role",
+                    "aria-label",
+                    "aria-labelledby",
+                    "aria-describedby",
+                )
+            )
+            and not note_tokens(node, "class")
+            & {"image-description-v1", "mermaid-labels", "cover"}
+        )
+
+    @staticmethod
+    def _is_chapter_boundary(tag: Tag) -> bool:
+        return tag.has_attr("data-epub-break") or tag.get("data-epub-role") in {
+            "introduction",
+            "part",
+            "chapter",
+            "appendix",
+            "bodymatter",
+        }
+
+    @staticmethod
+    def _is_layout_space(node) -> bool:
+        """White space beside a block. Between words it separates them."""
+        return (
+            isinstance(node, NavigableString)
+            and not str(node).strip()
+            and any(
+                beside is None
+                or (isinstance(beside, Tag) and beside.name in SEPARATING_TAGS)
+                for beside in (node.previous_sibling, node.next_sibling)
+            )
+        )
+
+    def _open_wrappers(self, soup: BeautifulSoup, blocks: list) -> list:
+        """Repeat a wrapper around each file's share, so chapters inside it split."""
+        if not self._publishing_v2:
+            return blocks
+        result: list = []
+        for block in blocks:
+            if not (
+                self._is_neutral_wrapper(block)
+                and (
+                    len(str(block).encode("utf-8")) > MAX_CONTENT_DOCUMENT_BYTES
+                    or block.find(self._is_chapter_boundary)
+                )
+            ):
+                result.append(block)
+                continue
+            parts = self._partition_blocks(
+                self._open_wrappers(
+                    soup,
+                    [
+                        child
+                        for child in block.contents
+                        if not isinstance(child, Comment)
+                        and not self._is_layout_space(child)
+                    ],
+                )
+            )
+            if len(parts) < 2:
+                result.append(block)
+                continue
+            attrs = dict(block.attrs)
+            for part in parts:
+                wrapper = soup.new_tag(block.name, attrs=attrs)
+                # Copies: the quality report still reads the original tree.
+                wrapper.extend([copy.copy(node) for node in part])
+                result.append(wrapper)
+                # The address stays on the first part, so links still resolve.
+                attrs = {key: value for key, value in attrs.items() if key != "id"}
+        return result
+
+    def _starts_section(self, block) -> bool:
+        if not isinstance(block, Tag):
+            return False
+        if not self.options:
+            return block.name in {"h1", "h2"}
+        if block.has_attr("data-epub-break") or block.get("data-epub-role") in {
+            "titlepage",
+            "copyright-page",
+            "contributors",
+            "introduction",
+            "part",
+            "chapter",
+            "endnotes",
+            "appendix",
+            "bibliography",
+            "backmatter",
+            "bodymatter",
+        } | ({"toc"} if self._publishing_v2 else set()):
+            return True
+        if not (self._publishing_v2 and self._is_neutral_wrapper(block)):
+            return False
+        first = next(
+            (
+                child
+                for child in block.find_all(True, recursive=False)
+                if not (child.name == "span" and not child.contents)
+            ),
+            None,
+        )
+        return self._starts_section(first)
 
     def _partition_blocks(self, blocks: list) -> list[list]:
         chunks: list[list] = []
@@ -1516,25 +1695,7 @@ class EPUBPackager:
                 current = []
                 current_size = 0
                 continue
-            starts_section = isinstance(block, Tag) and (
-                block.get("data-epub-role")
-                in {
-                    "titlepage",
-                    "copyright-page",
-                    "contributors",
-                    "introduction",
-                    "part",
-                    "chapter",
-                    "endnotes",
-                    "appendix",
-                    "bibliography",
-                    "backmatter",
-                    "bodymatter",
-                }
-                | ({"toc"} if self._publishing_v2 else set())
-                if self.options
-                else block.name in {"h1", "h2"}
-            )
+            starts_section = self._starts_section(block)
             if starts_section and current:
                 # A source-page anchor immediately before a heading belongs
                 # with that heading, rather than an empty or preceding chapter.
@@ -1570,6 +1731,18 @@ class EPUBPackager:
             current_size += block_size
         if current:
             chunks.append(current)
+        if self._publishing_v2:
+            # A rule between project documents alone would be a blank page.
+            chunks = [
+                chunk
+                for chunk in chunks
+                if not all(
+                    isinstance(node, Tag)
+                    and "project-separator" in note_tokens(node, "class")
+                    and not node.get("id")
+                    for node in chunk
+                )
+            ]
         return chunks or [[BeautifulSoup("<p></p>", "html.parser").p]]
 
     def _append_soup_node(self, parent: ET.Element, node) -> None:
@@ -1795,6 +1968,7 @@ class EPUBPackager:
                 id_locations[node_id] = href
 
         current_unit_title = self.title
+        base_level = 0
         for index, chunk_soup in enumerate(chunk_soups, start=1):
             href = f"content-{index:03d}.xhtml"
             for tag in chunk_soup.find_all(True):
@@ -1845,27 +2019,21 @@ class EPUBPackager:
                     current_unit_title = (
                         publication_heading_text(opening_heading) or current_unit_title
                     )
+            # The retained exporter keeps note marks in its labels.
+            label = (
+                publication_heading_text
+                if self.options
+                else lambda node: label_text(equations_as_source(node))
+            )
             chunk_title = (
-                (
-                    publication_heading_text(first_heading)
-                    if self.options
-                    else text_without_readings(
-                        equations_as_source(first_heading), " ", strip=True
-                    )
-                )
+                label(first_heading)
                 if first_heading
                 else current_unit_title
                 if self.options
                 else self.title
             )
             for heading in chunk_soup.find_all(re.compile(r"^h[1-6]$")):
-                title = (
-                    publication_heading_text(heading)
-                    if self.options
-                    else text_without_readings(
-                        equations_as_source(heading), " ", strip=True
-                    )
-                )
+                title = label(heading)
                 if title and not (
                     self.options
                     and (
@@ -1959,6 +2127,15 @@ class EPUBPackager:
                 headings = chunk_soup.find_all(re.compile(r"^h[1-6]$"))
                 if headings:
                     base = int(headings[0].name[1])
+                    # A file that only continues a long chapter keeps its ranks.
+                    if self._publishing_v2:
+                        opens = headings[0].has_attr("data-epub-break") or (
+                            headings[0].has_attr("data-epub-role")
+                            and not headings[0].has_attr("data-epub-generated")
+                        )
+                        if opens or not base_level:
+                            base_level = base
+                        base = base_level
                     for heading in headings:
                         heading.name = (
                             f"h{min(6, max(1, int(heading.name[1]) - base + 1))}"
@@ -2080,6 +2257,10 @@ class EPUBPackager:
                 if all(entry.get("printed") for entry in self._page_entries)
                 else "pdf_pages"
             )
+            if self._publishing_v2:
+                # The page list and landmarks serve the reading system; visible,
+                # they are pages to turn before the first chapter.
+                page_nav.set("hidden", "hidden")
             if self.options:
                 page_nav.set("role", "doc-pagelist")
                 page_nav.set("aria-labelledby", "page-list-heading")
@@ -2101,6 +2282,8 @@ class EPUBPackager:
         landmarks = ET.SubElement(
             body, f"{{{XHTML_NS}}}nav", {f"{{{EPUB_NS}}}type": "landmarks"}
         )
+        if self._publishing_v2:
+            landmarks.set("hidden", "hidden")
         if self.options:
             landmarks.set("aria-labelledby", "landmarks-heading")
         ET.SubElement(
@@ -2185,10 +2368,7 @@ class EPUBPackager:
     def _pagination_source(self) -> str | None:
         if not self._page_entries:
             return None
-        if self.options and not all(
-            entry.get("printed") for entry in self._page_entries
-        ):
-            return str(getattr(self.document, "filename", "") or "").strip() or None
+        # Never the upload's filename: it is private and travels with the book.
         for key, prefix in (
             ("source", ""),
             ("isbn", "urn:isbn:"),
@@ -2201,7 +2381,7 @@ class EPUBPackager:
                     if not prefix or value.lower().startswith(prefix)
                     else prefix + value
                 )
-        return str(getattr(self.document, "filename", "") or "").strip() or None
+        return None
 
     def _package_opf(self) -> str:
         language = (
@@ -2217,9 +2397,25 @@ class EPUBPackager:
         )
         metadata = ET.SubElement(package, f"{{{OPF_NS}}}metadata")
 
+        settings = getattr(self.document, "settings", None)
+        raw_metadata = (
+            settings.get("document_metadata") if isinstance(settings, dict) else None
+        )
         identifiers = get_effective_identifier_entries(
             self.metadata, fallback_document_id=getattr(self.document, "id", None)
-        ) or [{"scheme": "UUID", "value": f"urn:uuid:{self.uid}"}]
+        )
+        # A translation keeps one identity between exports, so a reader's library
+        # keeps the place; the original's ISBN stays as a further identifier.
+        publication_id = (
+            raw_metadata.get("publication-id")
+            if isinstance(raw_metadata, dict)
+            else None
+        )
+        if isinstance(publication_id, str) and publication_id.startswith("urn:uuid:"):
+            identifiers = [{"scheme": "UUID", "value": publication_id}, *identifiers]
+        identifiers = identifiers or [
+            {"scheme": "UUID", "value": f"urn:uuid:{self.uid}"}
+        ]
         for index, identifier in enumerate(identifiers, start=1):
             identifier_id = "pub-id" if index == 1 else f"identifier-{index}"
             self._add_dc(
@@ -2254,10 +2450,6 @@ class EPUBPackager:
         # languages in their OPF, not only in individual XHTML passage spans.
         # Canonical publication metadata intentionally drops add-on-private
         # fields, so read this bounded export witness from the request copy.
-        settings = getattr(self.document, "settings", None)
-        raw_metadata = (
-            settings.get("document_metadata") if isinstance(settings, dict) else None
-        )
         if (
             isinstance(raw_metadata, dict)
             and raw_metadata.get("bilingual-layout") == "alternating"
@@ -2434,6 +2626,15 @@ class EPUBPackager:
         )
         self._add_meta(metadata, "dcterms:modified", modified)
 
+        for resource in self.resources:
+            if resource.get("properties") == "cover-image":
+                # EPUB 2 readers find the thumbnail by this.
+                ET.SubElement(
+                    metadata,
+                    f"{{{OPF_NS}}}meta",
+                    {"name": "cover", "content": resource["id"]},
+                )
+
         manifest = ET.SubElement(package, f"{{{OPF_NS}}}manifest")
         ET.SubElement(
             manifest,
@@ -2488,6 +2689,11 @@ class EPUBPackager:
             )
         if self._publishing_v2 and not nav_added:
             ET.SubElement(spine, f"{{{OPF_NS}}}itemref", {"idref": "nav"})
+        # Some older readers cannot read a prefixed OPF. ElementTree's prefix
+        # registry is global and "" is XHTML's, so declare the default by hand.
+        for element in package.iter():
+            element.tag = element.tag.removeprefix(f"{{{OPF_NS}}}")
+        package.set("xmlns", OPF_NS)
         return ET.tostring(package, encoding="utf-8", xml_declaration=True).decode(
             "utf-8"
         )
@@ -2515,13 +2721,18 @@ class EPUBPackager:
     def build(self) -> Path:
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         soup = self._sanitize_content()
+        # The prefix registry is global and drawing a diagram takes "" for SVG,
+        # which would write every XHTML element with an "ns0:" prefix.
+        ET.register_namespace("", XHTML_NS)
         if self._publishing_v2:
             self._stylesheet_href = self._register_resource(
                 BOOK_CSS.encode("utf-8"), "book.css", media_type="text/css"
             )["href"]
         self._build_content_documents(soup)
+        for entry in self._content_documents:
+            entry["xml"] = _XML_ILLEGAL.sub("", entry["xml"])
         self._collect_extra_resources()
-        nav_xml = self._nav_xhtml()
+        nav_xml = _XML_ILLEGAL.sub("", self._nav_xhtml())
         if self.options:
             content_fingerprints = {
                 entry["href"]: hashlib.sha256(entry["xml"].encode("utf-8")).hexdigest()
@@ -2545,7 +2756,7 @@ class EPUBPackager:
                     self._structure.issue(
                         "accessibility-evaluation-stale", severity="warning"
                     )
-        package_xml = self._package_opf()
+        package_xml = _XML_ILLEGAL.sub("", self._package_opf())
 
         with zipfile.ZipFile(self.output_path, "w") as archive:
             archive.writestr(

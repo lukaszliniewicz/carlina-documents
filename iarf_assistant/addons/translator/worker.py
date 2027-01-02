@@ -55,6 +55,7 @@ from .block_export import (
     build_semantic_export_request,
     normalize_export_metadata,
     semantic_export_review_hash,
+    translation_publication_id,
 )
 from .block_workflow_runtime import (
     BlockWorkflowPartialOutcome,
@@ -2943,7 +2944,18 @@ def export_project(payload: dict, task_queue, job_id: str):
             # Word and EPUB get real equations; plain text keeps the source.
             format="html" if suffix == "txt" else "html+tex_math_single_backslash",
             outputfile=str(output),
-            extra_args=["--quiet", *(["--mathml"] if suffix == "epub" else [])],
+            extra_args=[
+                "--quiet",
+                *(
+                    [
+                        "--mathml",
+                        "--metadata=identifier:"
+                        + translation_publication_id(project.id, project.target_lang),
+                    ]
+                    if suffix == "epub"
+                    else []
+                ),
+            ],
         )
         if export_format == "docx":
             output.write_bytes(without_picture_sources(output.read_bytes()))

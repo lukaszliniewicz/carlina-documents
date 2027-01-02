@@ -2197,7 +2197,13 @@ def export_document(
                     config=current_app.config if has_app_context() else None,
                 )
                 if not validation.passed:
-                    raise ExportContentError("epub-not-valid", "EPUB validation failed.")
+                    logger.warning("EPUB check failed: %s", validation.message)
+                    raise ExportContentError(
+                        "epubcheck-rejected"
+                        if validation.rejected_by_epubcheck
+                        else "epub-not-valid",
+                        "EPUB validation failed.",
+                    )
                 quality = packager.quality_report(
                     structure="passed",
                     epubcheck=validation.epubcheck,
@@ -3002,6 +3008,11 @@ def export_project(payload: dict, task_queue, job_id: str):
 
     epub_image_mode = normalize_epub_image_mode(payload.get("epub_image_mode", "auto"))
     include_source_toc = payload.get("include_source_toc") is True
+    epub_options = None
+    if "epub_options" in payload:
+        from carlina.core.epub_export import normalize_epub_options
+
+        epub_options = normalize_epub_options(payload["epub_options"])
 
     project_id = payload.get("project_id")
     from .models import DocumentProject
@@ -3049,6 +3060,20 @@ def export_project(payload: dict, task_queue, job_id: str):
         _resolve_local_path,
         _validate_epub_file,
     )
+
+    def epub_failure(path: Path) -> str | None:
+        if epub_options is None:
+            valid, error = _validate_epub_file(str(path))
+            return None if valid else str(error)
+        from flask import current_app, has_app_context
+
+        from .epub_validation import validate_epub_file
+
+        checked = validate_epub_file(
+            str(path), config=current_app.config if has_app_context() else None
+        )
+        return None if checked.passed else str(checked.message)
+
     from .print_export import (
         finish_docx_export, has_leading_source_title, render_pdf_export,
     )
@@ -3256,11 +3281,12 @@ def export_project(payload: dict, task_queue, job_id: str):
                     image_mode=epub_image_mode,
                     include_source_toc=include_source_toc,
                     allowed_resource_roots=allowed_image_roots,
+                    options=epub_options,
                 )
                 packager.build()
                 problems.update(packager.problems)
-                is_valid_epub, validation_error = _validate_epub_file(str(output_path))
-                if not is_valid_epub:
+                validation_error = epub_failure(output_path)
+                if validation_error is not None:
                     raise RuntimeError(f"EPUB validation failed: {validation_error}")
                 return {
                     "kind": "file_download",
@@ -3418,13 +3444,12 @@ def export_project(payload: dict, task_queue, job_id: str):
                             str(individual_path),
                             image_mode=epub_image_mode,
                             include_source_toc=include_source_toc,
+                            options=epub_options,
                         )
                         packager.build()
                         problems.update(packager.problems)
-                        is_valid_epub, validation_error = _validate_epub_file(
-                            str(individual_path)
-                        )
-                        if not is_valid_epub:
+                        validation_error = epub_failure(individual_path)
+                        if validation_error is not None:
                             raise RuntimeError(
                                 f"EPUB validation failed for {doc.filename}: {validation_error}"
                             )
