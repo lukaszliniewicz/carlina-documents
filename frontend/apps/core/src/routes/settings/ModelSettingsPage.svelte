@@ -37,6 +37,7 @@
     type ModelTypeFilter,
     type NumberField,
   } from "../../lib/model-settings.ts";
+  import EndpointModelOffers from "./EndpointModelOffers.svelte";
 
   interface Props {
     api: FrontendApiClient;
@@ -46,16 +47,21 @@
 
   type DeskView = "connections" | "models";
 
-  interface PendingAction {
+  interface Change {
+    endpoint: string;
+    method?: "POST" | "DELETE";
+    body?: Readonly<Record<string, unknown>>;
+    /** What the page says afterwards; the answer of the server if absent. */
+    done?: string;
+  }
+
+  /** A change that cannot be taken back. Everything else applies at once. */
+  interface Deletion extends Change {
     title: string;
     description: string;
     confirmLabel: string;
-    endpoint: string;
-    method?: "POST" | "PUT" | "DELETE";
-    body?: Readonly<Record<string, unknown>>;
-    danger?: boolean;
+    /** The name to type, for a deletion that takes other things with it. */
     confirmationTarget?: string;
-    refresh?: "all" | "provider";
   }
 
   let { api, bootstrap, route }: Props = $props();
@@ -119,7 +125,8 @@
   let imageDetailsPending = $state(false);
   let formPending = $state(false);
 
-  let pendingAction = $state<PendingAction | null>(null);
+  let pendingAction = $state<Deletion | null>(null);
+  let offersAsked = $state(0);
   let confirmationText = $state("");
   let actionPending = $state(false);
 
@@ -147,6 +154,10 @@
         .filter((model) => model.capabilities.vision)
         .map((model) => model.id),
     ),
+  );
+  const listsItsModels = $derived(
+    selectedProvider?.kind === "openai_compatible" &&
+      (isAdmin || selectedProvider.scope === "personal"),
   );
   const isVertexProvider = $derived(selectedProvider?.key === "vertex_ai");
 
@@ -196,22 +207,27 @@
     return Number.isInteger(value) && value > 0 ? value : 0;
   }
 
+  // Of two answers, the one that was asked for last counts.
+  let dashboardRequest = 0;
+
   async function loadDashboard(
     options: { preserveSelection?: boolean } = {},
   ): Promise<void> {
+    const request = ++dashboardRequest;
     if (!dashboard) loading = true;
     error = "";
     try {
       const payload = await api.request<FrontendIntelligenceSettingsDashboard>(
         "/api/frontend/settings/intelligence",
       );
+      if (request !== dashboardRequest) return;
       dashboard = payload;
-      imageConfigs = { ...payload.image_detail.configs };
-      imageDetailsDirty = false;
+      // Choices that are not saved yet stay as they are.
+      if (!imageDetailsDirty) imageConfigs = { ...payload.image_detail.configs };
 
       const requested = requestedProviderId();
       const retained = options.preserveSelection ? selectedProviderId : 0;
-      const candidate = requested || retained;
+      const candidate = retained || requested;
       if (payload.providers.some((provider) => provider.id === candidate)) {
         selectedProviderId = candidate;
       } else {
@@ -220,19 +236,19 @@
       if (selectedProviderId) await loadProviderDetail(selectedProviderId);
       else detail = null;
     } catch (reason) {
+      if (request !== dashboardRequest) return;
       error =
         reason instanceof Error
           ? reason.message
           : "Model settings could not be loaded.";
     } finally {
-      loading = false;
+      if (request === dashboardRequest) loading = false;
     }
   }
 
   let detailRequest = 0;
 
   async function loadProviderDetail(providerId: number): Promise<void> {
-    // Of two answers, the one that was asked for last counts.
     const request = ++detailRequest;
     detailLoading = true;
     error = "";
@@ -290,7 +306,7 @@
     error = "";
     notice = "";
     try {
-      await api.request(dashboard?.links.create_endpoint ?? "", {
+      const created = await api.request<{ provider?: { id?: number } }>(dashboard?.links.create_endpoint ?? "", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -302,8 +318,11 @@
         }),
       });
       endpointOpen = false;
-      notice = `${endpointName.trim()} was added.`;
-      await loadDashboard({ preserveSelection: false });
+      // Go on to what is missing now: the models of the new endpoint.
+      selectedProviderId = created.provider?.id ?? selectedProviderId;
+      view = "models";
+      notice = `${endpointName.trim()} was added. Now choose its models.`;
+      await loadDashboard({ preserveSelection: true });
     } catch (reason) {
       error =
         reason instanceof Error ? reason.message : "The endpoint was not added.";
@@ -523,21 +542,19 @@
     }
   }
 
-  function requestAction(action: PendingAction): void {
+  function askToDelete(deletion: Deletion): void {
     error = "";
-    pendingAction = action;
+    pendingAction = deletion;
     confirmationText = "";
   }
 
-  async function performPendingAction(): Promise<void> {
-    if (!pendingAction) return;
-    const action = pendingAction;
-    if (
-      action.confirmationTarget &&
-      confirmationText.trim() !== action.confirmationTarget
-    ) {
-      return;
-    }
+  const deletionConfirmed = $derived(
+    !pendingAction?.confirmationTarget ||
+      confirmationText.trim() === pendingAction.confirmationTarget,
+  );
+
+  async function perform(action: Change): Promise<void> {
+    if (actionPending) return;
     actionPending = true;
     error = "";
     notice = "";
@@ -554,12 +571,8 @@
       );
       pendingAction = null;
       confirmationText = "";
-      notice = response.message || "Model settings updated.";
-      if (action.refresh === "provider" && selectedProviderId) {
-        await loadProviderDetail(selectedProviderId);
-      } else {
-        await loadDashboard({ preserveSelection: true });
-      }
+      notice = action.done || response.message || "Model settings updated.";
+      await loadDashboard({ preserveSelection: true });
     } catch (reason) {
       error =
         reason instanceof Error
@@ -573,43 +586,36 @@
   function requestConnectionActivation(
     connection: FrontendProviderConnection,
   ): void {
-    requestAction({
-      title: `Use “${connection.name}” for new requests?`,
-      description:
-        "This connection becomes active within its personal or shared scope. Other connections for the same provider and scope become inactive.",
-      confirmLabel: "Make active",
+    void perform({
+      done: `New requests use “${connection.name}”.`,
       endpoint: connection.actions.activate_url,
-      refresh: "all",
     });
   }
 
   function requestConnectionDeletion(
     connection: FrontendProviderConnection,
   ): void {
-    requestAction({
+    askToDelete({
       title: `Delete “${connection.name}”?`,
       description:
         "The encrypted key material and endpoint configuration for this connection will be removed. Models remain recorded but may become unavailable.",
       confirmLabel: "Delete connection",
       endpoint: connection.actions.delete_url,
       method: "DELETE",
-      danger: true,
-      confirmationTarget: connection.name,
-      refresh: "all",
+      done: `“${connection.name}” was deleted.`,
     });
   }
 
   function requestProviderDeletion(provider: FrontendModelProvider): void {
-    requestAction({
+    askToDelete({
       title: `Delete ${provider.name}?`,
       description:
-        "This removes the personal endpoint, its connections, and its recorded models. It does not stop or modify the external model server.",
+        "This removes the endpoint, its connections and its models from Carlina. The server behind it is not changed.",
       confirmLabel: "Delete endpoint",
       endpoint: provider.actions.delete_url,
       method: "DELETE",
-      danger: true,
-      confirmationTarget: provider.key,
-      refresh: "all",
+      done: `${provider.name} was deleted.`,
+      confirmationTarget: provider.name,
     });
   }
 
@@ -617,77 +623,50 @@
     model: FrontendModelRecord,
     kind: "active" | "vision" | "pdf" | "reasoning" | "audio" | "delete",
   ): void {
-    const definitions = {
-      active: {
-        title: `${model.active ? "Deactivate" : "Activate"} ${model.name}?`,
-        description: model.active
-          ? "The model will no longer appear in new model selections or routing choices."
-          : "The model will become available for new selections within its scope.",
-        confirmLabel: model.active ? "Deactivate model" : "Activate model",
-        endpoint: model.actions.toggle_active_url,
-      },
-      vision: {
-        title: `${model.capabilities.vision ? "Remove" : "Declare"} vision support?`,
-        description:
-          "Capability declarations control whether image inputs may be routed to this model. They must match the provider’s real behavior.",
-        confirmLabel: model.capabilities.vision
-          ? "Remove vision"
-          : "Declare vision",
-        endpoint: model.actions.toggle_vision_url,
-      },
-      pdf: {
-        title: `${model.capabilities.pdf ? "Remove" : "Declare"} PDF support?`,
-        description:
-          "Capability declarations control whether PDF inputs may be routed to this model. They must match the provider’s real behavior.",
-        confirmLabel: model.capabilities.pdf ? "Remove PDF" : "Declare PDF",
-        endpoint: model.actions.toggle_pdf_url,
-      },
-      reasoning: {
-        title: `${model.capabilities.reasoning ? "Remove" : "Declare"} reasoning support?`,
-        description:
-          "Reasoning controls and levels will follow this declaration in model selectors.",
-        confirmLabel: model.capabilities.reasoning
-          ? "Remove reasoning"
-          : "Declare reasoning",
-        endpoint: model.actions.toggle_reasoning_url,
-      },
-      audio: {
-        title: `${model.capabilities.audio ? "Remove" : "Declare"} audio support?`,
-        description:
-          "Audio input controls will follow this declaration in model selectors.",
-        confirmLabel: model.capabilities.audio
-          ? "Remove audio"
-          : "Declare audio",
-        endpoint: model.actions.toggle_audio_url,
-      },
-      delete: {
+    if (kind === "delete") {
+      askToDelete({
         title: `Delete ${model.name}?`,
         description:
-          "The custom model record and its routing metadata will be permanently removed. The provider itself is not changed.",
+          "The model is removed from Carlina with its settings. The provider itself is not changed.",
         confirmLabel: "Delete model",
         endpoint: model.actions.delete_url,
-      },
-    } as const;
-    const definition = definitions[kind];
-    requestAction({
-      ...definition,
-      method: kind === "delete" ? "DELETE" : "POST",
-      danger: kind === "delete" || (kind === "active" && model.active),
-      confirmationTarget: kind === "delete" ? model.id : undefined,
-      refresh: "all",
+        method: "DELETE",
+        done: `${model.name} was deleted.`,
+      });
+      return;
+    }
+    const capability = { vision: "read images", pdf: "read PDF files", reasoning: "reason", audio: "listen to audio" };
+    const on = kind === "active" ? model.active : model.capabilities[kind];
+    void perform({
+      endpoint: model.actions[`toggle_${kind}_url`],
+      done: kind === "active"
+        ? `${model.name} ${on ? "is no longer offered for new work" : "can be used now"}.`
+        : `${model.name} is marked as ${on ? "not " : ""}able to ${capability[kind]}.`,
     });
   }
 
   function requestSync(provider: FrontendModelProvider): void {
-    requestAction({
-      title: `Refresh ${provider.name} models?`,
-      description:
-        "The server will contact the configured provider and reconcile its model catalogue. No model is selected or used by this check.",
-      confirmLabel: "Refresh catalogue",
+    if (provider.kind === "openai_compatible") {
+      view = "models";
+      offersAsked += 1;
+      return;
+    }
+    void perform({
       endpoint: provider.actions.sync_url,
       body: { provider_id: provider.id },
-      refresh: "all",
     });
+    notice = `Asking ${provider.name} for its models…`;
+  }
+
+  async function modelsAdded(names: string[]): Promise<void> {
+    notice = `${names.join(", ")} can be used now.`;
+    await loadDashboard({ preserveSelection: true });
+  }
+
+  function clearModelFilters(): void {
+    modelQuery = "";
+    modelType = "all";
+    modelState = "all";
   }
 
   async function saveImageDetails(): Promise<void> {
@@ -695,8 +674,9 @@
     imageDetailsPending = true;
     error = "";
     notice = "";
+    const saved = imageConfigs;
     const stored = Object.fromEntries(
-      Object.entries(imageConfigs).filter(([, value]) => value !== "preserve"),
+      Object.entries(saved).filter(([, value]) => value !== "preserve"),
     );
     try {
       const response = await api.request<FrontendSettingsMutationResponse>(
@@ -708,6 +688,8 @@
         },
       );
       notice = response.message || "Image handling preferences saved.";
+      // A choice made in the meantime is still to be saved.
+      if (imageConfigs === saved) imageDetailsDirty = false;
       await loadDashboard({ preserveSelection: true });
     } catch (reason) {
       error =
@@ -814,8 +796,7 @@
             <div>
               <h2>{selectedProvider.name}</h2>
               <p>
-                {selectedProvider.scope_label} · {selectedProvider.kind_label} ·
-                {selectedProvider.discovery_label} catalogue
+                {selectedProvider.scope_label} · {selectedProvider.kind_label}
               </p>
               <Badge tone={providerTone(selectedProvider)}>
                 {selectedProvider.status_label}
@@ -827,8 +808,9 @@
                   variant="quiet"
                   size="sm"
                   onclick={() => requestSync(selectedProvider)}
+                  disabled={actionPending}
                 >
-                  Refresh catalogue
+                  Refresh models
                 </Button>
               {/if}
               {#if selectedProvider.permissions.delete_provider}
@@ -865,7 +847,7 @@
             {/each}
           </nav>
 
-          {#if detailLoading}
+          {#if detailLoading && detail?.provider.id !== selectedProviderId}
             <div class="detail-loading" aria-busy="true">
               <span></span><span></span>
             </div>
@@ -917,6 +899,7 @@
                           <Button
                             variant="quiet"
                             size="sm"
+                            disabled={actionPending}
                             onclick={() => requestConnectionActivation(connection)}
                           >
                             Make active
@@ -964,8 +947,13 @@
                 <div>
                   <h3>Models</h3>
                   <span>
-                    Capability labels guide routing. They should describe what
-                    the provider actually accepts.
+                    {#if selectedProvider.kind === "openai_compatible"}
+                      An endpoint does not say what its models can do. Add vision
+                      to a model that reads images: PDF pages need it.
+                    {:else}
+                      The labels say what a model can be used for. They should
+                      describe what the provider really accepts.
+                    {/if}
                   </span>
                 </div>
                 {#if selectedProvider.permissions.add_model}
@@ -975,6 +963,12 @@
                   </Button>
                 {/if}
               </div>
+              {#if listsItsModels}
+                {#key `${selectedProvider.id}:${offersAsked}`}
+                  <EndpointModelOffers {api} provider={selectedProvider} onadded={modelsAdded} />
+                {/key}
+              {/if}
+              {#if detail.models.length}
               <div class="model-toolbar">
                 <SearchField
                   value={modelQuery}
@@ -999,6 +993,7 @@
                   </select>
                 </label>
               </div>
+              {/if}
 
               {#if filteredModels.length}
                 <div class="model-list">
@@ -1068,6 +1063,7 @@
                           <IconButton
                             icon={model.active ? "pause" : "play"}
                             label={`${model.active ? "Deactivate" : "Activate"} ${model.name}`}
+                            disabled={actionPending}
                             onclick={() => requestModelAction(model, "active")}
                           />
                         {/if}
@@ -1085,16 +1081,16 @@
                               Configure capabilities
                             </summary>
                             <div>
-                              <button type="button" onclick={() => requestModelAction(model, "vision")}>
+                              <button type="button" disabled={actionPending} onclick={() => requestModelAction(model, "vision")}>
                                 {model.capabilities.vision ? "Remove vision" : "Add vision"}
                               </button>
-                              <button type="button" onclick={() => requestModelAction(model, "pdf")}>
+                              <button type="button" disabled={actionPending} onclick={() => requestModelAction(model, "pdf")}>
                                 {model.capabilities.pdf ? "Remove PDF" : "Add PDF"}
                               </button>
-                              <button type="button" onclick={() => requestModelAction(model, "reasoning")}>
+                              <button type="button" disabled={actionPending} onclick={() => requestModelAction(model, "reasoning")}>
                                 {model.capabilities.reasoning ? "Remove reasoning" : "Add reasoning"}
                               </button>
-                              <button type="button" onclick={() => requestModelAction(model, "audio")}>
+                              <button type="button" disabled={actionPending} onclick={() => requestModelAction(model, "audio")}>
                                 {model.capabilities.audio ? "Remove audio" : "Add audio"}
                               </button>
                             </div>
@@ -1118,10 +1114,24 @@
                     models for this provider.
                   </p>
                 {/if}
-              {:else}
+              {:else if detail.models.length}
                 <EmptyState
                   title="No models match"
-                  description="Adjust the filters, refresh provider discovery, or add a custom model when the provider supports it."
+                  description="This provider has models, but none fits the search and the filters."
+                  icon="brain"
+                >
+                  {#snippet actions()}
+                    <Button variant="outline" onclick={clearModelFilters}>Clear filters</Button>
+                  {/snippet}
+                </EmptyState>
+              {:else}
+                <EmptyState
+                  title="No models yet"
+                  description={listsItsModels
+                    ? "Choose from the models that the endpoint offers, or add one by its name."
+                    : selectedProvider.discovery === "automatic"
+                      ? "Connect the provider and refresh its models, or add one by its name."
+                      : "Add a model by its name."}
                   icon="brain"
                 />
               {/if}
@@ -1476,7 +1486,7 @@
 
 <Dialog
   open={Boolean(pendingAction)}
-  title={pendingAction?.title ?? "Review change"}
+  title={pendingAction?.title ?? "Delete?"}
   description={pendingAction?.description}
   onclose={() => {
     if (!actionPending) {
@@ -1495,10 +1505,6 @@
         spellcheck="false"
       />
     </label>
-  {:else}
-    <p class="review-note">
-      Review the effect above. The change is applied only after you continue.
-    </p>
   {/if}
   {#snippet footer()}
     <Button
@@ -1509,18 +1515,14 @@
       }}
       disabled={actionPending}
     >
-      Keep current settings
+      Keep it
     </Button>
     <Button
-      variant={pendingAction?.danger ? "danger" : "primary"}
-      onclick={() => void performPendingAction()}
-      disabled={actionPending ||
-        Boolean(
-          pendingAction?.confirmationTarget &&
-            confirmationText.trim() !== pendingAction.confirmationTarget,
-        )}
+      variant="danger"
+      onclick={() => pendingAction && void perform(pendingAction)}
+      disabled={actionPending || !deletionConfirmed}
     >
-      {actionPending ? "Applying…" : pendingAction?.confirmLabel ?? "Continue"}
+      {actionPending ? "Deleting…" : pendingAction?.confirmLabel ?? "Delete"}
     </Button>
   {/snippet}
 </Dialog>
@@ -2155,8 +2157,7 @@
     line-height: 1.45;
   }
 
-  .secret-note,
-  .review-note {
+  .secret-note {
     display: flex;
     gap: 0.55rem;
     margin: 0;

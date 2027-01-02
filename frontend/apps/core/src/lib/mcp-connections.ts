@@ -78,14 +78,15 @@ export const MCP_CLIENTS: McpClient[] = [
   {
     id: "claude-code",
     label: "Claude Code",
-    instruction: "Run this in a terminal:",
+    instruction:
+      "Run this in a terminal. If Carlina is already set up there, first run “claude mcp remove --scope user carlina”:",
     setup: (url, token) =>
       `claude mcp add --transport http --scope user carlina ${url} --header "Authorization: Bearer ${token}"`,
   },
   {
     id: "codex",
     label: "Codex",
-    instruction: "Add this to the file ~/.codex/config.toml and start Codex again:",
+    instruction: "Put this into the file ~/.codex/config.toml, in place of an earlier [mcp_servers.carlina], and start Codex again:",
     setup: (url, token) =>
       `[mcp_servers.carlina]\nurl = "${url}"\nhttp_headers = { "Authorization" = "Bearer ${token}" }`,
   },

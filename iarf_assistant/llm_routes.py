@@ -1083,6 +1083,7 @@ def activate_discovered_model():
             model_id=model_id,
             display_name=display_name,
             user_id=model_owner_id,  # Match provider's scope
+            model_type='embedding' if data.get('model_type') == 'embedding' else 'chat',
             manually_added=False, # It was discovered, not manually entered
             is_active=False # Will be set below
         )

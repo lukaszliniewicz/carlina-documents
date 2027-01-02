@@ -35,6 +35,7 @@ async function open(settings: ReturnType<typeof provider>) {
       sent.push({ url, body: JSON.parse(String(init.body)) });
       return {};
     }
+    if (url === settings.actions.models_url) return [];
     if (url.includes("/providers/")) return { provider: settings, connections: [], models: [model] };
     return {
       permissions: { manage_global: false, share_credentials: false },
@@ -49,6 +50,55 @@ async function open(settings: ReturnType<typeof provider>) {
   render(ModelSettingsPage, { props: { api: { request }, bootstrap: { user: { is_admin: false } }, route: "" } } as never);
   await screen.findAllByRole("button", { name: "Add connection" });
   return sent;
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A page whose server has one endpoint after it was added, and remembers what is used. */
+async function openWithEndpoint(offers: () => unknown, refused = "") {
+  const endpoint = provider("custom_u1_stub", "openai_compatible", {
+    id: 7, name: "Local stub", model_count: 0, active_model_count: 0,
+    permissions: { add_connection: true, add_model: true, delete_provider: true, sync_models: true },
+    actions: { detail_url: "", connections_url: "", models_url: "/offers", delete_url: "/providers/7", sync_url: "/sync" },
+  });
+  const calls: { url: string; method: string; body: Record<string, unknown> | null }[] = [];
+  let added = false;
+  const used: (typeof model)[] = [];
+  const request = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method) {
+      calls.push({ url, method: init.method, body: init.body ? JSON.parse(String(init.body)) : null });
+      if (url === "/endpoints") { added = true; return { provider: { id: 7 } }; }
+      if (url.endsWith("activate-discovered-model")) {
+        const { model_id, display_name } = calls.at(-1)!.body as Record<string, string>;
+        if (model_id === refused) throw new Error("The server said no.");
+        used.push({
+          ...model, db_id: 70 + used.length, id: model_id, name: display_name,
+          permissions: { ...model.permissions, toggle_active: true, toggle_capabilities: true, delete: true },
+          actions: { ...model.actions, toggle_active_url: "/toggle/active", toggle_vision_url: "/toggle/vision", delete_url: "/models/70" } as never,
+        });
+      }
+      return {};
+    }
+    if (url === "/offers") return offers();
+    if (url.endsWith("/providers/7")) return { provider: endpoint, connections: [], models: used, model_total: used.length };
+    if (url.includes("/providers/")) return { provider: provider("first", "native"), connections: [], models: [], model_total: 0 };
+    return {
+      permissions: { manage_global: false, share_credentials: false },
+      summary: { providers: 1, connected_providers: 0, connections: 0, active_models: 1, routing_models: 1, delegations: 0 },
+      providers: [provider("first", "native", { name: "First" }), ...(added ? [endpoint] : [])],
+      routing: { defaults: {}, models: [], can_manage_defaults: false },
+      image_detail: { configs: {}, allowed_values: ["auto"] },
+      links: { sharing: "", preferences: "", create_connection: "/keys", create_endpoint: "/endpoints", create_model: "/models" },
+      limits: { connections_per_provider: 100, models_per_provider: 200, models_per_category: 100 },
+    };
+  });
+  render(ModelSettingsPage, { props: { api: { request }, bootstrap: { user: { is_admin: true } }, route: "/settings/models?provider=1" } } as never);
+  await fireEvent.click((await screen.findAllByRole("button", { name: "Add endpoint" }))[0]);
+  const form = await dialog(/Add OpenAI-compatible endpoint/);
+  await fireEvent.input(form.getByLabelText("Display name"), { target: { value: "Local stub" } });
+  await fireEvent.input(form.getByLabelText("API base URL"), { target: { value: "http://localhost:8000/v1" } });
+  await fireEvent.click(form.getByRole("button", { name: "Add endpoint" }));
+  return calls;
 }
 
 const dialog = async (name: RegExp) => within(await screen.findByRole("dialog", { name }));
@@ -133,4 +183,87 @@ it("shows the models of the provider that was chosen last", async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(screen.getByText("Model of Third")).toBeTruthy();
   expect(screen.queryByText("Model of Second")).toBeNull();
+});
+
+it("leads from a new endpoint to its models and uses the ticked ones", async () => {
+  const offers = [
+    { db_id: null, id: "custom_u1_stub/reader", name: "reader", model_type: "chat" },
+    { db_id: null, id: "custom_u1_stub/embed", name: "embed", model_type: "embedding" },
+  ];
+  const calls = await openWithEndpoint(() => offers);
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "reader" }));
+  expect(screen.getByRole("heading", { name: "Local stub" })).toBeTruthy();
+  expect(screen.getByText("No models yet")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Use this model" }));
+
+  expect(await screen.findByText("reader can be used now.")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "reader" })).toBeTruthy();
+  expect(calls.filter((call) => call.url.includes("discovered"))).toEqual([{
+    url: "/api/llm/activate-discovered-model", method: "POST",
+    body: { provider_id: 7, model_id: "custom_u1_stub/reader", display_name: "reader", model_type: "chat", is_active: true },
+  }]);
+
+  // What can be taken back does not ask.
+  await fireEvent.click(screen.getByRole("button", { name: "Deactivate reader" }));
+  await waitFor(() => expect(calls.at(-1)?.url).toBe("/toggle/active"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await settle();
+
+  // A deletion does, and the endpoint has the name that the reader gave it.
+  await fireEvent.click(screen.getByRole("button", { name: "Delete endpoint" }));
+  const question = await dialog(/Delete Local stub/);
+  const confirm = question.getByRole("button", { name: "Delete endpoint" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  await fireEvent.input(question.getByRole("textbox"), { target: { value: "Local stub" } });
+  await fireEvent.click(confirm);
+  await waitFor(() => expect(calls.at(-1)).toMatchObject({ url: "/providers/7", method: "DELETE" }));
+});
+
+it("keeps what could not be added in view, and ticked", async () => {
+  const used: string[] = [];
+  const calls = await openWithEndpoint(() => ["reader", "writer"].map((name, index) => (
+    { db_id: used.includes(name) ? index + 1 : null, id: name, name, model_type: "chat" }
+  )), "writer");
+  await fireEvent.click(await screen.findByRole("checkbox", { name: "reader" }));
+  await fireEvent.click(screen.getByRole("checkbox", { name: "writer" }));
+  used.push("reader");
+  await fireEvent.click(screen.getByRole("button", { name: "Use 2 models" }));
+
+  expect(await screen.findByText("reader can be used now.")).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toBe("writer could not be added. The server said no.");
+  expect((await screen.findByRole("checkbox", { name: "writer" }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByRole("checkbox", { name: "reader" })).toBeNull();
+  expect(calls.filter((call) => call.url.includes("discovered"))).toHaveLength(2);
+});
+
+it("keeps an image choice that is not saved yet when the page is read again", async () => {
+  await open(provider("custom", "native"));
+  await fireEvent.click(screen.getByRole("button", { name: /^Models/ }));
+  const choice = () => screen.getByRole("combobox", { name: /Image detail policy/ }) as HTMLSelectElement;
+  await fireEvent.change(choice(), { target: { value: "auto" } });
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await screen.findByText("Model and connection state refreshed.");
+  expect(choice().value).toBe("auto");
+  expect(screen.getByRole("button", { name: "Save image policies" })).toBeTruthy();
+});
+
+it("says why an endpoint shows no models and asks it again", async () => {
+  let reachable = false;
+  await openWithEndpoint(() => {
+    if (!reachable) throw new Error("The server did not answer.");
+    return [];
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe("The server did not answer.");
+  reachable = true;
+  await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Local stub answered, but it offers no models.")).toBeTruthy();
+});
+
+it("tells an empty list from filters that fit nothing", async () => {
+  await open(provider("custom", "native"));
+  await fireEvent.click(screen.getByRole("button", { name: /^Models/ }));
+  await fireEvent.input(await screen.findByPlaceholderText(/^Search model/), { target: { value: "nothing like it" } });
+  expect(await screen.findByText("No models match")).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(screen.getByRole("heading", { name: "Model" })).toBeTruthy();
 });
