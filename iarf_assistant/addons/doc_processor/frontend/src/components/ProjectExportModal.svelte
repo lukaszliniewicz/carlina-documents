@@ -17,6 +17,7 @@
   let busy = false;
   let status = "";
   let error = "";
+  let warnings: { code: string; count: number; message: string }[] = [];
   let prepared: Awaited<ReturnType<typeof prepareDownload>> | null = null;
   const controller = new AbortController();
   onDestroy(() => { controller.abort(); forgetExport(); });
@@ -31,6 +32,7 @@
     prepared = null;
     status = "";
     error = "";
+    warnings = [];
     busy = false;
   }
   $: if (shownFor !== (open ? projectId || "" : "")) {
@@ -78,6 +80,7 @@
       const file = await prepareDownload(downloadUrl, exportFilename(requestedTitle, extension), { signal: controller.signal });
       if (current !== run) { file.dispose(); return; }
       prepared = file;
+      warnings = (completed.result?.warnings as typeof warnings | undefined) || [];
       status = "Export ready. Select Download prepared document to save it.";
     } catch (err) {
       if (current === run) {
@@ -117,6 +120,7 @@
     {/if}
     {#if status}<p class="dp-muted">{status}</p>{/if}
     {#if prepared}<a href={prepared.url} download={prepared.filename}>Download prepared document</a>{/if}
+    {#each warnings as warning (warning.code)}<p class="dp-notice" role="status">{warning.message} ({warning.count})</p>{/each}
     {#if error}<div class="dp-notice error">{error}</div>{/if}
   </form>
 

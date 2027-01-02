@@ -10,7 +10,7 @@ import os
 import tempfile
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
@@ -53,6 +53,7 @@ from iarf_assistant.pages import render_frontend_shell
 
 from . import epub_validation
 from .format_utils import html_to_markdown_on_the_fly, markdown_to_html_on_the_fly
+from .math_export import embed_mathml
 from .text_export import (
     MarkdownNumbering,
     export_soup,
@@ -4062,7 +4063,11 @@ def _document_markdown(document, numbering: MarkdownNumbering) -> str:
 
 
 def _standalone_document_html(
-    document, raw_html: str, title: str, language: str | None
+    document,
+    raw_html: str,
+    title: str,
+    language: str | None,
+    problems: Counter[str] | None = None,
 ) -> str:
     """One document as a self-contained HTML file."""
 
@@ -4071,6 +4076,9 @@ def _standalone_document_html(
     soup = export_soup(document, raw_html)
     _embed_local_images_in_html(soup, document)
     direction = unwrap_document(soup)
+    unconverted = embed_mathml([soup])
+    if problems is not None:
+        problems["equation-not-converted"] += len(unconverted)
     return project_diagrams_html(
         _build_standalone_html(
             str(soup),
@@ -4082,7 +4090,9 @@ def _standalone_document_html(
     )
 
 
-def _render_text_document_export(document, export_format: str) -> tuple[str, str]:
+def _render_text_document_export(
+    document, export_format: str, problems: Counter[str] | None = None
+) -> tuple[str, str]:
     """Render the same portable text artifact for HTTP and queued MCP exports."""
     safe_name = document_stem(document.filename)
     document_metadata = get_canonical_document_metadata(document)
@@ -4103,6 +4113,7 @@ def _render_text_document_export(document, export_format: str) -> tuple[str, str
             document.output_html or "No HTML content available.",
             document_title,
             document_metadata.get("language"),
+            problems,
         )
         return content, "text/html"
 
@@ -5339,6 +5350,7 @@ def _project_text_file(entries, export_format: str, title: str) -> str:
     from .print_export import has_leading_source_title
 
     parts = []
+    sections = []
     languages = []
     numbering = MarkdownNumbering()
     for document_index, entry in enumerate(entries, start=1):
@@ -5379,17 +5391,21 @@ def _project_text_file(entries, export_format: str, title: str) -> str:
                 body = f"{title_line}\n{body}"
             parts.append(body)
         else:
-            parts.append(
-                '<section class="project-document" '
-                f'data-filename="{html_lib.escape(doc.filename)}"'
-                f"{language_attributes(language)}>\n"
-                f"  {heading}  {soup}\n"
-                "</section>"
-            )
+            sections.append((doc.filename, language, heading, soup))
 
     if export_format == "md":
         return "\n---\n\n".join(parts)
 
+    # One conversion for the equations of the whole file.
+    embed_mathml([soup for _name, _language, _heading, soup in sections])
+    parts = [
+        '<section class="project-document" '
+        f'data-filename="{html_lib.escape(name)}"'
+        f"{language_attributes(language)}>\n"
+        f"  {heading}  {soup}\n"
+        "</section>"
+        for name, language, heading, soup in sections
+    ]
     final_html = _build_standalone_html(
         '\n<hr class="project-separator" />\n'.join(parts),
         title,

@@ -41,6 +41,7 @@
     "table-headers-missing": "Review the table’s header row or column.",
     "figure-captions-merged": "This figure has several captions. They are exported as one.",
     "image-source-missing": "This picture has no file. Its description stands in its place in the EPUB.",
+    "equation-not-converted": "This equation could not be converted and keeps its LaTeX source. Correct it in the document.",
     "page-label-context": "Page navigation currently uses source PDF positions. Supply printed labels when known.",
     "language-needs-review": "The publication language is unknown. Correct the book details.",
     "generated-label-language": "Generated navigation labels use English for this edition’s language.",

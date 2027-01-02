@@ -21,7 +21,7 @@ from carlina.core.epub_export import (
     normalize_epub_options,
     normalize_epub_quality,
 )
-from carlina.core.export_problems import known_problem
+from carlina.core.export_problems import export_warnings, known_problem
 from carlina.core.file_names import is_safe_file_name
 from carlina.core.windows_artifacts import (
     WindowsArtifactDirectory,
@@ -970,6 +970,15 @@ def export_document_get(
     )
     if quality is not None:
         payload["quality"] = quality
+    # Sentences are rebuilt from the codes, so nothing else can be passed on.
+    warnings = export_warnings(
+        {
+            str(item.get("code")): int(item.get("count") or 0)
+            for item in result.get("warnings") or []
+        }
+    )
+    if warnings:
+        payload["warnings"] = warnings
     if include_content:
         next_offset = offset + len(chunk)
         payload.update(

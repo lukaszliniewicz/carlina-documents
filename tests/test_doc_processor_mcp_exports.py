@@ -174,6 +174,8 @@ def _patch_binary_renderer(
         )
 
         class FakePackager:
+            problems: dict[str, int] = {}
+
             def __init__(self, document, output, **_options):
                 self.document = document
                 if captured_html is not None:
@@ -776,12 +778,12 @@ def test_worker_renders_checked_revision_after_progress_commit_and_concurrent_ed
 
             render_text = routes._render_text_document_export
 
-            def capture_text(document_snapshot, requested_format):
+            def capture_text(document_snapshot, requested_format, *problems):
                 captured_html.append(document_snapshot.output_html)
                 captured_metadata.append(
                     get_canonical_document_metadata(document_snapshot)
                 )
-                return render_text(document_snapshot, requested_format)
+                return render_text(document_snapshot, requested_format, *problems)
 
             monkeypatch.setattr(routes, "_render_text_document_export", capture_text)
 
@@ -840,6 +842,8 @@ def test_publishing_epub_validates_and_projects_quality_receipt(app, monkeypatch
         )
 
         class ReportingPackager:
+            problems: dict[str, int] = {}
+
             def __init__(self, target_document, output, **kwargs):
                 self.document = target_document
                 self.output = Path(output)

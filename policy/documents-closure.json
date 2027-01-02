@@ -11,7 +11,7 @@
         "bytes": 4300000
       },
       "iarf_assistant.addons.doc_processor": {
-        "member_count": 100,
+        "member_count": 101,
         "bytes": 2600000
       },
       "iarf_assistant.addons.sentence_segmenter": {

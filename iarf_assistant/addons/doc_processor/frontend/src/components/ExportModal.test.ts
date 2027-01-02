@@ -13,7 +13,10 @@ vi.mock("../lib/api", () => ({
     outline: { input_sha256: "a".repeat(64), headings: [], tables: [], images: [], pages: [] }, suggested_chapter_level: 2,
     quality: { schema: "epub-quality-v1", profile: "publishing-v1", input_sha256: "a".repeat(64), options_sha256: "b".repeat(64), artifact_sha256: "0".repeat(64), content_sha256: "0".repeat(64), counts: {}, epubcheck_version: null, issue_count: 0, issues: [], checks: { structure: "not_run", epubcheck: "not_run", ace: "not_run", manual: "not_reviewed" } }
   } : { job_id: "job-1" }),
-  waitForJob: vi.fn(async () => ({ result: { download_url: "/prepared/book" } }))
+  waitForJob: vi.fn(async () => ({ result: {
+    download_url: "/prepared/book",
+    warnings: [{ code: "equation-not-converted", count: 2, message: "Some equations keep their LaTeX source." }]
+  } }))
 }));
 
 const defaultRequestHandler = vi.mocked(requestJson).getMockImplementation()!;
@@ -201,6 +204,7 @@ it.each([["document", "epub"], ["project", "epub"], ["document", "pdf"], ["proje
   await vi.waitFor(() => expect(target.querySelector('a[download]')).toBeTruthy());
   const link = target.querySelector('a[download]') as HTMLAnchorElement;
   expect(link.getAttribute("href")).toBe("blob:prepared-book");
+  await vi.waitFor(() => expect(target.textContent).toContain("Some equations keep their LaTeX source. (2)"));
   expect(link.getAttribute("download")).toMatch(kind === "project" && format === "epub" ? /\.zip$/ : new RegExp(`\\.${format}$`));
   expect(open).not.toHaveBeenCalled();
   if (format === "pdf") {

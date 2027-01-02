@@ -1041,7 +1041,7 @@ class DocProcessorExportTests(unittest.TestCase):
 
         def fake_convert_text(source, to, format, outputfile, extra_args):
             self.assertEqual(to, "docx")
-            self.assertEqual(format, "html")
+            self.assertEqual(format, "html+tex_math_single_backslash")
             heading = BeautifulSoup(source, "html.parser").find("h1")
             self.assertIsNotNone(heading)
             self.assertEqual(heading.get_text(strip=True), "Title")
@@ -1100,7 +1100,7 @@ class DocProcessorExportTests(unittest.TestCase):
 
         def fake_convert_file(source_file, to, format, outputfile, extra_args):
             self.assertEqual(to, "docx")
-            self.assertEqual(format, "html")
+            self.assertEqual(format, "html+tex_math_single_backslash")
             self.assertTrue(Path(source_file).exists())
             html_content = Path(source_file).read_text(encoding="utf-8")
             self.assertIn("<h1>Doc One Title</h1>", html_content)

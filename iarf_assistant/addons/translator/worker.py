@@ -2940,9 +2940,10 @@ def export_project(payload: dict, task_queue, job_id: str):
         pypandoc.convert_file(
             source,
             to=export_format,
-            format="html",
+            # Word and EPUB get real equations; plain text keeps the source.
+            format="html" if suffix == "txt" else "html+tex_math_single_backslash",
             outputfile=str(output),
-            extra_args=["--quiet"],
+            extra_args=["--quiet", *(["--mathml"] if suffix == "epub" else [])],
         )
         if export_format == "docx":
             output.write_bytes(without_picture_sources(output.read_bytes()))
