@@ -50,6 +50,7 @@ from carlina.core.semantic_html import (
 from carlina.core.semantic_html import (
     SEMANTIC_TAG_ATTRIBUTES as TAG_ATTRS,
 )
+from carlina.core.semantic_images import image_description_parts
 from iarf_assistant.core.upload_paths import (
     is_upload_reference,
     resolve_upload_reference,
@@ -327,13 +328,19 @@ def _onix_identifier_type(scheme: str, value) -> str | None:
 
 
 def _describe_lost_image(soup: BeautifulSoup, image: Tag) -> None:
+    figure = image.parent
+    for part in image_description_parts(figure) if figure is not None else ():
+        # Without its picture, a long description is text like any other.
+        if part is not None:
+            part.attrs.pop("class", None)
     alt = str(image.get("alt") or "").strip()
     if not alt and not image.get("id"):
         image.decompose()
         return
     stand_in = soup.new_tag("span")
-    if image.get("id"):
-        stand_in["id"] = image["id"]
+    for name in ("id", "hidden", "aria-hidden", "lang", "dir"):
+        if image.has_attr(name):
+            stand_in[name] = image[name]
     stand_in.string = alt
     image.replace_with(stand_in)
 

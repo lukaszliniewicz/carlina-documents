@@ -81,7 +81,7 @@ export const MCP_CLIENTS: McpClient[] = [
     instruction:
       "Run this in a terminal. If Carlina is already set up there, first run “claude mcp remove --scope user carlina”:",
     setup: (url, token) =>
-      `claude mcp add --transport http --scope user carlina ${url} --header "Authorization: Bearer ${token}"`,
+      `claude mcp add --transport http --scope user carlina "${url}" --header "Authorization: Bearer ${token}"`,
   },
   {
     id: "codex",
@@ -95,7 +95,7 @@ export const MCP_CLIENTS: McpClient[] = [
     label: "OpenCode",
     instruction: "Run this in a terminal:",
     setup: (url, token) =>
-      `opencode mcp add carlina --global --url ${url} --header "Authorization=Bearer ${token}"`,
+      `opencode mcp add carlina --global --url "${url}" --header "Authorization=Bearer ${token}"`,
   },
   { id: "other", label: "Another client" },
 ];

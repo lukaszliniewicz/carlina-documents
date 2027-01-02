@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, Tag
-from bs4.element import NavigableString
+from bs4.element import NavigableString, PageElement
 
 from carlina.core.language import is_rtl_language
 from carlina.core.semantic_diagrams import (
@@ -158,6 +158,53 @@ def _target_id(reference: Tag) -> str:
     return unquote(str(reference.get("href") or "").removeprefix("#"))
 
 
+def _add_notes_of_note(
+    soup: BeautifulSoup,
+    notes: dict[str, Tag],
+    labels: dict[str, int],
+    homes: dict[str, str],
+    target: str,
+) -> None:
+    """Put a note that only another note cites below that one.
+
+    Markdown readers drop a footnote whose only mark stands in a footnote.
+    """
+
+    waiting = [notes[target]]
+    while waiting:
+        for link in waiting.pop(0).find_all(is_doc_noteref):
+            cited = _target_id(link)
+            if cited not in notes or cited in labels:
+                continue
+            mark = link.get_text(strip=True) or "*"
+            sign: PageElement = soup.new_tag("sup", string=mark)
+            if homes.get(cited, target) != target:
+                # It stands below another note, which can be cited here as well.
+                sign = NavigableString(f"\ue000n{labels[homes[cited]]}\ue001")
+            around = link.parent
+            whole = (
+                around is not None
+                and around.name == "sup"
+                and around.get_text(strip=True) == link.get_text(strip=True)
+            )
+            back = [str(link["id"])] if link.get("id") else []
+            (around if whole and around is not None else link).replace_with(sign)
+            if cited in homes:
+                continue
+            homes[cited] = target
+            part = soup.new_tag("div")
+            note = notes[cited].extract()
+            strip_note_markers(note, back, {mark})
+            part.extend(list(note.contents))
+            label = soup.new_tag("sup")
+            label.string = mark
+            opening = part.find("p") or part
+            opening.insert(0, " ")
+            opening.insert(0, label)
+            notes[target].append(part)
+            waiting.append(part)
+
+
 def _take_notes_out(
     soup: BeautifulSoup, numbers: Iterator[int]
 ) -> list[tuple[int, Tag]]:
@@ -182,16 +229,13 @@ def _take_notes_out(
         if not any(id(parent) in note_nodes for parent in link.parents)
     ]
     labels: dict[str, int] = {}
-    while pending:
-        target = pending.pop(0)
-        if target in labels:
-            continue
-        labels[target] = next(numbers)
-        pending += [
-            _target_id(link)
-            for link in notes[target].find_all(is_doc_noteref)
-            if _target_id(link) in notes
-        ]
+    for target in pending:
+        if target not in labels:
+            labels[target] = next(numbers)
+    homes: dict[str, str] = {}
+    for target in labels:
+        _add_notes_of_note(soup, notes, labels, homes, target)
+    references = [link for link in references if not link.decomposed and link.parent]
 
     markers: dict[str, set[str]] = {}
     return_ids: dict[str, list[str]] = {}

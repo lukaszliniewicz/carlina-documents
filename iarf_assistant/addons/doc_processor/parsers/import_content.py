@@ -40,7 +40,30 @@ _UNREADABLE = (
 )
 _UNWRAPPED = frozenset({"button", "form", "noscript"})
 _EMBEDDED = frozenset(
-    {"audio", "canvas", "embed", "iframe", "object", "select", "textarea", "video"}
+    {
+        "audio",
+        "canvas",
+        "embed",
+        "iframe",
+        "input",
+        "object",
+        "select",
+        "textarea",
+        "video",
+    }
+)
+_SILENT_INPUTS = frozenset(
+    {
+        "button",
+        "checkbox",
+        "file",
+        "hidden",
+        "image",
+        "password",
+        "radio",
+        "reset",
+        "submit",
+    }
 )
 _DRAWN = frozenset(
     {"circle", "ellipse", "line", "path", "polygon", "polyline", "rect", "text", "use"}
@@ -138,8 +161,10 @@ def _replace_drawing(drawing: Tag, repairs: list[ReferenceRepair]) -> None:
             if label:
                 image["alt"] = label
             kept.append(image)
-        elif local_name(node) == "text":
-            kept.append(" ".join(node.get_text().split()) + " ")
+        elif local_name(node) in {"text", "foreignobject"} and not any(
+            local_name(parent) == "foreignobject" for parent in node.parents
+        ):
+            kept.append(" ".join(node.get_text(" ").split()) + " ")
     if drawing.get("aria-hidden") != "true" and any(
         local_name(node) in _DRAWN for node in nodes
     ):
@@ -151,7 +176,13 @@ def _replace_drawing(drawing: Tag, repairs: list[ReferenceRepair]) -> None:
 
 def _remove_embedded(tag: Tag, repairs: list[ReferenceRepair]) -> None:
     name = local_name(tag)
-    if name not in {"select", "textarea"} or tag.get_text(strip=True):
+    if name == "input":
+        # Only what was filled in says something; buttons and ticks do not.
+        text = " ".join(str(tag.get("value") or "").split())
+        kind = str(tag.get("type") or "text").strip().lower()
+        if text and kind not in _SILENT_INPUTS:
+            _repair(repairs, "embedded_content_removed", f"input {text}")
+    elif name not in {"select", "textarea"} or tag.get_text(strip=True):
         source = str(tag.get("src") or tag.get("data") or "")
         _repair(repairs, "embedded_content_removed", f"{name} {source}".strip())
     # A fallback picture stands for what cannot be played or run.
@@ -244,6 +275,8 @@ def settle_images(
             and source
             and _local_file(source, directory)
         ):
+            # A saved page may ask for "plate.png?v=1", which is still that file.
+            image["src"] = re.split("[?#]", source, maxsplit=1)[0]
             continue
         if image.get("width") == "1" and image.get("height") == "1":
             # A tracking pixel of a saved web page shows nothing.

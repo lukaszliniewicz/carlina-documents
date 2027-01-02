@@ -115,6 +115,24 @@ function epubPreflightResponse(options = {}) {
 }
 
 describe("BlockWorkspaceApp presentation", () => {
+  it("asks for nothing more once the page has been left", async () => {
+    let arrive;
+    const fetch = vi.fn(() => new Promise((resolve) => { arrive = resolve; }));
+    vi.stubGlobal("fetch", fetch);
+    const view = render(BlockWorkspaceApp, { props: { project: { id: "project-1", engine_contract: "document-block-v1" }, bootstrapData: { projectId: "project-1" } } });
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    const asked = fetch.mock.calls.length;
+    view.unmount();
+    vi.useFakeTimers();
+    try {
+      arrive(new Response(JSON.stringify(workspace(verifiedBlock())), { headers: { "Content-Type": "application/json" } }));
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(fetch).toHaveBeenCalledTimes(asked);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("suggests missing book details while preserving entered values and credits", async () => {
     const proposal = deferred();
     let requested;

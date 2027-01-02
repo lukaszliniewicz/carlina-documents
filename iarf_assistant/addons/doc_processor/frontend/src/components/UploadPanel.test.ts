@@ -210,14 +210,14 @@ describe("UploadPanel files and engines", () => {
     expect(target.textContent).not.toContain("PDF Cleanup");
   });
 
-  it("takes several files, once each, and drops a complaint with the file it was about", async () => {
+  it("takes several files, once each, and goes on naming what it refused", async () => {
     const upload = vi.fn();
     const target = open({}, { upload });
     await choose(target, "one.epub", "two.docx", "old.doc");
     expect(target.querySelector('[role="alert"]')?.textContent).toContain("old.doc cannot be imported");
     await choose(target, "two.docx", "three.txt");
     expect([...target.querySelectorAll("li span")].map((item) => item.textContent)).toEqual(["one.epub", "two.docx", "three.txt"]);
-    expect(target.querySelector('[role="alert"]')).toBeNull();
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("old.doc cannot be imported");
 
     target.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(upload).toHaveBeenCalledOnce();

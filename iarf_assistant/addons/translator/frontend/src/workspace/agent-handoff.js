@@ -9,6 +9,11 @@ export function agentRequest(project, retranslationRequestId = "") {
     : `In Carlina, translate the remaining blocks of ${which}. Start with carlina_translator_start in passive mode, then claim and submit the packets until the job is completed.`;
 }
 
+/** The same for a run that has begun and waits for an agent to go on with it. */
+export function resumeRequest(project) {
+  return `In Carlina, go on with the translation project "${project?.name || "Translation"}" (project_id ${project?.id || ""}). Its run has begun already: find the execution_id with carlina_job_list, then claim and submit its packets until the job is completed.`;
+}
+
 const REASONS = {
   "retranslation-await-external": "This request waits for a research dossier. Attach one first.",
   "retranslation-dossier": "The dossier does not cover all blocks of this request.",

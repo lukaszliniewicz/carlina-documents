@@ -2455,7 +2455,8 @@ def upload_document():
             default_model=default_model,
             effective_engine=engine_id,
             requested_engine=requested_engine,
-            user=current_user,
+            # An agent reads it, so nobody's model has to support anything.
+            user=None if for_agent else current_user,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -4798,7 +4799,7 @@ def upload_project_documents(project_id):
                 default_model=default_model,
                 effective_engine=effective_engine,
                 requested_engine=file_engine,
-                user=current_user,
+                user=None if by_agent else current_user,
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400

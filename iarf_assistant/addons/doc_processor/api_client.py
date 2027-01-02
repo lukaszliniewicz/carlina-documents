@@ -10,6 +10,7 @@ from .metadata_service import (
     get_canonical_document_metadata,
     normalize_document_metadata_payload,
 )
+from .parsers import LEGACY_WORD_MESSAGE
 from .semantic_document import (
     canonicalize_document_html,
     is_current_semantic_document,
@@ -777,6 +778,8 @@ class DocProcessorClient:
     ) -> str:
         """Select and execute a document extractor through its capability handle."""
 
+        if Path(filepath).suffix.lower() == ".doc":
+            return f"Error: {LEGACY_WORD_MESSAGE}"
         engines = self.get_engines()
         if not engines:
             return "Error: No engines are currently installed and active."

@@ -71,3 +71,30 @@ it('starts with the margins that fit the text, in one size for both sides',async
   expect(size(sent.crop_boxes.right)).toEqual([0.7,0.8]);
   await unmount(component);
 });
+
+it('never saves the margins suggested for the other order of pages',async ()=>{
+  const suggestion=(box:number[])=>({suggested_crop_box:box,used_page_count:1});
+  const answers:((value:unknown)=>void)[]=[];
+  vi.mocked(loadCropPreview).mockImplementation(()=>new Promise((resolve,reject)=>answers.push(((value:unknown)=>value instanceof Error?reject(value):resolve(value as never)))));
+  vi.mocked(saveCrop).mockReset().mockResolvedValue(undefined as never);
+  const target=document.createElement('div');document.body.append(target);
+  const component=mount(CropModal,{target,props:{open:true,documentId:'doc-1'}});
+  const press=(name:string)=>[...target.querySelectorAll('button')].find(b=>b.textContent?.trim()===name)!;
+  await vi.waitFor(()=>expect(answers).toHaveLength(1));
+  answers[0]({success:true,previews:{left:suggestion([0.1,0.1,0.8,0.9]),right:suggestion([0.2,0.1,0.9,0.9])}});
+  await vi.waitFor(()=>expect(press('Crop and start').disabled).toBe(false));
+  const side=[...target.querySelectorAll('select')].find(item=>item.querySelector('option[value="left"]'))!;
+  side.value='left';side.dispatchEvent(new Event('change',{bubbles:true}));await tick();
+  expect(press('Crop and start').disabled).toBe(true);
+  await vi.waitFor(()=>expect(answers).toHaveLength(2));
+  answers[1](new Error('No preview.'));
+  await vi.waitFor(()=>expect(press('Crop and start').disabled).toBe(false));
+  [...target.querySelectorAll('button')].find(b=>b.textContent?.trim()==='Exclude')!.click();await tick();
+  await vi.waitFor(()=>expect(answers).toHaveLength(3));
+  answers[2](new Error('No preview.'));
+  await vi.waitFor(()=>expect(press('Crop and start').disabled).toBe(false));
+  press('Crop and start').click();await tick();
+  expect(target.querySelector('[role="alert"]')?.textContent).toContain('Draw a frame');
+  expect(saveCrop).not.toHaveBeenCalled();
+  await unmount(component);
+});

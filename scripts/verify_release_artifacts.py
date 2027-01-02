@@ -58,17 +58,17 @@ REQUIRED_CORE_ARTIFACT_MEMBERS = (
     "iarf_assistant/templates/public_layout.html",
 )
 CORE_FRONTEND_MANIFEST_MEMBER = "iarf_assistant/static/frontend/manifest.json"
-# The dev26 Workbench candidate with Translator 2.12.0 (review records,
-# flags, reports and passive pre-analysis) produces 1,282 wheel members and
-# 2,295 source members. Keep a narrowly measured bound.
-MAX_WHEEL_FILES = 1_286
-MAX_SDIST_FILES = 2_300
+# The dev30 Workbench candidate with the fixes of January 2027 (about 35 new
+# modules and their tests) has 1,326 wheel members and 2,420 source members.
+# Keep a narrowly measured bound.
+MAX_WHEEL_FILES = 1_332
+MAX_SDIST_FILES = 2_430
 MAX_FILES = {"wheel": MAX_WHEEL_FILES, "sdist": MAX_SDIST_FILES}
-# Reviewed dev26 candidate measures 26,991,263 wheel / 44,936,568 sdist
-# bytes before this ratchet-only source edit. Keep expansion budgets unchanged.
+# That candidate measures 27,860,214 wheel / 46,964,243 sdist bytes. Keep
+# expansion budgets unchanged.
 MAX_ARCHIVE_BYTES = {
-    "wheel": 27_010_000,
-    "sdist": 44_960_000,
+    "wheel": 27_900_000,
+    "sdist": 47_040_000,
 }
 MAX_EXPANDED_BYTES = {
     "wheel": 80 * 1024 * 1024,

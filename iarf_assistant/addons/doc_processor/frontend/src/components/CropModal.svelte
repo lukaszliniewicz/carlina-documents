@@ -408,6 +408,8 @@
     previewAbortController?.abort();
     previewLoading = true;
     previewError = "";
+    // Suggested margins belong to the pages and the mode that they were made for.
+    if (followsSuggestion) singleCrop = leftCrop = rightCrop = null;
     previewTimer = setTimeout(() => {
       previewTimer = null;
       refreshPreview();
@@ -434,7 +436,7 @@
       const payload = await loadCropPreview(documentId, cropMode, firstPageSide, Array.from(excludedPages), controller.signal);
       if (requestId === previewRequestId) {
         previews = payload.previews || {};
-        if (followsSuggestion) useSuggestion();
+        if (followsSuggestion) useSuggestion(true);
       }
     } catch (err) {
       if (requestId === previewRequestId) {
@@ -498,8 +500,8 @@
   }
 
   /** Start with the margins that fit the text, until the reader sets others. */
-  function useSuggestion() {
-    const untouched = describeCrop() === initialCropState;
+  function useSuggestion(automatic = false) {
+    const untouched = automatic && describeCrop() === initialCropState;
     const box = (key: "single" | "left" | "right") => normaliseCropBox(previews[key]?.suggested_crop_box);
     if (!(cropMode === "single" ? box("single") : box("left") || box("right"))) return;
     singleCrop = cropMode === "single" ? box("single") : null;
@@ -545,7 +547,7 @@
     if (!documentId) {
       return;
     }
-    if (!clearCropBoxes && !hasCropSelection() && excludedCount === 0) {
+    if (!clearCropBoxes && !hasCropSelection()) {
       error = "Draw a frame around the text first, or keep the whole pages.";
       return;
     }
@@ -694,10 +696,10 @@
 
   <div slot="footer" class="dp-modal-footer">
     <div>
-      <button class="button" type="button" disabled={saving || followsSuggestion || previewLoading || !hasSuggestion} on:click={useSuggestion}>Back to the suggestion</button>
+      <button class="button" type="button" disabled={saving || followsSuggestion || previewLoading || !hasSuggestion} on:click={() => useSuggestion()}>Back to the suggestion</button>
       <button class="button" type="button" disabled={saving} on:click={() => submit(true)}>Keep whole pages</button>
     </div>
-    <button class="button success" type="button" disabled={saving} on:click={() => submit(false)}>
+    <button class="button success" type="button" disabled={saving || (followsSuggestion && previewLoading)} on:click={() => submit(false)}>
       {#if saving}<Icon name="refresh" size={16} class="dp-spin" />{/if}
       Crop and start
     </button>

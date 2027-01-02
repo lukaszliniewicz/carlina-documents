@@ -29,6 +29,9 @@
   export let files: File[] = [];
   /** Why the last import did not work, or what has to be chosen first. */
   export let problem = "";
+  let reasoningProblem = "";
+  /** Files that were chosen here and cannot be imported. */
+  let refusedNames: string[] = [];
 
   const dispatch = createEventDispatcher<{ upload: void }>();
   let fileInput: HTMLInputElement | undefined;
@@ -114,10 +117,10 @@
       reasoningSlots = await saveReasoningSettings({
         [slot]: { model_id: modelId, level }
       });
-      problem = "";
+      reasoningProblem = "";
     } catch (error) {
       reasoningSlots = previousSlots;
-      problem = error instanceof Error ? error.message : "Unable to save reasoning settings.";
+      reasoningProblem = error instanceof Error ? error.message : "Unable to save reasoning settings.";
     }
   }
 
@@ -134,16 +137,21 @@
       ...files,
       ...added.filter((file) => !refused.has(file) && !known.has(`${file.name}:${file.size}:${file.lastModified}`))
     ];
-    problem = refused.size
-      ? `${[...refused].map((file) => file.name).join(", ")} cannot be imported. Choose PDF, EPUB, DOCX, ODT, RTF, HTML, FB2, CSV, MSG or TXT files.`
-      : "";
+    refusedNames = [...new Set([...refusedNames, ...[...refused].map((file) => file.name)])];
+    problem = refusal();
     if (fileInput) fileInput.value = "";
   }
 
   function removeFile(file: File) {
     files = files.filter((item) => item !== file);
     // What was wrong may have been about that file.
-    problem = "";
+    problem = refusal();
+  }
+
+  function refusal(): string {
+    return refusedNames.length
+      ? `${refusedNames.join(", ")} cannot be imported. Choose PDF, EPUB, DOCX, ODT, RTF, HTML, FB2, CSV, MSG or TXT files.`
+      : "";
   }
 
   function modelIsVisionReady(modelId: string): boolean {
@@ -443,8 +451,8 @@
   {/if}
 
   <div class="dp-import-actions">
-    {#if problem}
-      <p class="dp-inline-error" role="alert"><Icon name="warning" size={15} /> {problem}</p>
+    {#if problem || reasoningProblem}
+      <p class="dp-inline-error" role="alert"><Icon name="warning" size={15} /> {problem || reasoningProblem}</p>
     {/if}
     <button class="button dp-primary-action" type="submit" disabled={!files.length || busy}>
       {#if busy}<Icon name="refresh" size={16} class="dp-spin" />{/if}

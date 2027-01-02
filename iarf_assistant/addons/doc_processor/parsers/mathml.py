@@ -195,7 +195,8 @@ def math_to_tex(math: Tag) -> str | None:
         return alternative
     try:
         return _convert(math).strip() or None
-    except _Unsupported:
+    except _Unsupported, RecursionError:
+        # Nested too deeply to be a formula that anybody wrote.
         return None
 
 

@@ -130,6 +130,8 @@
   const activePageKey = $derived(
     routePageKey(pathname, addonMatch, frontendCoreRoutes(bootstrap)),
   );
+  /** Applications and the chat scroll inside themselves. */
+  const fillsScreen = $derived(Boolean(addonMatch) || activePageKey === "/");
   const activeContribution = $derived(
     addonMatch
       ? bootstrap.ui_contributions.find(
@@ -462,7 +464,7 @@
   }
 </script>
 
-<div class="app-shell" class:sidebar-collapsed={collapsed} class:fills-screen={Boolean(addonMatch)}>
+<div class="app-shell" class:sidebar-collapsed={collapsed} class:fills-screen={fillsScreen}>
   <Sidebar
     navigation={bootstrap.navigation}
     product={bootstrap.product}

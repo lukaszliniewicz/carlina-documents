@@ -101,6 +101,22 @@ it("opens the review that an agent gave a link to", async () => {
   await vi.waitFor(() => expect(target.querySelector("dialog[open]")).toBeTruthy());
 });
 
+it("keeps the page that was asked for while the library was loading", async () => {
+  const [first, second] = ["doc-1", "doc-2"].map((id) => ({ ...book, id, title: id, agent: null, status: "needs_cropping" }));
+  let arrive: (documents: unknown) => void = () => {};
+  vi.mocked(loadDocuments).mockReset()
+    .mockImplementationOnce(() => new Promise((resolve) => { arrive = resolve as typeof arrive; }))
+    .mockResolvedValue([first, second] as never);
+  const target = open({ currentPath: "/addons/doc_processor/?document_id=doc-1&review=crop" });
+  await vi.waitFor(() => expect(loadDocuments).toHaveBeenCalledOnce());
+  const shown = (component as { showPath(path: string): Promise<void> }).showPath("/addons/doc_processor/");
+  arrive([first, second]);
+  await shown;
+  await vi.advanceTimersByTimeAsync(1000);
+  await tick();
+  expect(target.querySelector("dialog[open]")).toBeNull();
+});
+
 it("follows such a link also when the next look at the library overtakes it", async () => {
   const waiting = { ...book, agent: null, status: "needs_cropping" };
   vi.mocked(loadDocuments).mockReset()

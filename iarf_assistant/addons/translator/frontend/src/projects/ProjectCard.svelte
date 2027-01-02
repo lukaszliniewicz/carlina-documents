@@ -1,7 +1,7 @@
 <script>
   import { CopyButton } from "@carlina/ui";
   import { ACTIVE_PROJECT_STATUSES, formatStatus } from "../lib/utils.js";
-  import { agentRequest } from "../workspace/agent-handoff.js";
+  import { resumeRequest } from "../workspace/agent-handoff.js";
 
   export let project;
   export let modelOptions = [];
@@ -105,7 +105,7 @@
 
   <div class="actions">
     <button class="btn btn-primary" type="button" on:click={() => onOpen(project)}>{actionLabel()}</button>
-    {#if waiting}<CopyButton label="Copy message for your agent" text={agentRequest(project)} />{/if}
+    {#if waiting}<CopyButton label="Copy message for your agent" text={resumeRequest(project)} />{/if}
     <button class="btn btn-danger btn-compact" type="button" on:click={() => onDelete(project)}>Delete</button>
   </div>
 </article>
