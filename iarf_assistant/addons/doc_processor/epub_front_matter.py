@@ -19,6 +19,7 @@ from .epub_structure import (
     epub_labels,
     governing_heading_level,
     is_cover_image,
+    label_text,
     source_epub_role,
 )
 
@@ -216,6 +217,30 @@ def _editable(tag: Tag) -> bool:
     )
 
 
+def front_matter_unbounded(
+    soup: BeautifulSoup, metadata: Mapping[str, object], options: Mapping[str, object]
+) -> bool:
+    """True when only back matter marks the body, so the book would count as front."""
+    if any(
+        options.get(name)
+        for name in (
+            "omitted_front_matter",
+            "front_matter_edits",
+            "front_matter_breaks",
+        )
+    ):
+        return False
+    root, units = _units(soup, metadata, options)
+    body = {"chapter", "part", "introduction", "bodymatter"}
+    return bool(units) and not (
+        any(_role(tag, metadata, options) in body for tag in root.find_all(_HEADING))
+        or any(
+            source_epub_role(tag) in body
+            for tag in root.find_all(True, recursive=False)
+        )
+    )
+
+
 def review_front_matter(
     soup: BeautifulSoup, metadata: Mapping[str, object], options: Mapping[str, object]
 ) -> list[dict[str, object]]:
@@ -236,7 +261,7 @@ def review_front_matter(
             for tag in [node, *node.find_all("p")]:
                 if tag.name != "p" or not tag.get("id") or block_count >= 512:
                     continue
-                text = tag.get_text(" ", strip=True)
+                text = label_text(tag)
                 if not text:
                     continue
                 identifier = str(tag["id"])
@@ -260,7 +285,7 @@ def review_front_matter(
                 "source_anchor": source_anchor,
                 "role": unit.role,
                 "title": " ".join(
-                    node.get_text(" ", strip=True)
+                    label_text(node)
                     or " ".join(
                         str(image.get("alt") or "")
                         for image in (

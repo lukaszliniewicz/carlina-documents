@@ -24,6 +24,11 @@ class EpubValidationResult:
     ace_version: str | None = None
     ace_findings: bool = False
 
+    @property
+    def rejected_by_epubcheck(self) -> bool:
+        """EPUBCheck decided: a failure that only informs is followed by Ace."""
+        return not self.passed and self.epubcheck == "failed" and self.ace != "failed"
+
     def as_legacy_tuple(self) -> tuple[bool, str | None]:
         return self.passed, self.message
 
@@ -351,8 +356,11 @@ def validate_epub_structure(output_path: str) -> tuple[bool, str | None]:
 
             for node in list(metadata):
                 node_name = element_local_name(node)
-                if node_name != "link" and not " ".join(
-                    "".join(node.itertext()).split()
+                # The EPUB 2 cover meta says it in attributes.
+                if (
+                    node_name != "link"
+                    and not (node_name == "meta" and node.get("content"))
+                    and not " ".join("".join(node.itertext()).split())
                 ):
                     return False, f"EPUB metadata value must not be empty: {node_name}"
                 refines = str(node.get("refines") or "")
@@ -697,20 +705,49 @@ def validate_epub_file(
     if not passed:
         return EpubValidationResult(False, message, "not_run")
     epubcheck_result = run_official_epubcheck(output_path, config=config)
-    if not epubcheck_result.passed:
+    # One that only happens to be installed reports what it found, like Ace. Versions
+    # differ in what they accept: 5.4.0 rejects valid labels.
+    if not epubcheck_result.passed and _epubcheck_decides(config):
         return epubcheck_result
 
     ace_result = run_ace(output_path, config=config)
-    optional_findings = ace_result.ace_findings and not _ace_required(config)
+    passed = ace_result.passed or (
+        ace_result.ace_findings and not _ace_required(config)
+    )
     return EpubValidationResult(
-        epubcheck_result.passed and (ace_result.passed or optional_findings),
-        epubcheck_result.message or ace_result.message,
+        passed,
+        (epubcheck_result.message if passed else None) or ace_result.message,
         epubcheck_result.epubcheck,
         epubcheck_result.version,
         ace_result.ace,
         ace_result.ace_version,
         ace_result.ace_findings,
     )
+
+
+def _epubcheck_decides(config: Mapping[str, object] | None) -> bool:
+    """Tell whether somebody has chosen or required the checker."""
+    executable, jar_path, required = _epubcheck_settings(config)
+    return bool(executable or jar_path or required)
+
+
+def _epubcheck_settings(
+    config: Mapping[str, object] | None,
+) -> tuple[object, object, bool]:
+    chosen = config or {}
+    return (
+        chosen.get("EPUBCHECK_EXECUTABLE") or os.environ.get("EPUBCHECK_EXECUTABLE"),
+        chosen.get("EPUBCHECK_JAR") or os.environ.get("EPUBCHECK_JAR"),
+        _switched_on(
+            chosen["EPUBCHECK_REQUIRED"]
+            if "EPUBCHECK_REQUIRED" in chosen
+            else os.environ.get("EPUBCHECK_REQUIRED")
+        ),
+    )
+
+
+def _switched_on(value: object) -> bool:
+    return value is True or str(value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 _VERSION_PATTERN = re.compile(
@@ -758,17 +795,7 @@ def run_official_epubcheck(
     output_path: str, *, config: Mapping[str, object] | None = None
 ) -> EpubValidationResult:
     """Run EPUBCheck when installed or explicitly configured."""
-    app_config = config or {}
-    executable = app_config.get("EPUBCHECK_EXECUTABLE") or os.environ.get(
-        "EPUBCHECK_EXECUTABLE"
-    )
-    jar_path = app_config.get("EPUBCHECK_JAR") or os.environ.get("EPUBCHECK_JAR")
-    required_value = app_config.get("EPUBCHECK_REQUIRED")
-    if "EPUBCHECK_REQUIRED" not in app_config:
-        required_value = os.environ.get("EPUBCHECK_REQUIRED")
-    epubcheck_required = required_value is True or str(
-        required_value
-    ).strip().lower() in {"1", "true", "yes", "on"}
+    executable, jar_path, epubcheck_required = _epubcheck_settings(config)
     command: list[str] | None = None
     configured = bool(executable or jar_path)
 
@@ -867,12 +894,7 @@ def _ace_required(config: Mapping[str, object] | None) -> bool:
         required_value = config["ACE_REQUIRED"]
     else:
         required_value = os.environ.get("ACE_REQUIRED")
-    return required_value is True or str(required_value).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    return _switched_on(required_value)
 
 
 def _ace_outcome(assertion: Mapping[str, object]) -> str | None:

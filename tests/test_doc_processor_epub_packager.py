@@ -685,7 +685,9 @@ def test_pdf_pagebreaks_generate_page_list_and_pagination_metadata(tmp_path):
 
     assert [link.text for link in page_links] == ["1", "2"]
     assert "pageNavigation" in features
-    assert source_of is not None and source_of.text == "pagination"
+    # Without source metadata or an ISBN nothing names the pagination source:
+    # the upload's filename is private.
+    assert source_of is None
 
 
 def test_epub_packager_rejects_broken_internal_links_and_duplicate_ids(tmp_path):
@@ -758,10 +760,10 @@ def test_epub_packager_preserves_translator_compatible_rich_semantics(tmp_path):
     assert root.find(".//xhtml:address", XHTML_NS).text == "Author address"
     assert ordered_list is not None and ordered_list.get("start") == "4"
     assert ordered_list.find("xhtml:li", XHTML_NS).get("value") == "7"
-    assert table is not None and table.get("summary") == "Summary"
+    assert table is not None and table.get("summary") is None
     assert table.find("xhtml:colgroup", XHTML_NS).get("span") == "1"
     assert table.find(".//xhtml:th", XHTML_NS).get("abbr") == "Term"
-    assert table.find(".//xhtml:td", XHTML_NS).get("abbr") == "Value"
+    assert table.find(".//xhtml:td", XHTML_NS).get("abbr") is None
     assert figure is not None
     assert figure.find("xhtml:img", XHTML_NS).get("loading") == "lazy"
     assert figure.find("xhtml:figcaption", XHTML_NS).text == "Caption"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import mimetypes
 import subprocess
 import tempfile
@@ -41,6 +42,7 @@ from .semantic_document import serialize_semantic_html, validate_semantic_export
 RESOURCE_INDEX_KEY = "semantic_export_resources_v1"
 VALIDATION_PROFILE = "document-processor-semantic-export"
 VALIDATION_PROFILE_VERSION = "2"
+logger = logging.getLogger(__name__)
 _PRIVATE_RESOURCE_KEYS = {
     "ref",
     "source",
@@ -589,7 +591,12 @@ def export_semantic_document(
                 config=current_app.config if has_app_context() else None,
             )
             if not validation.passed:
-                raise SemanticExportError("semantic-export-epub-validation-failed")
+                logger.warning("EPUB check failed: %s", validation.message)
+                raise SemanticExportError(
+                    "semantic-export-epubcheck-failed"
+                    if validation.rejected_by_epubcheck
+                    else "semantic-export-epub-validation-failed"
+                )
             quality = packager.quality_report(
                 structure="passed",
                 epubcheck=validation.epubcheck,

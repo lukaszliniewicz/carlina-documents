@@ -44,7 +44,8 @@ SEMANTIC_EXPORT_CONTRACT_VERSION = "semantic-export-v1"
 SEMANTIC_EXPORT_FORMATS = frozenset({"html", "epub", "docx", "pdf"})
 MAX_SEMANTIC_EXPORT_HTML_BYTES = 20 * 1024 * 1024
 MAX_SEMANTIC_EXPORT_METADATA_BYTES = 16 * 1024
-MAX_SEMANTIC_EXPORT_RESOURCES = 512
+# Illustrated textbooks have well over a thousand figures.
+MAX_SEMANTIC_EXPORT_RESOURCES = 4096
 MAX_SEMANTIC_EXPORT_RESOURCE_BYTES = 25 * 1024 * 1024
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCE_REF_RE = re.compile(r"^res_[A-Za-z0-9_-]{16,128}$")

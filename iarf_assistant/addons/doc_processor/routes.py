@@ -5492,6 +5492,9 @@ def export_project(project_id):
                     {
                         "epub_image_mode": epub_image_mode,
                         "include_source_toc": include_source_toc,
+                        # Fixed at admission: jobs queued without it keep the
+                        # retained exporter.
+                        "epub_options": {},
                     }
                 )
             if start_h2_on_new_page:
@@ -5550,6 +5553,9 @@ def export_project(project_id):
                     {
                         "epub_image_mode": epub_image_mode,
                         "include_source_toc": include_source_toc,
+                        # Fixed at admission: jobs queued without it keep the
+                        # retained exporter.
+                        "epub_options": {},
                     }
                 )
             if start_h2_on_new_page:

@@ -120,7 +120,13 @@ def semantic_epub_review_sha256(request: Mapping[str, object]) -> str:
         snapshot["metadata"] = {
             key: value
             for key, value in cast(Mapping[str, object], metadata).items()
-            if key not in {"operation-witness-json", "operation-witness-sha256"}
+            if key
+            not in {
+                "operation-witness-json",
+                "operation-witness-sha256",
+                # An identity, not a reviewed choice.
+                "publication-id",
+            }
         }
     return epub_review_sha256(snapshot)
 

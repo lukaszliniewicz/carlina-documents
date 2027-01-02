@@ -20,7 +20,11 @@ from carlina.core.epub_export import (
 from carlina.core.export_notes import normalize_export_note_roles
 from carlina.core.semantic_html import SAFE_LANGUAGE_RE
 
-from .epub_front_matter import apply_front_matter, review_front_matter
+from .epub_front_matter import (
+    apply_front_matter,
+    front_matter_unbounded,
+    review_front_matter,
+)
 from .epub_notes import is_export_note as _is_note
 from .epub_notes import is_within_notes as _within_notes
 from .epub_notes import note_tokens as _tokens
@@ -335,9 +339,11 @@ def preflight_epub(
         project_selected_cover(
             soup, metadata, title=str(metadata.get("title") or "Document")
         )
+    publishing = options.get("profile") == "publishing-v2"
+    unbounded = publishing and front_matter_unbounded(soup, metadata, options)
     front_matter = (
-        review_front_matter(soup, metadata, options)
-        if options.get("profile") == "publishing-v2"
+        ([] if unbounded else review_front_matter(soup, metadata, options))
+        if publishing
         else None
     )
     outline = review_epub_outline(str(soup), metadata)
@@ -347,6 +353,8 @@ def preflight_epub(
     outline["input_sha256"] = input_sha256
     active_options = apply_front_matter(soup, metadata, options)
     structure = apply_epub_structure(soup, metadata, active_options)
+    if unbounded:
+        structure.issue("front-matter-needs-chapter-level")
     project_publication_notes(soup, metadata, options, structure, language)
     diagnose_publication(soup, structure, options, language)
     for figure in merge_figure_captions(soup):

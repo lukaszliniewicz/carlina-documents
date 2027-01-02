@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -154,6 +155,24 @@ def _tokens(tag: Tag, attribute: str) -> set[str]:
     )
 
 
+SEPARATING_TAGS = [
+    "br", "p", "div", "li", "ol", "ul", "dl", "dt", "dd", "table", "tr", "td",
+    "th", "blockquote", "figure", "figcaption", "section", "article", "caption",
+    "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+]  # fmt: skip
+
+
+def label_text(tag: Tag) -> str:
+    """One line of a node's words; inline markup never splits a word."""
+    projected = deepcopy(tag)
+    for reading in projected.find_all(["rt", "rp"]):
+        reading.decompose()
+    for node in projected.find_all(SEPARATING_TAGS):
+        node.insert_before(" ")
+        node.insert_after(" ")
+    return " ".join(projected.get_text().split())
+
+
 def publication_heading_text(heading: Tag) -> str:
     """Label a heading without reproducing its live citations or page markers."""
     projected = equations_as_source(deepcopy(heading))
@@ -164,11 +183,10 @@ def publication_heading_text(heading: Tag) -> str:
             or "footnote-ref" in _tokens(tag, "class")
             or tag.has_attr("hidden")
             or str(tag.get("aria-hidden") or "").lower() == "true"
-            or tag.name in {"rt", "rp"}
         )
     ):
         marker.decompose()
-    return " ".join(projected.get_text(" ", strip=True).split())
+    return label_text(projected)
 
 
 def assign_review_anchors(soup: BeautifulSoup) -> None:
@@ -455,6 +473,8 @@ def apply_epub_structure(
     known_body = False
     title = str(metadata.get("title") or "").strip().casefold()
     part_depth = 0
+    part_level = 0
+    publishing = options.get("profile") == "publishing-v2"
     for heading in soup.find_all(_HEADING):
         if any(_is_note(parent) for parent in heading.parents):
             continue
@@ -478,26 +498,57 @@ def apply_epub_structure(
                 known_body = True
             if role == "part":
                 part_depth = 1
+                part_level = level
             elif role in _FRONT_ROLES | _BACK_ROLES:
                 part_depth = 0
             nav_level = part_depth + 1 if role == "chapter" else 1
             heading["data-epub-nav-level"] = str(nav_level)
             if role in {"cover", "titlepage", "copyright-page", "toc"}:
                 heading["data-epub-nav-skip"] = "true"
+        elif (
+            publishing
+            and structure.chapter_level is not None
+            and level < structure.chapter_level
+        ):
+            # A part or back matter ranked above the chapters: it starts its own
+            # file and holds the chapters that follow it. No role is claimed.
+            heading["data-epub-break"] = "true"
+            heading["data-epub-nav-level"] = "1"
+            part_depth = 1
+            part_level = level
+        elif publishing and part_depth and level == part_level:
+            part_depth = 0
         elif known_body and structure.chapter_level is not None:
             heading["data-epub-nav-level"] = str(
                 min(6, part_depth + 1 + max(1, level - structure.chapter_level))
             )
-    if structure.chapter_level is None and not any(
-        role in _BODY_ROLES for role in structure.roles.values()
-    ):
-        structure.issue("structure-needs-review")
+    if structure.chapter_level is None:
+        body = _BODY_ROLES.intersection(structure.roles.values())
+        if not body:
+            structure.issue("structure-needs-review")
+        if publishing and body <= {"part"}:
+            _break_at_repeated_rank(soup)
     if str(options.get("direction")) in {"ltr", "rtl"}:
         container = soup.find("main")
         if container is not None:
             container["dir"] = str(options["direction"])
     _attach_notes_heading(soup, structure)
     return structure
+
+
+def _break_at_repeated_rank(soup: BeautifulSoup) -> None:
+    """Without chapter evidence, split files at the highest repeated heading rank."""
+    headings = [
+        heading
+        for heading in soup.find_all(_HEADING)
+        if not heading.get("data-epub-role")
+        and not any(_is_note(parent) for parent in heading.parents)
+    ]
+    counts = Counter(int(heading.name[1]) for heading in headings)
+    rank = min((level for level, count in counts.items() if count > 1), default=0)
+    for heading in headings:
+        if int(heading.name[1]) <= rank:
+            heading["data-epub-break"] = "true"
 
 
 def _attach_notes_heading(soup: BeautifulSoup, structure: EpubStructure) -> None:
@@ -619,10 +670,18 @@ def group_global_endnotes(
             recursive=False,
         ):
             previous: Tag | None = None
+            # A neutral list is closed before each group, so that no note starts
+            # with the heading. Native lists keep their counters and stay whole.
+            neutral = listing.name == "div"
+            current = listing
+            filled = False
             for item in list(listing.find_all(True, recursive=False)):
+                if current is not listing:
+                    current.append(item.extract())
                 note = item if _is_note(item) else item.find(_is_note)
                 if note is None:
                     previous = None
+                    filled = True
                     continue
                 unit = _owning_unit(
                     note,
@@ -635,16 +694,21 @@ def group_global_endnotes(
                         "note-ownership-needs-review", str(note.get("id") or "")
                     )
                     previous = None
+                    filled = True
                     continue
                 if previous is unit.heading:
+                    filled = True
                     continue
                 previous = unit.heading
-                if (
-                    item.find(
-                        lambda tag: tag.get("data-epub-generated") == "note-group"
-                    )
-                    is not None
+                before = current.find_previous_sibling(True)
+                if item.find(
+                    lambda tag: tag.get("data-epub-generated") == "note-group"
+                ) is not None or (
+                    not filled
+                    and before is not None
+                    and before.get("data-epub-generated") == "note-group"
                 ):
+                    filled = True
                     continue
                 heading = soup.new_tag(
                     "h3",
@@ -658,10 +722,19 @@ def group_global_endnotes(
                 heading.string = (
                     f"{labels['notes']} — {publication_heading_text(unit.heading)}"
                 )
-                # Keep the list's address and every item in their existing order.
-                # A group heading inside the item's flow avoids splitting a
-                # protected collection or changing native source list counters.
-                item.insert(0, heading)
+                if not neutral:
+                    item.insert(0, heading)
+                    continue
+                if filled:
+                    # The list's address stays with its first part.
+                    part = soup.new_tag(current.name)
+                    part.attrs.update(current.attrs)
+                    part.attrs.pop("id", None)
+                    current.insert_after(part)
+                    part.append(item.extract())
+                    current = part
+                current.insert_before(heading)
+                filled = True
 
 
 def add_note_backlinks(soup: BeautifulSoup, language: str) -> None:

@@ -18,6 +18,14 @@ request serialisation, idempotency, passive instructions, assembly bytes and
 report-less export readback remain valid. HTML, DOCX and PDF reject these
 EPUB-only options and keep their existing projection contracts.
 
+Project exports of Document Processor are admitted with `{}`. Jobs queued without
+the field keep the retained exporter. A publishing-v2 file starts a new content
+document for a part or back matter ranked above the chapters, and at the highest
+repeated heading rank when no chapter level is known. Its page list and landmarks
+are hidden from the reading flow. The name of an uploaded document is never given as the
+source of its page numbers. A translation keeps one unique identifier between exports of the same
+project, language and layout.
+
 Source HTML and canonical metadata stay immutable during export. Reviewed roles,
 note placement, table headers, image descriptions and printed folios are edition
 choices. Source evidence takes precedence over a conservative DOM fallback.
