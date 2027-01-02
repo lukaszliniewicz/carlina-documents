@@ -13,7 +13,11 @@ from ...extensions import db
 from .alignment_contract import target_alignment_projection
 from .block_contract import canonical_json
 from .block_workspace_api import load_block_source_plan
-from .export_metadata import ExportMetadataError, normalize_export_metadata
+from .export_metadata import (
+    MAX_EXPORT_METADATA_JSON_BYTES,
+    ExportMetadataError,
+    normalize_export_metadata,
+)
 from .models import TranslationTargetAlignmentActive, TranslationTargetBlockActive, TranslationTargetBlockRevision
 from .target_persistence import rehydrate_target_revision, verify_active_pair
 
@@ -125,7 +129,7 @@ def merge_metadata_draft(packet: Mapping[str, Any], response: object) -> dict[st
     """Accept only descriptive suggestions, retaining every existing value."""
 
     if isinstance(response, str):
-        if len(response.encode("utf-8")) > 16_384:
+        if len(response.encode("utf-8")) > MAX_EXPORT_METADATA_JSON_BYTES:
             raise ExportMetadataError("export-metadata-draft-size")
         try:
             response = json.loads(response)
@@ -133,7 +137,13 @@ def merge_metadata_draft(packet: Mapping[str, Any], response: object) -> dict[st
             raise ExportMetadataError("export-metadata-draft-json") from None
     if not isinstance(response, Mapping) or not Draft202012Validator(DRAFT_SCHEMA).is_valid(response):
         raise ExportMetadataError("export-metadata-draft-schema")
-    proposed = normalize_export_metadata({key: value for key, value in response.items() if value})
+    proposed: dict[str, Any] = {}
+    for key, value in response.items():
+        # One field that does not fit does not cost the other suggestions.
+        try:
+            proposed.update(normalize_export_metadata({key: value} if value else {}))
+        except ExportMetadataError:
+            continue
     current = normalize_export_metadata(packet["metadata"])
     for field in packet["editable_fields"]:
         if field in DRAFT_FIELDS and proposed.get(field) and not current.get(field):

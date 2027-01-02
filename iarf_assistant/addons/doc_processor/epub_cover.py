@@ -9,6 +9,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol, Self, cast
 
+from carlina.core.export_notes import reader_labels
+
 
 class _Rect(Protocol):
     x0: float
@@ -385,8 +387,12 @@ def _build_title_cover_pdf(metadata: object, *, title: object) -> bytes:
             )
         if translators:
             page.draw_line((74, 786), (526, 786), color=(0.82, 0.79, 0.72), width=0.8)
+            labels = reader_labels(metadata.get("language"))
             translator_markup = (
-                '<div class="translator-label">Translated by</div>'
+                ""
+                if labels.fallback_language
+                else f'<div class="translator-label">{labels.translated_by}</div>'
+            ) + (
                 f'<div class="translators">{html.escape(", ".join(translators), quote=True)}</div>'
             )
             _insert_cover_text(

@@ -407,9 +407,9 @@ def test_rendered_notes_are_numbered_escaped_and_backlinked() -> None:
     assert not soup.select('[role="doc-endnotes"] [role="doc-footnote"]')
     assert 'role="doc-backlink"' in rendered
     assert "Meaning &amp; <strong>use</strong> for <em>readers</em> with <code>dao</code>." in rendered
-    assert 'aria-label="Translator note T1">[T1]</a>' in rendered
+    assert 'aria-label="Przypis tłumacza T1">[T1]</a>' in rendered
     assert '<span class="footnote-marker">T1. </span>' in rendered
-    assert "Translator’s note:" in rendered
+    assert "Przypis tłumacza:" in rendered
     assert rendered.index("dao") < rendered.index('role="doc-noteref"')
 
     with pytest.raises(BlockContractError, match="target-document-note-owner"):

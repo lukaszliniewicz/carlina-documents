@@ -203,6 +203,15 @@ def _is_hidden_inline(tag: Tag) -> bool:
     )
 
 
+def _carry_direction(soup: BeautifulSoup) -> None:
+    """Put the direction of a paragraph on a wrapper, where Pandoc reads it."""
+
+    for paragraph in soup.find_all("p", dir=["ltr", "rtl"]):
+        around = paragraph.find_parent(dir=True)
+        if around is None or around.get("dir") != paragraph["dir"]:
+            paragraph.wrap(soup.new_tag("div", dir=str(paragraph["dir"])))
+
+
 def _drop_hidden_text(soup: BeautifulSoup, references: Sequence[Tag]) -> None:
     """Remove text that Pandoc would show, such as the number in a page mark.
 
@@ -356,6 +365,7 @@ def preprocess_html_for_docx(
         )
 
     _drop_hidden_text(soup, refs)
+    _carry_direction(soup)
 
     footnote_targets: dict[str, Tag] = {}
     for element in soup.find_all(True):

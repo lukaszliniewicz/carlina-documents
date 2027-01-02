@@ -53,7 +53,8 @@ MAX_EXPORT_METADATA_IDENTIFIER_COUNT = 20
 MAX_EXPORT_METADATA_IDENTIFIER_VALUE_LENGTH = 500
 MAX_EXPORT_METADATA_COVER_PATH_LENGTH = 1_000
 MAX_EXPORT_METADATA_STRING_BYTES = 4_096
-MAX_EXPORT_METADATA_JSON_BYTES = 8_192
+# A character takes up to four bytes, and each field is limited in characters.
+MAX_EXPORT_METADATA_JSON_BYTES = 40_960
 
 _CONTRIBUTOR_ROLES = ("authors", "translators", "editors")
 _SIMPLE_METADATA_FIELDS = (
@@ -115,8 +116,6 @@ def _clean_text(
     if required and not cleaned:
         raise ExportMetadataError(code)
     if len(cleaned) > maximum:
-        raise ExportMetadataError(code)
-    if len(cleaned.encode("utf-8")) > MAX_EXPORT_METADATA_STRING_BYTES:
         raise ExportMetadataError(code)
     return cleaned
 

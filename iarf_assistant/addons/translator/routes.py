@@ -4996,7 +4996,7 @@ def generate_export_metadata(project_id):
     """Return editable model suggestions for the owner's translated edition."""
     from .api_client import TranslatorClient
 
-    if len(request.get_data(cache=True)) > 16_384:
+    if len(request.get_data(cache=True)) > 64 * 1024:
         return jsonify({"error": "Book details are too large."}), 413
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or set(data) - {"metadata", "expected_version", "model_id"}:

@@ -219,13 +219,16 @@ def register_project_tools(
             "Review the owner's current translated EPUB target, saved edition metadata, and cover "
             "choice. Returns source-free quality findings, outline, and the exact semantic "
             "input hash to bind to the following export. This read-only call creates no "
-            "artifact and makes no model call."
+            "artifact and makes no model call. Omitted EPUB choices come from the saved edition."
         ),
     )
     async def translator_epub_preflight(
         project_id: str,
-        epub_options: dict[str, Any],
-        epub_image_mode: Literal["auto", "jpeg", "webp"] = "jpeg",
+        epub_options: dict[str, Any] | None = None,
+        # Omission takes the saved mode; the Literal rejects explicit null.
+        epub_image_mode: Literal["auto", "jpeg", "webp"] = cast(
+            Literal["auto", "jpeg", "webp"], None
+        ),
         epub_cover: dict[str, Any] | None = None,
         bilingual_layout: Literal["none", "alternating"] = "none",
         numbering_revision: Annotated[int | None, Field(strict=True, ge=0)] = None,
@@ -246,6 +249,7 @@ def register_project_tools(
                         else {}
                     ),
                     numbering_revision=numbering_revision,
+                    use_saved_edition=True,
                 )
             )
         except BaseException as exc:
@@ -257,7 +261,8 @@ def register_project_tools(
             "Start an owner-scoped EPUB, DOCX, PDF, or HTML export of a document translation "
             "using saved edition metadata and cover. No model call. Supply a stable "
             "idempotency_key for retries, then poll the returned operation_id with "
-            "carlina_translator_export_get. Active project work may block admission."
+            "carlina_translator_export_get. Active project work may block admission. "
+            "For a new EPUB export, omitted EPUB choices come from the saved edition."
         ),
     )
     async def translator_export(
@@ -281,7 +286,9 @@ def register_project_tools(
         epub_image_mode: Literal["auto", "jpeg", "webp"] = cast(
             Literal["auto", "jpeg", "webp"], None
         ),
-        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = "existing",
+        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = cast(
+            Literal["existing", "pdf_page", "generated"], None
+        ),
         epub_cover_page: Annotated[
             int | None,
             Field(
@@ -310,13 +317,15 @@ def register_project_tools(
                     optional_options["epub_options"] = epub_options
                 if epub_review_hash is not None:
                     optional_options["epub_review_hash"] = epub_review_hash
+                if format == "epub":
+                    optional_options["use_saved_edition"] = True
                 if (
-                    epub_cover_mode != "existing"
+                    cast(object, epub_cover_mode) is not None
                     or epub_cover_page is not None
                     or epub_cover_crop is not None
                 ):
                     optional_options["epub_cover"] = {
-                        "mode": epub_cover_mode,
+                        "mode": epub_cover_mode or "existing",
                         **(
                             {"page": epub_cover_page}
                             if epub_cover_page is not None

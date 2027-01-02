@@ -110,15 +110,15 @@ def block_problem(
     return None
 
 
-def source_as_translation(plan: TranslationSourcePlan) -> str:
+def source_as_translation(
+    plan: TranslationSourcePlan, language: str = _LANGUAGE
+) -> str:
     """Assemble the document of a translation that changes no word."""
 
     candidates: Mapping[str, TargetBlockCandidate] = {
         block.id: _echo(plan, block) for block in plan.blocks
     }
-    return render_target_document(
-        plan, _TRIAL_ID, candidates, target_language=_LANGUAGE
-    )
+    return render_target_document(plan, _TRIAL_ID, candidates, target_language=language)
 
 
 def _declares_mark(tag: Tag) -> bool:

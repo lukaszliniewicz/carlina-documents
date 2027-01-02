@@ -249,7 +249,7 @@ def test_registration_publishes_the_ordered_44_tool_sdk_catalog_and_schemas(
     assert set(start_schema["required"]) == {"project_id"}
 
     preflight_schema = catalog["carlina_translator_epub_preflight"].input_schema
-    assert set(preflight_schema["required"]) == {"project_id", "epub_options"}
+    assert set(preflight_schema["required"]) == {"project_id"}
     assert "export_metadata" not in preflight_schema["properties"]
     assert "epub_cover" in preflight_schema["properties"]
     assert preflight_schema["properties"]["numbering_revision"]["default"] is None
@@ -267,7 +267,8 @@ def test_registration_publishes_the_ordered_44_tool_sdk_catalog_and_schemas(
     assert "epub_review_hash" in export_schema["properties"]
     cover_mode = export_schema["properties"]["epub_cover_mode"]
     assert cover_mode["enum"] == ["existing", "pdf_page", "generated"]
-    assert cover_mode["default"] == "existing"
+    # Omission takes the saved edition's cover, so no choice is the default.
+    assert cover_mode["default"] is None
     cover_page = export_schema["properties"]["epub_cover_page"]
     assert cover_page["default"] is None
     assert {"type": "integer", "minimum": 1, "maximum": 1_000_000} in cover_page[
@@ -618,7 +619,12 @@ def test_epub_cover_options_are_optional_and_forwarded(
         (
             "export_document",
             ("book",),
-            {"export_format": "epub", "idempotency_key": "cover-export", **expected},
+            {
+                "export_format": "epub",
+                "idempotency_key": "cover-export",
+                "use_saved_edition": True,
+                **expected,
+            },
         )
     ]
 
@@ -648,6 +654,7 @@ def test_epub_publishing_options_are_forwarded(tmp_path: Path, mode: str) -> Non
             {
                 "export_format": "epub",
                 "idempotency_key": "publishing-options",
+                "use_saved_edition": True,
                 "epub_options": options,
                 "epub_review_hash": "a" * 64,
                 "epub_image_mode": mode,
@@ -693,7 +700,8 @@ def test_epub_preflight_arguments_are_forwarded(
                 "epub_options": options,
                 "epub_cover": cover,
                 "numbering_revision": 4,
-                "epub_image_mode": mode or "jpeg",
+                "epub_image_mode": mode,
+                "use_saved_edition": True,
             },
         )
     ]

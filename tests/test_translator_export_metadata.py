@@ -107,11 +107,17 @@ def test_normalize_export_metadata_rejects_controls_except_description_and_right
 
 def test_normalize_export_metadata_enforces_utf8_string_and_json_size_limits():
     with pytest.raises(ExportMetadataError) as caught:
-        normalize_export_metadata({"description": "é" * 4000})
+        normalize_export_metadata({"description": "é" * 4001})
     assert caught.value.code == "export-metadata-description"
 
     with pytest.raises(ExportMetadataError) as caught:
-        normalize_export_metadata({"authors": ["n" * 300] * 30})
+        normalize_export_metadata(
+            {
+                "subjects": ["é" * 300] * 64,
+                "description": "é" * 4000,
+                "rights": "é" * 4000,
+            }
+        )
     assert caught.value.code == "export-metadata-size"
 
 

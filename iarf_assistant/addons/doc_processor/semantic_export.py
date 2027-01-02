@@ -26,6 +26,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from carlina.core.diagram_rendering import project_diagrams_html
 from carlina.core.epub_cover import normalize_epub_cover
 from carlina.core.export_notes import normalize_export_note_roles
+from carlina.core.language import pandoc_language_options
 from carlina.core.semantic_export import (
     SemanticExportArtifact,
     SemanticExportRequest,
@@ -638,11 +639,7 @@ def export_semantic_document(
                         "--output",
                         str(output),
                         "--quiet",
-                        *(
-                            ["--metadata", f"lang={request.metadata['language']}"]
-                            if request.metadata.get("language")
-                            else []
-                        ),
+                        *pandoc_language_options(request.metadata.get("language")),
                         "--resource-path",
                         str(directory),
                     ],
@@ -665,6 +662,7 @@ def export_semantic_document(
                         else None
                     ),
                     start_h2_on_new_page=request.start_h2_on_new_page,
+                    without_note_marks="source-plan" in request.metadata,
                 )
             except SemanticExportError:
                 raise

@@ -31,6 +31,7 @@ from carlina.core.epub_export import (
 )
 from carlina.core.export_notes import normalize_export_note_roles
 from carlina.core.export_problems import ExportContentError, ExportImageMissingError
+from carlina.core.language import is_rtl_language
 from carlina.core.semantic_html import (
     SAFE_LANGUAGE_RE as _CONTRACT_LANGUAGE_RE,
 )
@@ -1129,8 +1130,7 @@ class EPUBPackager:
                 else source_direction
                 if source_direction in {"ltr", "rtl"} and not edition_language_changed
                 else "rtl"
-                if self._language.split("-", 1)[0]
-                in {"ar", "fa", "he", "ur", "ps", "dv"}
+                if is_rtl_language(self._language)
                 else "ltr"
             )
             assign_review_anchors(soup)

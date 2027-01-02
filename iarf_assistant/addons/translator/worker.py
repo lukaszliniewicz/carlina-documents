@@ -27,6 +27,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.attributes import flag_modified
 
 from carlina.core.file_names import safe_stem
+from carlina.core.language import pandoc_language_options
 from carlina.core.tool_risk import tool_is_read_only
 from carlina.core.utc import utc_now_db
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
@@ -2953,6 +2954,8 @@ def export_project(payload: dict, task_queue, job_id: str):
                         + translation_publication_id(project.id, project.target_lang),
                     ]
                     if suffix == "epub"
+                    else pandoc_language_options(project.target_lang)
+                    if suffix == "docx"
                     else []
                 ),
             ],

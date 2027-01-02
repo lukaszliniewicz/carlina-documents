@@ -35,6 +35,7 @@ from carlina.core.export_problems import (
     export_warnings,
 )
 from carlina.core.file_names import document_stem, safe_stem
+from carlina.core.language import pandoc_language_options
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
 
 from iarf_assistant.addons.doc_processor.format_utils import (
@@ -2351,8 +2352,9 @@ def export_document(
             document_metadata = get_canonical_document_metadata(doc)
             doc_title = get_document_display_title(doc, document_metadata) or safe_name
             extra_args.append(f"--metadata=title:{doc_title}")
-            if document_metadata.get("language"):
-                extra_args.append(f"--metadata=lang:{document_metadata['language']}")
+            extra_args.extend(
+                pandoc_language_options(document_metadata.get("language"))
+            )
 
             authors = get_primary_creator_names(document_metadata)
             if authors:
@@ -3330,8 +3332,7 @@ def export_project(payload: dict, task_queue, job_id: str):
         ]
         extra_args.append(f"--metadata=title:{project.name}")
         extra_args.append(f"--metadata=identifier:urn:uuid:{project.id}")
-        if language:
-            extra_args.append(f"--metadata=lang:{language}")
+        extra_args.extend(pandoc_language_options(language))
 
         if export_format == "docx":
             extra_args.append(f"--reference-doc={ensure_default_reference_doc()}")
@@ -3538,8 +3539,10 @@ def export_project(payload: dict, task_queue, job_id: str):
                             f"--metadata=date:{document_metadata.get('publication_date')}"
                         )
                     extra_args.append(f"--metadata=identifier:urn:uuid:{doc.id}")
-                    extra_args.append(
-                        f"--metadata=lang:{document_metadata.get('language') or 'en'}"
+                    extra_args.extend(
+                        pandoc_language_options(
+                            document_metadata.get("language") or "en"
+                        )
                     )
 
                     if export_format == "docx":

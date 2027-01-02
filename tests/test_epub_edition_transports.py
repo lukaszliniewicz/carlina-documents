@@ -444,10 +444,9 @@ def test_document_mcp_image_mode_is_strict_and_forwarded(transport_app, tool_nam
     if tool_name.endswith("export"):
         arguments.update(idempotency_key="mode-request", expected_revision=REVISION)
     asyncio.run(server.call_tool(tool_name, arguments))
-    if tool_name.endswith("preflight"):
-        assert calls[-1][1]["epub_image_mode"] == "jpeg"
-    else:
-        assert "epub_image_mode" not in calls[-1][1]
+    # An omitted mode is left to the saved edition and then the default.
+    assert "epub_image_mode" not in calls[-1][1]
+    assert calls[-1][1]["use_saved_edition"] is True
     for mode in ("auto", "jpeg", "webp"):
         asyncio.run(server.call_tool(tool_name, {**arguments, "epub_image_mode": mode}))
         assert calls[-1][1]["epub_image_mode"] == mode

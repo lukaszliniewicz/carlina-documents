@@ -84,8 +84,14 @@ def _title_key(value: str) -> str:
     return " ".join(value.split()).strip().rstrip(".?!:;。！？：；").casefold()
 
 
-def has_leading_source_title(html: str, title: str | None = None) -> bool:
+def has_leading_source_title(
+    html: str, title: str | None = None, *, without_note_marks: bool = False
+) -> bool:
     soup = BeautifulSoup(html, "html.parser")
+    if without_note_marks:
+        # The title of a translated edition leaves out the marks on its heading.
+        for mark in soup.select('h1 [role~="doc-noteref"]'):
+            mark.decompose()
     if not title and soup.title:
         title = soup.title.get_text(" ", strip=True)
     if not title or not _title_key(title):
@@ -136,6 +142,7 @@ def finish_docx_export(
     *,
     title: str | None = None,
     start_h2_on_new_page: bool = False,
+    without_note_marks: bool = False,
 ) -> bytes:
     """Drop only a redundant generated title block and apply the print option.
 
@@ -152,7 +159,9 @@ def finish_docx_export(
     with ZipFile(io.BytesIO(data)) as archive:
         document = etree.fromstring(archive.read("word/document.xml"), parser)
         body = document.find("w:body", _NS)
-        if body is not None and has_leading_source_title(source_html, effective_title):
+        if body is not None and has_leading_source_title(
+            source_html, effective_title, without_note_marks=without_note_marks
+        ):
             prefix = []
             seen_title = False
             for paragraph in list(body):
@@ -180,6 +189,22 @@ def finish_docx_export(
             if seen_title:
                 for paragraph in prefix:
                     body.remove(paragraph)
+
+        # Pandoc leaves the columns of a right-to-left table in the other order.
+        for table in document.iterfind(".//w:tbl", _NS):
+            properties = table.find("w:tblPr", _NS)
+            first = table.find(".//w:p", _NS)
+            if (
+                properties is not None
+                and first is not None
+                and first.find("w:pPr/w:bidi", _NS) is not None
+                and properties.find("w:bidiVisual", _NS) is None
+            ):
+                style = properties.find("w:tblStyle", _NS)
+                properties.insert(
+                    0 if style is None else properties.index(style) + 1,
+                    etree.Element(f"{{{_WORD_NS}}}bidiVisual"),
+                )
 
         # A leading source page-anchor paragraph is not a title page. Prevent
         # the first visible heading's style from manufacturing a blank page,
@@ -316,7 +341,9 @@ def render_pdf_export(
             ):
                 del tag[name]
     title = str(metadata.get("title") or "").strip()
-    if title and not has_leading_source_title(str(soup), title):
+    if title and not has_leading_source_title(
+        str(soup), title, without_note_marks="source-plan" in metadata
+    ):
         heading = soup.new_tag("h1")
         heading.string = title
         (soup.body or soup).insert(0, heading)
@@ -359,7 +386,18 @@ def render_pdf_export(
                 svg_images.append(name)
             image["src"] = name
         job = directory / "input.json"
-        author_values = metadata.get("authors") or metadata.get("creators") or []
+        contributors = metadata.get("contributors")
+        author_values = (
+            metadata.get("authors")
+            or metadata.get("creators")
+            or (
+                contributors.get("authors")
+                if isinstance(contributors, Mapping)
+                else None
+            )
+            or metadata.get("author")
+            or []
+        )
         if isinstance(author_values, str):
             author_values = [author_values]
         authors = []

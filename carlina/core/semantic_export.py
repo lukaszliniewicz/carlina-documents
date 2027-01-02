@@ -43,7 +43,7 @@ from .semantic_images import diagnose_image_descriptions
 SEMANTIC_EXPORT_CONTRACT_VERSION = "semantic-export-v1"
 SEMANTIC_EXPORT_FORMATS = frozenset({"html", "epub", "docx", "pdf"})
 MAX_SEMANTIC_EXPORT_HTML_BYTES = 20 * 1024 * 1024
-MAX_SEMANTIC_EXPORT_METADATA_BYTES = 16 * 1024
+MAX_SEMANTIC_EXPORT_METADATA_BYTES = 64 * 1024
 # Illustrated textbooks have well over a thousand figures.
 MAX_SEMANTIC_EXPORT_RESOURCES = 4096
 MAX_SEMANTIC_EXPORT_RESOURCE_BYTES = 25 * 1024 * 1024
@@ -114,7 +114,8 @@ def _json_value(value: object, *, depth: int = 0) -> Any:
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
-        if len(value.encode("utf-8")) > 4096:
+        # In characters, as the forms count them. The whole is limited in bytes.
+        if len(value) > 4096:
             raise SemanticExportContractError("semantic-export-metadata-value")
         return value
     if isinstance(value, int) and not isinstance(value, bool):

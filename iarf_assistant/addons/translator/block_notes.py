@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from mistune import InlineParser
 
+from carlina.core.export_notes import reader_labels
 from carlina.core.semantic_html import CONTROL_CHARACTER_RE
 from carlina.core.utc import utc_iso
 
@@ -603,16 +604,29 @@ def inject_note_reference(
 
 def render_endnotes(
     notes: Sequence[tuple[BlockNoteCandidate | ReaderNoteCandidate, str, str, int]],
+    *,
+    language: str = "en",
 ) -> str:
     if not notes:
         return ""
+    labels = reader_labels(language)
+    fallback = (
+        f' lang="{labels.fallback_language}" xml:lang="{labels.fallback_language}"'
+        if labels.fallback_language
+        else ""
+    )
+    data_label = html.escape(labels.note, quote=True)
+    # Citations keep their own language, so only the word before them is marked.
+    references = (
+        f"<span{fallback}>{labels.references}</span>" if fallback else labels.references
+    )
     entries = []
     for note, note_id, reference_id, number in notes:
-        reader_attributes = ' class="translator-note" data-label="Translator note"'
+        reader_attributes = f' class="translator-note" data-label="{data_label}"'
         citations = ""
         if isinstance(note, ReaderNoteCandidate):
             reader_attributes = (
-                ' class="translator-reader-note" data-label="Translator note"'
+                f' class="translator-reader-note" data-label="{data_label}"'
             )
             if note.citations:
                 citation_items = ", ".join(
@@ -620,14 +634,14 @@ def render_endnotes(
                     for citation in note.citations
                 )
                 citations = (
-                    '<span class="translator-note-citations">References: '
-                    f"{citation_items}</span> "
+                    '<span class="translator-note-citations">'
+                    f"{references}{citation_items}</span> "
                 )
         entries.append(
             f'<div id="{html.escape(note_id, quote=True)}" role="listitem" '
             f'epub:type="footnote"{reader_attributes}><p>'
             f'<span class="footnote-marker">T{number}. </span>'
-            '<span class="translator-note-label">Translator’s note: </span>'
+            f'<span class="translator-note-label"{fallback}>{labels.note_prefix}</span>'
             f"{render_note_body(note.body)} {citations}"
             f'<a href="#{html.escape(reference_id, quote=True)}" role="doc-backlink" '
             f'epub:type="backlink">↩</a></p></div>'

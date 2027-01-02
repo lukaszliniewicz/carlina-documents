@@ -176,6 +176,9 @@ _MAX_NESTING = 256
 _MAX_NODES = 100_000
 _MAX_TEXT_NODES = 200_000
 _MAX_ATTRIBUTES = 100_000
+# A translation or a bilingual edition holds more markup than its source, so a
+# document derived from an admitted plan may have this many times as much.
+DERIVED_DOCUMENT_SCALE = 4
 TRANSLATION_MAX_BLOCK_CHARS_SETTING = "translation_max_block_chars"
 DEFAULT_TRANSLATION_MAX_BLOCK_CHARS = 4_000
 MIN_TRANSLATION_MAX_BLOCK_CHARS = 500
@@ -277,7 +280,8 @@ class _Text:
 
 
 class _LosslessParser:
-    def __init__(self, html: str):
+    def __init__(self, html: str, *, scale: int = 1):
+        self.scale = scale
         self.html = html
         self.roots: list[_Node | _Text] = []
         self.stack: list[_Node] = []
@@ -456,7 +460,7 @@ class _LosslessParser:
                 )
             )
             self.attribute_count += 1
-            if self.attribute_count > _MAX_ATTRIBUTES:
+            if self.attribute_count > _MAX_ATTRIBUTES * self.scale:
                 raise BlockContractError("html-attribute-limit")
         # convert offsets from tag-inner to source offsets is deferred in _open_tag.
         tag_start = 0  # retained for readability: adjusted by caller below.
@@ -469,7 +473,7 @@ class _LosslessParser:
     def _append(self, node: _Node | _Text) -> None:
         if isinstance(node, _Node):
             self.node_count += 1
-            if self.node_count > _MAX_NODES:
+            if self.node_count > _MAX_NODES * self.scale:
                 raise BlockContractError("html-node-limit")
         if self.stack:
             self.stack[-1].children.append(node)
@@ -497,7 +501,7 @@ class _LosslessParser:
             self.stack[-1] if self.stack else None,
             entity,
         )
-        if len(self.text_nodes) >= _MAX_TEXT_NODES:
+        if len(self.text_nodes) >= _MAX_TEXT_NODES * self.scale:
             raise BlockContractError("html-text-limit")
         self._append(text)
         self.text_nodes.append(text)

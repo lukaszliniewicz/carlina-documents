@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
+from carlina.core.export_notes import reader_labels
+from carlina.core.language import is_rtl_language
 from carlina.core.semantic_diagrams import diagnose_mermaid_diagrams
 from carlina.core.semantic_html import (
     CONTROL_CHARACTER_RE,
@@ -46,6 +48,7 @@ from .block_notes import (
 )
 from .block_planner import (
     _INLINE,
+    DERIVED_DOCUMENT_SCALE,
     _exclusion_reason,
     _LosslessParser,
     _Node,
@@ -1092,6 +1095,10 @@ def _safe_url(value: str, *, image: bool = False) -> bool:
 # a translation may keep those its source has; every other fault stops it.
 # The formats accept these. They refuse a dead link, a note mark without its note
 # and a missing image description also when the source has them already.
+_DIRECTION_RE = re.compile(r"\sdir\s*=", re.IGNORECASE)
+_LINK_TAG_RE = re.compile(
+    r"<(/?)a(?=[\s/>])(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>", re.IGNORECASE
+)
 _INHERITABLE_FAULTS = frozenset(
     {
         "target-document-attribute-reference",
@@ -1171,7 +1178,7 @@ def _document_faults(document: str) -> Counter[tuple[str, str]]:
     if CONTROL_CHARACTER_RE.search(document):
         return Counter({("target-document-control", ""): 1})
     try:
-        parser = _LosslessParser(document)
+        parser = _LosslessParser(document, scale=DERIVED_DOCUMENT_SCALE)
         roots, _texts = parser.parse()
         root = _complete_document_root(roots)
         if root is None:
@@ -1284,7 +1291,7 @@ def _complete_target_document(document: str, target_language: str) -> str:
     """
 
     try:
-        parser = _LosslessParser(document)
+        parser = _LosslessParser(document, scale=DERIVED_DOCUMENT_SCALE)
         roots, _texts = parser.parse()
     except BlockContractError as exc:
         raise BlockContractError("target-document-markup") from exc
@@ -1294,7 +1301,9 @@ def _complete_target_document(document: str, target_language: str) -> str:
     if document_root is not None:
         if any(start > document_root.start for start, _end in parser.doctype_spans):
             raise BlockContractError("target-document-root")
-        return _derive_document_language(document, target_language)
+        return _follow_target_direction(
+            _derive_document_language(document, target_language), target_language
+        )
     shell_nodes = [
         node for node in _nodes(roots) if node.tag in {"html", "head", "body"}
     ]
@@ -1320,8 +1329,78 @@ def _complete_target_document(document: str, target_language: str) -> str:
         ):
             raise BlockContractError("target-document-root")
         empty_body = "" if body_count else "<body></body>"
-        return f"{envelope}{document}{empty_body}</html>"
-    return f"{envelope}<body>{document}</body></html>"
+        completed = f"{envelope}{document}{empty_body}</html>"
+    else:
+        completed = f"{envelope}<body>{document}</body></html>"
+    return _follow_target_direction(completed, target_language)
+
+
+def _follow_target_direction(document: str, target_language: str) -> str:
+    """Give a translation the direction of its language, not of its source.
+
+    A passage that was left in its own language keeps its direction. A document
+    whose direction already fits stays as it is.
+    """
+
+    rtl = is_rtl_language(target_language)
+    if not rtl and not _DIRECTION_RE.search(document):
+        return document
+    contrary = "ltr" if rtl else "rtl"
+    try:
+        roots, _texts = _LosslessParser(
+            document, scale=DERIVED_DOCUMENT_SCALE
+        ).parse()
+    except BlockContractError as exc:
+        raise BlockContractError("target-document-markup") from exc
+    for root in roots:
+        if isinstance(root, _Node):
+            _source_offsets(root, document)
+    edits: list[tuple[int, int, str]] = []
+    for node in _nodes(roots):
+        attr = next((a for a in node.attrs if a.name.lower() == "dir"), None)
+        value = (attr.value or "").lower() if attr is not None else ""
+        if node.tag == "html" and rtl:
+            if attr is None:
+                end = node.start + len("<html")
+                edits.append((end, end, ' dir="rtl"'))
+            elif value != "rtl":
+                edits.append((attr.full_start, attr.full_end, 'dir="rtl"'))
+        elif (
+            attr is not None
+            and value == contrary
+            and node.tag != "bdo"
+            and (
+                node.tag in {"html", "body"}
+                or not _keeps_direction(node, contrary, target_language)
+            )
+        ):
+            edits.append((attr.full_start, attr.full_end, ""))
+    for start, end, replacement in sorted(edits, reverse=True):
+        document = document[:start] + replacement + document[end:]
+    return document
+
+
+def _keeps_direction(node: _Node, direction: str, target_language: str) -> bool:
+    """Say whether an element holds a passage that reads in ``direction``."""
+
+    tag = node.attr("lang") or node.attr("xml:lang")
+    if tag and primary_language(tag) != primary_language(target_language):
+        return True
+    rtl = ltr = 0
+    pending: list[_Node | _Text] = [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _Node):
+            pending.extend(item.children)
+            continue
+        for character in html.unescape(item.raw):
+            kind = unicodedata.bidirectional(character)
+            rtl += kind in {"R", "AL"}
+            ltr += kind == "L"
+    if not rtl and not ltr:
+        # Numbers and signs have no direction, so somebody has set this one.
+        return True
+    return rtl > ltr if direction == "rtl" else ltr > rtl
 
 
 def _coerce_reader_note(
@@ -1491,6 +1570,21 @@ def _reader_target_anchor_end(fragment: str, note: ReaderNoteCandidate) -> int |
             break
         raw_end = match.end()
     return raw_end
+
+
+def _after_link(fragment: str, offset: int) -> int:
+    """Move a note mark that would stand inside a link to just after the link."""
+
+    inside = False
+    for match in _LINK_TAG_RE.finditer(fragment):
+        if match.start() >= offset:
+            if inside and match.group(1):
+                return match.end()
+            if not inside:
+                break
+        else:
+            inside = not match.group(1) and not match.group(0).endswith("/>")
+    return offset
 
 
 def _block_end_insertion_point(fragment: str, *, is_element: bool) -> int:
@@ -1745,6 +1839,7 @@ def _render_target_document(
     if any(notes.get(block.id) for block in attribute_blocks if block.id in notes):
         raise BlockContractError("target-document-note-attribute")
     note_number = 0
+    note_label = html.escape(reader_labels(target_language).note, quote=True)
     for block in content_blocks:
         candidate = candidates.get(block.id)
         if candidate is None:
@@ -1852,10 +1947,11 @@ def _render_target_document(
                     is_element=not nested_blocks[block.id]
                     and "/direct_prose()[" not in block.locator,
                 )
+            end = _after_link(fragment, end)
             reference = (
                 f'<a id="{html.escape(reference_id, quote=True)}" '
                 f'href="#{html.escape(note_id, quote=True)}" role="doc-noteref" '
-                f'epub:type="noteref" aria-label="Translator note T{number}">[T{number}]</a>'
+                f'epub:type="noteref" aria-label="{note_label} T{number}">[T{number}]</a>'
             )
             insertions.append((end, service_order, reference))
         if insertions:
@@ -1912,7 +2008,7 @@ def _render_target_document(
     ) & _existing_html_ids(plan.snapshot.output_html):
         raise BlockContractError("target-document-note-id")
     if note_endnotes:
-        endnotes = render_endnotes(note_endnotes)
+        endnotes = render_endnotes(note_endnotes, language=target_language)
         body_close = re.search(r"</body\s*>", document, re.IGNORECASE)
         if body_close is None:
             raise BlockContractError("target-document-note-root")
