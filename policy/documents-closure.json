@@ -4,7 +4,7 @@
     "groups": {
       "carlina": {
         "member_count": 69,
-        "bytes": 800000
+        "bytes": 815000
       },
       "iarf_assistant.host": {
         "member_count": 250,
@@ -20,7 +20,7 @@
       },
       "iarf_assistant.addons.translator": {
         "member_count": 162,
-        "bytes": 4580000
+        "bytes": 4600000
       }
     }
   },

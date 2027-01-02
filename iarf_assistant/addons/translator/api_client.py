@@ -3537,11 +3537,30 @@ class TranslatorClient:
         epub_image_mode: object = "jpeg",
         bilingual_layout: str = "none",
         numbering_revision: int | None = None,
+        use_saved_edition: bool = False,
     ) -> dict[str, Any]:
-        """Review one owner's exact persisted EPUB target without building it."""
+        """Review one owner's exact persisted EPUB target without building it.
+
+        With ``use_saved_edition``, a choice that is ``None`` comes from the
+        saved edition.
+        """
 
         project = self._project(project_id)
         require_document_block_engine(project)
+        saved_edition = None
+        if use_saved_edition:
+            recipe, saved_edition = self._saved_epub_choices(
+                project.id,
+                epub_options is None,
+                epub_cover is None,
+                epub_image_mode is None,
+            )
+            if epub_options is None:
+                epub_options = recipe.get("epub_options", {})
+            if epub_cover is None:
+                epub_cover = recipe.get("epub_cover") or None
+            if epub_image_mode is None:
+                epub_image_mode = recipe.get("epub_image_mode", "jpeg")
         from carlina.core.epub_cover import normalize_epub_cover
         from carlina.core.epub_export import (
             EpubExportContractError,
@@ -3626,7 +3645,24 @@ class TranslatorClient:
         from .epub_editions import current_source_revision
 
         result["edition_revision"] = current_source_revision(project)
+        if saved_edition:
+            result["saved_edition"] = saved_edition
         return result
+
+    def _saved_epub_choices(
+        self, project_id: str, *omitted: bool
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Return the saved edition's choices and what to report about them."""
+
+        edition = self.epub_edition_get(project_id)
+        recipe = edition["effective_recipe"]
+        if not recipe:
+            return {}, None
+        return recipe, {
+            "version": edition["version"],
+            "stale": edition["stale"],
+            "applied": any(omitted),
+        }
 
     def epub_edition_get(self, project_id: str) -> dict[str, Any]:
         from .epub_editions import get_epub_edition
@@ -3656,13 +3692,44 @@ class TranslatorClient:
         epub_options: object = _EPUB_OPTIONS_UNSET,
         epub_review_hash: object = _EPUB_REVIEW_HASH_UNSET,
         epub_image_mode: object = _EPUB_IMAGE_MODE_UNSET,
+        use_saved_edition: bool = False,
     ) -> dict[str, Any]:
-        """Queue one pinned semantic export for an owner-scoped block project."""
+        """Queue one pinned semantic export for an owner-scoped block project.
+
+        With ``use_saved_edition``, a new EPUB export takes the choices that are
+        omitted from the saved edition, and a retry keeps those it was admitted
+        with.
+        """
 
         project = self._project(project_id)
         require_document_block_engine(project)
         from carlina.core.epub_cover import normalize_epub_cover
 
+        saved_edition = None
+        if use_saved_edition and export_format == "epub":
+            admitted = TranslationOperation.query.filter_by(
+                project_id=project.id,
+                owner_user_id=self.user_id,
+                kind="document_block_export",
+                idempotency_key=str(idempotency_key).strip(),
+            ).one_or_none()
+            if admitted is not None:
+                if epub_cover is None:
+                    epub_cover = (admitted.checkpoint_json or {}).get("epub_cover")
+            else:
+                recipe, saved_edition = self._saved_epub_choices(
+                    project.id,
+                    epub_options is _EPUB_OPTIONS_UNSET,
+                    epub_cover is None,
+                    epub_image_mode is _EPUB_IMAGE_MODE_UNSET,
+                )
+                if recipe:
+                    if epub_options is _EPUB_OPTIONS_UNSET:
+                        epub_options = recipe["epub_options"]
+                    if epub_cover is None:
+                        epub_cover = recipe["epub_cover"] or None
+                    if epub_image_mode is _EPUB_IMAGE_MODE_UNSET:
+                        epub_image_mode = recipe["epub_image_mode"]
         cover_options = normalize_epub_cover(epub_cover)
         if cover_options and export_format != "epub":
             raise InvalidRequest("Cover selection requires EPUB.")
@@ -3810,7 +3877,10 @@ class TranslatorClient:
         ).one_or_none()
         if operation is None or (job_id and operation.queue_job_id != job_id):
             raise RequestConflict("The document export operation could not be found.")
-        return export_job_projection(project, operation)
+        result = export_job_projection(project, operation)
+        if saved_edition:
+            result["saved_edition"] = saved_edition
+        return result
 
     def export_document_get(
         self,

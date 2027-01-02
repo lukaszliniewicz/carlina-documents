@@ -448,8 +448,8 @@ def test_persisted_rendering_selects_active_heads_and_keeps_durable_note_id(app)
     assert "Visible active note." in rendered
     assert "Hidden proposed note." not in rendered
     assert stable_id in rendered
-    assert 'class="translator-reader-note" data-label="Translator note"' in rendered
-    assert '<span class="translator-note-citations">References: <cite>ref-1</cite></span>' in rendered
+    assert 'class="translator-reader-note" data-label="Przypis tłumacza"' in rendered
+    assert '<span class="translator-note-citations">Źródła: <cite>ref-1</cite></span>' in rendered
 
     revised = revise_reader_note(
         project,

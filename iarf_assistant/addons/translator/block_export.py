@@ -20,7 +20,8 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
+from bs4.element import NavigableString
 
 from carlina.core.epub_cover import normalize_epub_cover
 from carlina.core.epub_export import (
@@ -44,10 +45,14 @@ from .bilingual_export import (
     compose_bilingual_html,
     validate_bilingual_layout,
 )
-from .block_contract import BlockContractError
+from .block_contract import CORRECTED_BLOCK_PLANNER_VERSION, BlockContractError
 from .block_persistence import rehydrate_source_plan
 from .block_rendering import render_source_identity
-from .export_metadata import ExportMetadataError, apply_export_metadata
+from .export_metadata import (
+    MAX_EXPORT_METADATA_TITLE_LENGTH,
+    ExportMetadataError,
+    apply_export_metadata,
+)
 from .export_metadata import normalize_export_metadata as _normalize_export_metadata
 from .export_presentation import present_export
 from .models import TranslationSourcePlan as TranslationSourcePlanRecord
@@ -57,6 +62,7 @@ from .source_plan_corrections import (
     source_without_exclusions,
 )
 from .target_persistence import render_persisted_target_document
+from .trial_render import source_as_translation
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -566,6 +572,89 @@ def _render_target(
     return html
 
 
+def _compose_bilingual(
+    plan: Any,
+    original_html: str,
+    translated_html: str,
+    *,
+    layout: str,
+    source_language: str,
+    target_language: str,
+) -> str:
+    def compose(source: str) -> str:
+        return compose_bilingual_html(
+            source,
+            translated_html,
+            layout=layout,
+            source_language=source_language,
+            target_language=target_language,
+        )
+
+    try:
+        return compose(original_html)
+    except BilingualExportError as exc:
+        if plan.planner_version == CORRECTED_BLOCK_PLANNER_VERSION:
+            # A merge joins elements that the source keeps apart. Put the source
+            # together as the translation was, only when pairing it as it stands
+            # fails, so that other editions stay as they were.
+            try:
+                return compose(source_as_translation(plan, source_language))
+            except (BlockContractError, BilingualExportError):
+                pass
+        raise BlockExportError(exc.code) from exc
+
+
+def _translated_title(plan: Any, html: str) -> str | None:
+    """Return the translation of the book's title, if the document shows it.
+
+    That is its opening heading, if the source opens with its title or has no title
+    of its own. Otherwise it is a translated ``<title>``. A book that opens with a
+    chapter keeps the title that it has.
+    """
+
+    source = _opening(getattr(plan.snapshot, "output_html", ""))
+    target = _opening(html)
+    original = _opening_heading(source)
+    known = getattr(plan.snapshot, "metadata", {}).get("title")
+    source_title = " ".join(str(known or "").split())
+    if original and (
+        not source_title or source_title.casefold() == original.casefold()
+    ):
+        if heading := _opening_heading(target):
+            return heading
+    titles = [
+        " ".join(soup.title.get_text(" ", strip=True).split()) if soup.title else ""
+        for soup in (source, target)
+    ]
+    title = titles[1] if titles[1] != titles[0] else ""
+    return title[:MAX_EXPORT_METADATA_TITLE_LENGTH] or None
+
+
+def _opening(html: str) -> BeautifulSoup:
+    """Read a document up to its first ``<h1>``, which is all that a title needs."""
+
+    end = re.search(r"</h1\s*>", html, re.IGNORECASE) or re.search(
+        r"</title\s*>", html, re.IGNORECASE
+    )
+    return BeautifulSoup(html[: end.end()] if end else "", "html.parser")
+
+
+def _opening_heading(soup: BeautifulSoup) -> str:
+    """The text of an ``<h1>`` that stands before any other text of a document."""
+
+    for node in (soup.body or soup).descendants:
+        if isinstance(node, Tag) and node.name == "h1":
+            for mark in node.select('[role~="doc-noteref"]'):
+                mark.decompose()
+            for line_break in node.find_all("br"):
+                line_break.replace_with(" ")
+            text = " ".join(node.get_text().split())
+            return text[:MAX_EXPORT_METADATA_TITLE_LENGTH]
+        if type(node) is NavigableString and node.strip():
+            break
+    return ""
+
+
 def build_semantic_export_request(
     source_plan_record: Any,
     *,
@@ -645,6 +734,11 @@ def build_semantic_export_request(
         source_plan_record,
         renderer if renderer is not None else render_persisted_target_document,
     )
+    translated_title = (
+        None
+        if "title" in normalized_export_metadata
+        else _translated_title(plan, html)
+    )
     source_language = None
     if bilingual_layout != "none":
         try:
@@ -667,13 +761,10 @@ def build_semantic_export_request(
              and value.casefold() not in {"auto", "und"}),
             "und",
         )
-        try:
-            html = compose_bilingual_html(
-                original_html, html, layout=bilingual_layout,
-                source_language=source_language, target_language=target_language,
-            )
-        except BilingualExportError as exc:
-            raise BlockExportError(exc.code) from exc
+        html = _compose_bilingual(
+            plan, original_html, html, layout=bilingual_layout,
+            source_language=source_language, target_language=target_language,
+        )
 
     resources = getattr(snapshot, "resources", ())
     if isinstance(resources, list):
@@ -707,19 +798,24 @@ def build_semantic_export_request(
     metadata = apply_export_metadata(
         metadata, normalized_export_metadata, target_language
     )
+    if translated_title:
+        metadata["title"] = translated_title
     if (
         normalized_export_metadata.get("cover_upload_path")
         and not cover_uri
         and not cover_options
     ):
         raise BlockExportError("export-cover-unresolved")
-    html = present_export(
-        html,
-        metadata,
-        cover_uri=cover_uri,
-        omit_cover=bool(cover_options),
-        renew_cover_identity=normalized_epub_options is not None,
-    )
+    try:
+        html = present_export(
+            html,
+            metadata,
+            cover_uri=cover_uri,
+            omit_cover=bool(cover_options),
+            renew_cover_identity=normalized_epub_options is not None,
+        )
+    except BlockContractError as exc:
+        raise BlockExportError(exc.code) from exc
     if cover_uri or cover_options:
         # Source resources were checked before presentation. Replacing the
         # designated cover may retire its sole reference; other images remain.

@@ -265,14 +265,19 @@ def register_document_tools(
             "Inspect bounded EPUB structure, outline, and source-free quality findings "
             "for an owned completed extraction. This read-only call does not build an "
             "artifact, use a model, or fetch document resources. Pass expected_revision "
-            "to reject stale evidence."
+            "to reject stale evidence. Omitted EPUB choices come from the saved edition."
         ),
     )
     async def document_epub_preflight(
         document_id: str,
         epub_options: dict[str, Any] | None = None,
-        epub_image_mode: Literal["auto", "jpeg", "webp"] = "jpeg",
-        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = "existing",
+        # Omission takes the saved mode; the Literal rejects explicit null.
+        epub_image_mode: Literal["auto", "jpeg", "webp"] = cast(
+            Literal["auto", "jpeg", "webp"], None
+        ),
+        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = cast(
+            Literal["existing", "pdf_page", "generated"], None
+        ),
         epub_cover_page: Annotated[
             int | None,
             Field(
@@ -292,11 +297,16 @@ def register_document_tools(
                 lambda: service(runtime.app, principal.owner_user_id).epub_preflight(
                     document_id,
                     epub_options=epub_options,
-                    epub_image_mode=epub_image_mode,
+                    **(
+                        {"epub_image_mode": epub_image_mode}
+                        if cast(object, epub_image_mode) is not None
+                        else {}
+                    ),
+                    use_saved_edition=True,
                     **(
                         {
                             "epub_cover": {
-                                "mode": epub_cover_mode,
+                                "mode": epub_cover_mode or "existing",
                                 **(
                                     {"page": epub_cover_page}
                                     if epub_cover_page is not None
@@ -309,7 +319,7 @@ def register_document_tools(
                                 ),
                             }
                         }
-                        if epub_cover_mode != "existing"
+                        if cast(object, epub_cover_mode) is not None
                         or epub_cover_page is not None
                         or epub_cover_crop is not None
                         else {}
@@ -326,7 +336,8 @@ def register_document_tools(
             "Start an owner-scoped EPUB, DOCX, PDF, HTML, or Markdown export of a completed "
             "extraction without a model call. Supply a fresh document revision as expected_revision "
             "and a stable idempotency_key. Poll the exact returned operation_id with "
-            "carlina_document_export_get. Source text changes before rendering reject the job."
+            "carlina_document_export_get. Source text changes before rendering reject the job. "
+            "For a new EPUB export, omitted EPUB choices come from the saved edition."
         ),
     )
     async def document_export(
@@ -342,7 +353,9 @@ def register_document_tools(
             bool,
             Field(strict=True, description="Start each H2 on a new page in DOCX/PDF."),
         ] = False,
-        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = "existing",
+        epub_cover_mode: Literal["existing", "pdf_page", "generated"] = cast(
+            Literal["existing", "pdf_page", "generated"], None
+        ),
         epub_cover_page: Annotated[
             int | None,
             Field(
@@ -370,6 +383,7 @@ def register_document_tools(
                     idempotency_key=idempotency_key,
                     expected_revision=expected_revision,
                     start_h2_on_new_page=start_h2_on_new_page,
+                    use_saved_edition=True,
                     **(
                         {"epub_image_mode": epub_image_mode}
                         if cast(object, epub_image_mode) is not None
@@ -378,7 +392,7 @@ def register_document_tools(
                     **(
                         {
                             "epub_cover": {
-                                "mode": epub_cover_mode,
+                                "mode": epub_cover_mode or "existing",
                                 **(
                                     {"page": epub_cover_page}
                                     if epub_cover_page is not None
@@ -391,7 +405,7 @@ def register_document_tools(
                                 ),
                             }
                         }
-                        if epub_cover_mode != "existing"
+                        if cast(object, epub_cover_mode) is not None
                         or epub_cover_page is not None
                         or epub_cover_crop is not None
                         else {}

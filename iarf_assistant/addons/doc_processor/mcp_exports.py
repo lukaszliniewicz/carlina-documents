@@ -260,6 +260,32 @@ def _projection(
 _EPUB_IMAGE_MODE_UNSET = object()
 
 
+def _saved_epub_choices(
+    service: Any, document_id: str, *omitted: bool
+) -> tuple[Mapping[str, Any], dict[str, Any] | None]:
+    """Return the saved edition's choices and what to report about them."""
+
+    from .epub_editions import EpubEditionStoreError, get_epub_edition
+
+    try:
+        edition = get_epub_edition(
+            owner_id=int(service.owner_user_id), document_id=document_id
+        )
+    except EpubEditionStoreError as exc:
+        if exc.code not in {"epub-edition-not-found", "epub-edition-contract"}:
+            raise
+        # The request's own checks say what is wrong with the document.
+        return {}, None
+    recipe = edition["effective_recipe"]
+    if not isinstance(recipe, Mapping):
+        return {}, None
+    return recipe, {
+        "version": edition["version"],
+        "stale": edition["stale"],
+        "applied": any(omitted),
+    }
+
+
 def export_document(
     service: Any,
     document_id: str,
@@ -272,8 +298,13 @@ def export_document(
     epub_options: object = None,
     epub_review_hash: object = None,
     epub_image_mode: object = _EPUB_IMAGE_MODE_UNSET,
+    use_saved_edition: bool = False,
 ) -> dict[str, Any]:
-    """Enqueue or replay one immutable owner-keyed export request."""
+    """Enqueue or replay one immutable owner-keyed export request.
+
+    With ``use_saved_edition``, a new EPUB export takes the choices that are
+    omitted from the saved edition.
+    """
 
     document_id, export_format, start_h2_on_new_page = _validate_request(
         document_id,
@@ -327,6 +358,22 @@ def export_document(
     queue = _queue(service)
 
     existing = _queue_status(queue, operation_id)
+    saved_edition = None
+    if use_saved_edition and existing is None and export_format == "epub":
+        recipe, saved_edition = _saved_epub_choices(
+            service,
+            document.id,
+            requested_epub_options is None,
+            epub_cover is None,
+            epub_image_mode is _EPUB_IMAGE_MODE_UNSET,
+        )
+        if recipe:
+            if requested_epub_options is None:
+                requested_epub_options = recipe["epub_options"]
+            if epub_cover is None:
+                cover_options = recipe["epub_cover"]
+            if epub_image_mode is _EPUB_IMAGE_MODE_UNSET:
+                epub_image_mode = recipe["epub_image_mode"]
     try:
         effective_image_mode = normalize_epub_image_mode(
             epub_image_mode
@@ -542,13 +589,16 @@ def export_document(
             "idempotency_conflict",
             "The retry key is already bound to a different export request.",
         )
-    return _projection(
+    result = _projection(
         document_id=document.id,
         operation_id=operation_id,
         status=current_status,
         export_format=export_format,
         revision=expected_revision,
     )
+    if saved_edition:
+        result["saved_edition"] = saved_edition
+    return result
 
 
 def epub_preflight(
@@ -558,10 +608,28 @@ def epub_preflight(
     epub_options: object = None,
     epub_cover: object = None,
     expected_revision: str | None = None,
-    epub_image_mode: object = "jpeg",
+    epub_image_mode: object = None,
+    use_saved_edition: bool = False,
 ) -> dict[str, object]:
     """Return bounded EPUB diagnostics for one owned, completed revision."""
 
+    saved_edition = None
+    if use_saved_edition:
+        recipe, saved_edition = _saved_epub_choices(
+            service,
+            document_id,
+            epub_options is None,
+            epub_cover is None,
+            epub_image_mode is None,
+        )
+        if epub_options is None:
+            epub_options = recipe.get("epub_options")
+        if epub_cover is None:
+            epub_cover = recipe.get("epub_cover") or None
+        if epub_image_mode is None:
+            epub_image_mode = recipe.get("epub_image_mode")
+    if epub_image_mode is None:
+        epub_image_mode = "jpeg"
     try:
         image_mode = normalize_epub_image_mode(epub_image_mode)
         options = normalize_epub_options(
@@ -627,6 +695,7 @@ def epub_preflight(
     from .epub_editions import current_source_revision
 
     return {
+        **({"saved_edition": saved_edition} if saved_edition else {}),
         "revision": revision,
         "edition_revision": current_source_revision(document),
         "review_hash": direct_epub_review_sha256(

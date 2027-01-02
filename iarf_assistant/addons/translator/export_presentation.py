@@ -4,7 +4,9 @@ from collections.abc import Mapping
 from html import escape
 
 from .block_contract import BlockContractError
-from .block_planner import _LosslessParser, _Node
+from carlina.core.export_notes import reader_labels
+
+from .block_planner import DERIVED_DOCUMENT_SCALE, _LosslessParser, _Node
 
 
 def _nodes(roots):
@@ -12,6 +14,10 @@ def _nodes(roots):
         if isinstance(node, _Node):
             yield node
             yield from _nodes(node.children)
+
+
+def _parse(html: str):
+    return _LosslessParser(html, scale=DERIVED_DOCUMENT_SCALE).parse()[0]
 
 
 def present_export(
@@ -27,11 +33,11 @@ def present_export(
     Source and target revisions remain unchanged. Edits use original offsets;
     paragraphs, notes, identifiers, and links retain their exact body bytes.
     """
-    nodes = list(_nodes(_LosslessParser(html).parse()[0]))
+    nodes = list(_nodes(_parse(html)))
     root = next((node for node in nodes if node.tag == "html"), None)
     if root is None:
         html = f'<html lang="{escape(str(metadata.get("language") or "en"), quote=True)}"><body>{html}</body></html>'
-        nodes = list(_nodes(_LosslessParser(html).parse()[0]))
+        nodes = list(_nodes(_parse(html)))
         root = nodes[0]
     body = next((node for node in nodes if node.tag == "body"), None)
     if body is None:
@@ -96,6 +102,11 @@ def present_export(
         )
 
     if cover_uri or omit_cover:
+        labels = reader_labels(metadata.get("language"))
+        cover_label = escape(labels.cover)
+        cover_language = (
+            f' lang="{labels.fallback_language}"' if labels.fallback_language else ""
+        )
         cover_id = str(metadata.get("cover_image_id") or "")
         used_ids = {node.attr("id") for node in nodes if node.attr("id")}
         replacement_id = "epub-cover-image"
@@ -105,7 +116,7 @@ def present_export(
             suffix += 1
         renewed_image = (
             f'<img id="{replacement_id}" class="cover" data-epub-selected-cover="true" '
-            f'src="{escape(cover_uri or "", quote=True)}" alt="{title} — Cover">'
+            f'src="{escape(cover_uri or "", quote=True)}" alt="{title} — {cover_label}">'
         )
 
         def marked(node):
@@ -166,7 +177,7 @@ def present_export(
             image = (
                 f'<figure class="cover" role="doc-cover">{renewed_image}</figure>'
                 if renew_cover_identity
-                else f'<figure class="cover" role="doc-cover"><img class="cover" src="{escape(cover_uri, quote=True)}" alt="Cover"></figure>'
+                else f'<figure class="cover" role="doc-cover"><img class="cover" src="{escape(cover_uri, quote=True)}" alt="{cover_label}"{cover_language}></figure>'
             )
             edits.append((body.start_tag_end, body.start_tag_end, image))
     for start, end, replacement in sorted(

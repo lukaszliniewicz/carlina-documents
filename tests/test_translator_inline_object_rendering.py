@@ -178,7 +178,7 @@ def _noted_paragraph(body: str, content: str | None, anchor: str) -> tuple[str, 
     note_id, reference_id = stable_note_ids(block.id, 0)
     noteref = (
         f'<a id="{reference_id}" href="#{note_id}" role="doc-noteref" '
-        'epub:type="noteref" aria-label="Translator note T1">[T1]</a>'
+        'epub:type="noteref" aria-label="Note de traduction T1">[T1]</a>'
     )
     return _paragraph(document), noteref
 

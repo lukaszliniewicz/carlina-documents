@@ -5,18 +5,172 @@ local picture paths. Only exports change: stored source, revisions and note
 identities remain intact, and EPUB types still identify the targets.
 """
 
+# ruff: noqa: RUF001
 from __future__ import annotations
 
 import io
 import re
 import zipfile
 from collections import Counter
+from dataclasses import dataclass
+from itertools import takewhile
 
 from bs4 import BeautifulSoup, Tag
 
 from .diagram_rendering import project_diagrams_html
 
 _PICTURE_WITHOUT_SOURCE = re.compile(r"<img\b(?![^>]*\ssrc=\"[^\"])")
+
+# Words that an export adds to a translated book, by its language: a note mark,
+# the label before a note, its references, the alternative text of a cover and the
+# line above the translators on a generated one.
+_READER_LABELS = {  # Punctuation of the language it names.
+    "en": (
+        "Translator note",
+        "Translator’s note: ",
+        "References: ",
+        "Cover",
+        "Translated by",
+    ),
+    "pl": (
+        "Przypis tłumacza",
+        "Przypis tłumacza: ",
+        "Źródła: ",
+        "Okładka",
+        "Przekład",
+    ),
+    "de": (
+        "Anmerkung der Übersetzung",
+        "Anmerkung der Übersetzung: ",
+        "Quellen: ",
+        "Umschlag",
+        "Übersetzung",
+    ),
+    "fr": (
+        "Note de traduction",
+        "Note de traduction : ",
+        "Références : ",
+        "Couverture",
+        "Traduction",
+    ),
+    "es": (
+        "Nota de traducción",
+        "Nota de traducción: ",
+        "Referencias: ",
+        "Cubierta",
+        "Traducción",
+    ),
+    "it": (
+        "Nota di traduzione",
+        "Nota di traduzione: ",
+        "Riferimenti: ",
+        "Copertina",
+        "Traduzione",
+    ),
+    "pt": (
+        "Nota de tradução",
+        "Nota de tradução: ",
+        "Referências: ",
+        "Capa",
+        "Tradução",
+    ),
+    "nl": (
+        "Noot van de vertaler",
+        "Noot van de vertaler: ",
+        "Bronnen: ",
+        "Omslag",
+        "Vertaling",
+    ),
+    "ru": (
+        "Примечание переводчика",
+        "Примечание переводчика: ",
+        "Источники: ",
+        "Обложка",
+        "Перевод",
+    ),
+    "uk": (
+        "Примітка перекладача",
+        "Примітка перекладача: ",
+        "Джерела: ",
+        "Обкладинка",
+        "Переклад",
+    ),
+    "cs": (
+        "Poznámka překladatele",
+        "Poznámka překladatele: ",
+        "Zdroje: ",
+        "Obálka",
+        "Překlad",
+    ),
+    "he": (
+        "הערת המתרגם",
+        "הערת המתרגם: ",
+        "מקורות: ",
+        "כריכה",
+        "תרגום",
+    ),
+    "ar": (
+        "ملاحظة المترجم",
+        "ملاحظة المترجم: ",
+        "المراجع: ",
+        "الغلاف",
+        "ترجمة",
+    ),
+    "ja": (
+        "訳注",
+        "訳注：",
+        "参考文献：",
+        "表紙",
+        "翻訳",
+    ),
+    "zh": (
+        "译者注",
+        "译者注：",
+        "参考资料：",
+        "封面",
+        "译者",
+    ),
+    "zh-hant": (
+        "譯者註",
+        "譯者註：",
+        "參考資料：",
+        "封面",
+        "譯者",
+    ),
+    "ko": (
+        "옮긴이 주",
+        "옮긴이 주: ",
+        "참고 문헌: ",
+        "표지",
+        "옮긴이",
+    ),
+}
+_TRADITIONAL_CHINESE = frozenset({"hant", "tw", "hk", "mo"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderLabels:
+    note: str
+    note_prefix: str
+    references: str
+    cover: str
+    translated_by: str
+    # "en" when the language of the book has no words here, otherwise empty.
+    fallback_language: str
+
+
+def reader_labels(language: object) -> ReaderLabels:
+    """Return the words to add to a book in ``language``, English if unlisted."""
+
+    primary, *rest = str(language or "en").replace("_", "-").lower().split("-")
+    # A single letter begins an extension, which says nothing about the script.
+    named = set(takewhile(lambda part: len(part) > 1, rest))
+    if primary == "zh" and "hans" not in named and _TRADITIONAL_CHINESE & named:
+        primary = "zh-hant"
+    words = _READER_LABELS.get(primary)
+    return ReaderLabels(
+        *(words or _READER_LABELS["en"]), fallback_language="" if words else "en"
+    )
 
 
 def describe_missing_pictures(soup: BeautifulSoup) -> int:

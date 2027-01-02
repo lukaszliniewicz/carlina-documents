@@ -1667,7 +1667,10 @@ distinct; a translator citation must never masquerade as a reference supplied
 by the source author.
 
 Added annotations use a separate `[T1]`, `[T2]` sequence in semantic HTML and
-EPUB, and every body visibly begins “Translator’s note:”. Imported source-note
+EPUB, and every body visibly begins with a translator's note label in the target
+language (English, marked as such, for languages without one). A new model
+translation of a block retires the earlier model notes that nobody edited. A note
+mark that would fall inside a link follows the link. Imported source-note
 labels, bodies and protected reference identities remain source content. A
 translator annotation anchored to source wording is still a translator note.
 Only active annotations enter exports; proposed, retired and stale anchors
@@ -1718,9 +1721,13 @@ snapshots without the extension keep their previous placement.
 The export dialog supports translated-edition title, subtitle, authors,
 translators, editors, other contributor names and MARC roles, description,
 subjects, publisher, publication date, rights, identifiers, series and volume.
-Project target language is authoritative. Source edition publication metadata
+Project target language is authoritative, for the writing direction too.
+Passages left in another language keep theirs. Source edition publication metadata
 and contributor credits remain immutable evidence; they are not silently
-attributed to the translated edition. Source title and authors remain defaults.
+attributed to the translated edition. Source authors remain defaults. Without
+an edition title, the translation of the title is taken from the opening heading,
+if the source opens with its title, or from a translated `<title>`. A book that
+opens with a chapter keeps the source title.
 HTML receives escaped head metadata; EPUB receives the same normalised metadata
 through the semantic provider. Body text, structural IDs and note links are
 preserved. EPUB keeps meaningful body siblings outside the main wrapper,

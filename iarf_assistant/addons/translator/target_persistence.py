@@ -988,6 +988,7 @@ def _maintain_reader_notes_after_activation(
     project = cast(Any, source_plan.project)
     current_target = (pointer, revision, candidate)
     try:
+        scholarly_review.retire_superseded_model_notes(project, source_plan, revision)
         scholarly_review.materialize_model_reader_notes(
             project,
             revision,

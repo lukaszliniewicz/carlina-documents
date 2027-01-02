@@ -262,3 +262,14 @@ def is_rtl_language(language: object) -> bool:
     named = takewhile(lambda part: len(part) > 1, rest)
     script = next((part for part in named if len(part) == 4 and part.isalpha()), None)
     return script in _RTL_SCRIPTS if script else primary in RTL_LANGUAGES
+
+
+def pandoc_language_options(language: object) -> list[str]:
+    """Tell Pandoc the language of a Word file and the direction it is read in."""
+
+    tag = str(language or "").strip()
+    if not tag:
+        return []
+    return [f"--metadata=lang:{tag}"] + (
+        ["--metadata=dir:rtl"] if is_rtl_language(tag) else []
+    )

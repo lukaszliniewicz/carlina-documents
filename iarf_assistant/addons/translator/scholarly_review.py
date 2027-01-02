@@ -2829,6 +2829,72 @@ def materialize_model_reader_notes(
     return output
 
 
+def retire_superseded_model_notes(
+    project: Any,
+    source_plan: Any,
+    target_revision: Any,
+) -> None:
+    """Retire the notes of earlier model translations that nobody edited.
+
+    A new model translation brings its own notes, so the old ones would print
+    twice. A note that a person wrote or changed stays.
+    """
+
+    if _get(target_revision, "author_type") != "model":
+        return
+    legacy_model = _model("TranslationTargetBlockNote", optional=True)
+    if legacy_model is None:
+        return
+    block_id = str(_get(target_revision, "block_id"))
+    earlier = {
+        f"{_NOTE_LEGACY_SENTINEL}{row.id}": row
+        for row in _query_all(
+            legacy_model, {"source_plan_id": source_plan.id, "block_id": block_id}
+        )
+        if row.revision_id != target_revision.id
+    }
+    if not earlier:
+        return
+    note_model = _model("TranslationReaderNote")
+    revision_model = _model("TranslationReaderNoteRevision")
+    for note in _query_all(
+        note_model,
+        {
+            "project_id": project.id,
+            "source_plan_id": source_plan.id,
+            "block_id": block_id,
+        },
+    ):
+        head, previous = _note_head(str(note.id))
+        if head is None or previous is None or previous.state == "retired":
+            continue
+        citations = list(previous.citations_json or [])
+        row = next((earlier[item] for item in citations if item in earlier), None)
+        if (
+            row is None
+            or len(citations) != 1
+            or previous.body != row.body
+            or previous.anchor_text != row.anchor_text
+            or any(
+                revision.author_type not in {"model", "system"}
+                for revision in _query_all(revision_model, {"note_id": note.id})
+            )
+        ):
+            continue
+        _persist_note_revision(
+            project,
+            source_plan,
+            note,
+            body=previous.body,
+            citations=citations,
+            anchor=_anchor_fields(previous),
+            state="retired",
+            actor=ReviewActor("owner", project.user_id),
+            expected_head_version=int(head.version),
+            author_type="system",
+        )
+
+
 def _carried_occurrence(
     source: str, successor: str, offset: int, text: str, occurrence: Any
 ) -> int | None:
@@ -4678,6 +4744,7 @@ __all__ = [
     "list_retranslation_requests",
     "list_share_grants",
     "materialize_model_reader_notes",
+    "retire_superseded_model_notes",
     "normalize_annotation_profile",
     "record_block_review",
     "reader_note_summaries",

@@ -159,8 +159,8 @@ original and packaged image bytes without including paths or image content.
 
 Document Processor exposes owner-scoped REST and MCP preflight. Translator exposes
 target preflight through its pinned semantic-export provider. REST Translator
-preflight includes unsaved edition metadata and cover choices, while MCP uses the
-saved edition. Preflight performs no resource capture, model inference, archive
+preflight includes unsaved edition metadata and cover choices, while MCP takes
+omitted EPUB choices from the saved edition, here and for a new export. Preflight performs no resource capture, model inference, archive
 build or validator execution. Its checker states are `not_run`, not passes. The
 bounded outline contains stable anchor IDs and review text, never source HTML,
 resource paths or credentials. Invalid provider responses leave the review usable.

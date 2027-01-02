@@ -1979,6 +1979,7 @@ class DocProcessorMcpService:
         epub_options: object = None,
         epub_review_hash: object = None,
         epub_image_mode: object = _EPUB_IMAGE_MODE_UNSET,
+        use_saved_edition: bool = False,
     ) -> dict[str, Any]:
         """Queue one revision-fenced export for a completed extraction."""
 
@@ -1994,6 +1995,7 @@ class DocProcessorMcpService:
             epub_cover=epub_cover,
             epub_options=epub_options,
             epub_review_hash=epub_review_hash,
+            use_saved_edition=use_saved_edition,
             **(
                 {"epub_image_mode": epub_image_mode}
                 if epub_image_mode is not _EPUB_IMAGE_MODE_UNSET
@@ -2008,7 +2010,8 @@ class DocProcessorMcpService:
         epub_options: object = None,
         epub_cover: object = None,
         expected_revision: str | None = None,
-        epub_image_mode: object = "jpeg",
+        epub_image_mode: object = None,
+        use_saved_edition: bool = False,
     ) -> dict[str, object]:
         """Read-only EPUB diagnostics for one owned document revision."""
 
@@ -2021,6 +2024,7 @@ class DocProcessorMcpService:
             epub_cover=epub_cover,
             expected_revision=expected_revision,
             epub_image_mode=epub_image_mode,
+            use_saved_edition=use_saved_edition,
         )
 
     def epub_edition_get(self, document_id: str) -> dict[str, Any]:
