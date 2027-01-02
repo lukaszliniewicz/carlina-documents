@@ -9,6 +9,7 @@
     dependencyNotices: FrontendAddonDependencyNotice[];
     dependencyReviewApproved: boolean;
     pending: boolean;
+    error?: string;
     onclose: () => void;
     oninstall: () => void;
   }
@@ -20,6 +21,7 @@
     dependencyNotices = $bindable(),
     dependencyReviewApproved = $bindable(),
     pending,
+    error = "",
     onclose,
     oninstall,
   }: Props = $props();
@@ -29,6 +31,7 @@
   {open}
   title="Install local addon ZIP"
   description="Upload a package obtained outside the configured catalog. Its archive and contract are validated locally before activation."
+  {error}
   {onclose}
   size="sm"
 >

@@ -82,11 +82,11 @@ test("earlier API v1 bootstraps retain Workbench navigation and branding", () =>
 
 test("Documents bookmarks resolve unsupported settings to usable model settings", () => {
   const bootstrap = documents();
-  for (const section of ["guidance", "policy", "administration"]) {
+  for (const section of ["guidance", "policy", "administration", "sharing"]) {
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}?view=old`), "/settings/models");
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}/nested`), "/settings/models");
   }
-  for (const section of ["agents", "profile", "models", "routing", "sharing", "addons"]) {
+  for (const section of ["agents", "profile", "models", "routing", "addons"]) {
     assert.equal(frontendSettingsRoute(bootstrap, `/settings/${section}`), null);
   }
 });

@@ -1,3 +1,5 @@
+import type { FrontendApiClient } from "@carlina/sdk";
+
 export interface RestartStatus {
   pending?: boolean;
   status?: string;
@@ -43,6 +45,23 @@ export function readRestartStatus(
 }
 
 /** Poll durable handoff state without treating another worker as a successor. */
+/** Wait for the restarted server, then load the page again. */
+export function reloadAfterRestart(
+  api: FrontendApiClient,
+  handoffId: string,
+  handlers: Pick<RestartReconnectOptions, "onStatus" | "onTimeout">,
+): () => void {
+  return startRestartReconnect({
+    handoffId,
+    readStatus: () =>
+      readRestartStatus((path, init) => api.request<RestartStatus>(path, init)),
+    onSuccessor: () => window.location.reload(),
+    schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
+    cancel: (timer) => window.clearTimeout(timer),
+    ...handlers,
+  });
+}
+
 export function startRestartReconnect({
   handoffId,
   readStatus,

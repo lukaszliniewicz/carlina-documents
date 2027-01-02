@@ -331,6 +331,25 @@ class CompassClientAuthEvent(db.Model):
         super().__init__(**kwargs)
 
 
+PROVIDER_NAMES = {
+    "anthropic": "Anthropic",
+    "azure": "Azure OpenAI",
+    "gemini": "Google Gemini",
+    "groq": "Groq",
+    "lmstudio": "LM Studio",
+    "openai": "OpenAI",
+    "openrouter": "OpenRouter",
+    "vertex_ai": "Google Vertex AI",
+    "vllm": "vLLM",
+    "xiaomi_mimo": "Xiaomi MiMo",
+}
+
+
+def provider_label(name: str) -> str:
+    """The name that people know a built-in provider by."""
+    return PROVIDER_NAMES.get(name) or name.replace("_", " ").replace("-", " ").title()
+
+
 class LLMProvider(db.Model):
     """Represents an LLM provider configuration."""
     __tablename__ = 'llm_providers'
@@ -351,13 +370,16 @@ class LLMProvider(db.Model):
         db.ForeignKeyConstraint(['user_id'], ['user.id'], name='fk_llm_provider_user_id_user'),
     )
 
+    @property
+    def label(self) -> str:
+        return self.display_name or provider_label(self.name)
+
     def to_dict(self):
-        display_name = self.display_name or self.name.replace('_', ' ').title()
         return {
             'id': self.id,
             'user_id': self.user_id,
             'name': self.name,
-            'display_name': display_name,
+            'display_name': self.label,
             'provider_kind': self.provider_kind,
             'discovery_type': self.discovery_type,
             'supports_custom_models': self.supports_custom_models,

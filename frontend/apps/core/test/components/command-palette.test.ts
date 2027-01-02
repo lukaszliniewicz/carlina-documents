@@ -61,7 +61,7 @@ it("finds documents and translations by their names, then the pages", async () =
   const { field, onselect, onclose } = open();
   expect(names()).toEqual([
     "Library", "Settings", "AI agents Settings", "Models Settings", "Default models Settings",
-    "Sharing Settings", "Addons Settings", "Profile Settings",
+    "Addons Settings", "Account Settings",
   ]);
   await fireEvent.input(field, { target: { value: "archive" } });
   await waitFor(() => expect(names()).toEqual([

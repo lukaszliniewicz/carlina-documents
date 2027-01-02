@@ -135,7 +135,7 @@
     description="The models used for fast, balanced and powerful work when nothing else is chosen."
   />
 
-  {#if error}
+  {#if error && !reviewOpen}
     <p class="routing-message routing-message--error" role="alert">{error}</p>
   {:else if notice}
     <p class="routing-message" role="status">
@@ -217,6 +217,7 @@
 <Dialog
   open={reviewOpen}
   title="Save shared routing?"
+  {error}
   description="Review the role-to-model mapping before changing defaults for future work."
   onclose={() => {
     if (!saving) reviewOpen = false;

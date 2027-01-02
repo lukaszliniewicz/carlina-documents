@@ -23,6 +23,7 @@ from carlina.product_identity import product_environment_value
 from carlina.profile_binding import bind_runtime_profile
 from carlina.runtime_composition import resolve_runtime_composition
 from carlina.runtime_profiles import RuntimeProfile
+from iarf_assistant.auth import sign_in_needed
 from iarf_assistant.blueprints import register_application_blueprints
 from iarf_assistant.cli import register_cli
 from iarf_assistant.core.addons.capability_runtime import (
@@ -244,6 +245,7 @@ def _create_app(*, profile: RuntimeProfile | str | None = None) -> Flask:
     configure_migration_cli(app, db)
     login_manager.init_app(app)
     login_manager.login_view = "login"
+    login_manager.unauthorized_handler(sign_in_needed)
 
     @app.before_request
     def attach_request_log_context():

@@ -10,6 +10,7 @@ import {
 } from "@carlina/sdk";
 
 import App from "./App.svelte";
+import { watchForSignOut } from "./lib/signed-out.ts";
 import "./app.css";
 
 export interface CoreMountOptions {
@@ -76,6 +77,7 @@ function mountDocumentApplication(): void {
 
 if (typeof window !== "undefined") {
   installLegacyFrontendAdapter(window);
+  watchForSignOut();
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountDocumentApplication, {
       once: true,

@@ -7,6 +7,8 @@
   } from "@carlina/sdk";
   import { Badge, Button, Icon, PageHeader } from "@carlina/ui";
 
+  import { frontendApplication } from "../lib/application-profile.ts";
+
   interface Props {
     api: FrontendApiClient;
     bootstrap: FrontendBootstrap;
@@ -14,7 +16,12 @@
     navigate: (href: string, clientRoute?: boolean) => void;
   }
 
-  let { api }: Props = $props();
+  let { api, bootstrap }: Props = $props();
+
+  // Documents has no assistant that could read notes about a person.
+  const assistant = $derived(frontendApplication(bootstrap).profile === "workbench");
+  const csrfToken =
+    document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? "";
 
   let profile = $state<FrontendProfile | null>(null);
   let preferences = $state("");
@@ -76,9 +83,18 @@
 
 <div class="profile-page">
   <PageHeader
-    title="Profile"
-    description="Notes the assistant reads in every conversation, and how your data is protected."
-  />
+    title={assistant ? "Profile" : "Account"}
+    description={assistant
+      ? "Notes the assistant reads in every conversation, and how your data is protected."
+      : "Who is signed in here, and how your data is protected."}
+  >
+    {#snippet actions()}
+      <form class="sign-out" method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value={csrfToken} />
+        <Button type="submit" variant="outline">Sign out</Button>
+      </form>
+    {/snippet}
+  </PageHeader>
 
   {#if loading}
     <section class="profile-loading" aria-label="Loading profile" aria-busy="true">
@@ -94,19 +110,24 @@
         <Badge tone={profile.is_admin ? "warning" : "neutral"}>
           {profile.is_admin ? "Administrator" : "Member"}
         </Badge>
-        <div class="summary-note">
-          <Icon name="book" size={18} />
-          <p>
-            These notes become working context for the assistant. Keep them
-            useful, current, and free of secrets.
-          </p>
-        </div>
+        {#if assistant}
+          <div class="summary-note">
+            <Icon name="book" size={18} />
+            <p>
+              These notes become working context for the assistant. Keep them
+              useful, current, and free of secrets.
+            </p>
+          </div>
+        {:else}
+          <p class="build">Interface version {bootstrap.build.core.id?.slice(0, 7) ?? "unknown"}</p>
+        {/if}
       </aside>
 
       <form onsubmit={(event) => {
         event.preventDefault();
         void saveProfile();
       }}>
+        {#if assistant}
         <section class="field-section">
           <div class="field-heading">
             <div>
@@ -150,6 +171,7 @@
             A few precise principles usually work better than a long generic style guide.
           </p>
         </section>
+        {/if}
 
         <section class="field-section security-section">
           <div class="field-heading security-heading">
@@ -190,6 +212,7 @@
           </div>
         </section>
 
+        {#if assistant}
         <footer class="form-footer">
           <div aria-live="polite">
             {#if error}
@@ -207,6 +230,7 @@
             {saving ? "Saving…" : "Save preferences"}
           </Button>
         </footer>
+        {/if}
       </form>
     </div>
   {:else}
@@ -260,6 +284,12 @@
     font-family: var(--font-editorial);
     font-size: 1.3rem;
     font-weight: 520;
+  }
+
+  .build {
+    margin: 0.9rem 0 0;
+    color: var(--color-ink-muted);
+    font-size: 0.8rem;
   }
 
   .summary-note {

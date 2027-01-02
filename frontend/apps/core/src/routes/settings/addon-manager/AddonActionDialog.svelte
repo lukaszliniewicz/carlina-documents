@@ -7,6 +7,7 @@
     action: AddonActionConfirmation | null;
     confirmation: string;
     pending: boolean;
+    error?: string;
     onclose: () => void;
     onconfirm: () => void;
   }
@@ -15,6 +16,7 @@
     action,
     confirmation = $bindable(),
     pending,
+    error = "",
     onclose,
     onconfirm,
   }: Props = $props();
@@ -24,6 +26,7 @@
   open={Boolean(action)}
   title={action?.title ?? "Confirm operation"}
   description={action?.description}
+  {error}
   {onclose}
   size="sm"
 >

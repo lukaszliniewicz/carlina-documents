@@ -9,6 +9,8 @@
     description?: string;
     children: Snippet;
     footer?: Snippet;
+    /** Why the action of this dialog failed. The page behind it cannot be read. */
+    error?: string;
     onclose: () => void;
     size?: "sm" | "md" | "lg";
   }
@@ -19,6 +21,7 @@
     description,
     children,
     footer,
+    error = "",
     onclose,
     size = "md",
   }: Props = $props();
@@ -80,6 +83,9 @@
   <div class="dialog-body">
     {@render children()}
   </div>
+  {#if error}
+    <p class="dialog-error" role="alert">{error}</p>
+  {/if}
   {#if footer}
     <footer>{@render footer()}</footer>
   {/if}
@@ -87,7 +93,7 @@
 
 <style>
   dialog {
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
     width: min(38rem, calc(100vw - 2rem));
     max-height: min(48rem, calc(100vh - 2rem));
     margin: auto;
@@ -97,6 +103,13 @@
     background: var(--color-surface);
     color: var(--color-ink);
     box-shadow: 12px 14px 0 color-mix(in srgb, var(--color-ink) 10%, transparent);
+  }
+
+  .dialog-error {
+    margin: 0;
+    border-top: 1px solid var(--color-rule);
+    padding: 0.75rem 1.25rem;
+    color: var(--color-danger);
   }
 
   dialog[open] {

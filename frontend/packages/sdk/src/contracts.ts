@@ -763,6 +763,7 @@ export interface FrontendAddonActionResponse {
   job_id?: string;
   operation?: FrontendAddonOperation;
   requires_restart?: boolean;
+  handoff_id?: string;
   discovered_count?: number;
 }
 

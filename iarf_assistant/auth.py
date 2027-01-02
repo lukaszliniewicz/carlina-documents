@@ -2,6 +2,7 @@ from flask import (
     Blueprint,
     current_app,
     flash,
+    jsonify,
     make_response,
     redirect,
     render_template,
@@ -9,7 +10,13 @@ from flask import (
     session,
     url_for,
 )
-from flask_login import current_user, login_required, login_user, logout_user
+from flask_login import (
+    current_user,
+    login_required,
+    login_url,
+    login_user,
+    logout_user,
+)
 from werkzeug.security import check_password_hash
 
 from iarf_assistant.core.encryption import (
@@ -35,10 +42,44 @@ def _login_failure(*, status: int = 401, retry_after: int = 0):
     return response
 
 
+def page_after_sign_in() -> str:
+    """Return the page that a person came from, if it is one of this application."""
+    page = request.args.get("next", "")
+    path = page.partition("#")[0].partition("?")[0]
+    if (
+        page.startswith("/")
+        and not page.startswith("//")
+        and "\\" not in page
+        and page.isprintable()
+        and "/api/" not in path
+        and path not in {"/login", "/logout"}
+    ):
+        return page
+    return url_for("index")
+
+
+def sign_in_needed():
+    """Send a person to the sign-in page, and tell a program that it is signed out."""
+    path = request.path
+    programs = path.startswith("/api/") or (
+        path.startswith("/addons/") and "/api/" in path
+    )
+    if programs and "text/html" not in request.headers.get("Accept", ""):
+        response = jsonify(
+            {"error": "Your session has ended. Sign in again.", "code": "signed-out"}
+        )
+        response.status_code = 401
+        response.headers["X-Carlina-Session"] = "ended"
+        return response
+    # What was sent is lost, so only a page is worth coming back to.
+    page = request.url if request.method == "GET" else None
+    return redirect(login_url("login", next_url=page))
+
+
 @auth_blueprint.route('/login', methods=['GET', 'POST'])
 def login():
     if current_user.is_authenticated:
-        return redirect(url_for('index'))
+        return redirect(page_after_sign_in())
     if request.method == 'POST':
         email = str(request.form.get('email') or '').strip()
         password = str(request.form.get('password') or '')
@@ -62,7 +103,7 @@ def login():
             key = derive_legacy_user_key(password, user.password_hash)
             session['encryption_key'] = store_legacy_user_key(key, user.id)
 
-            return redirect(url_for('index'))
+            return redirect(page_after_sign_in())
         failure = limiter.record_failure(email, source)
         return _login_failure(
             status=429 if failure.retry_after else 401,

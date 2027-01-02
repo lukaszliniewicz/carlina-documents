@@ -6,7 +6,7 @@
     "run",
     "build"
   ],
-  "built_at": "2027-01-01T22:29:25Z",
+  "built_at": "2027-01-02T03:33:23Z",
   "frontend_api_range": "^1.0",
   "lockfile_hash": "4862ca45d622f0018bc0aa7603ef1fba74cdb70d59af27c80de95806ee346a2c",
   "lockfile_paths": [
@@ -17,7 +17,7 @@
     "static/dist/segmenter-tester.css"
   ],
   "schema_version": 3,
-  "source_hash": "61719c353ea063cc056bd70a24e324db0edfde52d8d5d9f422f7439a594fd9b8",
+  "source_hash": "ee4853936c5af9ae3b39545c7a90a9f84147c61ee2cf39e8c46f6b19674aabbc",
   "source_paths": [
     "frontend/src",
     "frontend/package.json",

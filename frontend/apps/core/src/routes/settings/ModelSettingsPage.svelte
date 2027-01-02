@@ -111,6 +111,7 @@
   let modelOutputLimitOverride = $state<NumberField>("");
   let modelReasoning = $state(false);
   let modelVision = $state(false);
+  let modelActive = $state(true);
   let modelPdf = $state(false);
   let modelAudio = $state(false);
   let reasoningLevels = $state<string[]>([]);
@@ -248,15 +249,33 @@
 
   let detailRequest = 0;
 
+  // What the loaded list was searched for. Most lists are complete without that.
+  let searchedFor = "";
+  let searchTimer: number | undefined;
+
+  function searchModels(value: string): void {
+    modelQuery = value;
+    const complete = !detail || detail.model_total <= detail.models.length;
+    if (complete && !searchedFor) return;
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => void loadProviderDetail(selectedProviderId), 250);
+  }
+
   async function loadProviderDetail(providerId: number): Promise<void> {
     const request = ++detailRequest;
+    const listed = detail?.provider.id === providerId ? detail : null;
+    const partial = listed !== null && listed.model_total > listed.models.length;
+    const query = partial || searchedFor ? modelQuery.trim() : "";
     detailLoading = true;
     error = "";
     try {
       const loaded = await api.request<FrontendProviderSettingsDetail>(
-        `/api/frontend/settings/intelligence/providers/${providerId}`,
+        `/api/frontend/settings/intelligence/providers/${providerId}${query ? `?q=${encodeURIComponent(query)}` : ""}`,
       );
-      if (request === detailRequest) detail = loaded;
+      if (request === detailRequest) {
+        detail = loaded;
+        searchedFor = query;
+      }
     } catch (reason) {
       if (request !== detailRequest) return;
       detail = null;
@@ -342,7 +361,7 @@
     connectionVersion = connection?.api_version ?? "";
     connectionGlobal = connection?.scope === "global";
     vertexProject = "";
-    vertexLocation = "us-central1";
+    vertexLocation = connection ? "" : "us-central1";
     connectionOpen = true;
   }
 
@@ -378,6 +397,12 @@
       return;
     }
 
+    const vertexPlace = [vertexProject.trim(), vertexLocation.trim()];
+    if (isVertexProvider && editingConnection && vertexPlace.filter(Boolean).length === 1) {
+      error = "Enter both the project and the location, or leave both blank to keep them.";
+      return;
+    }
+
     const body: Record<string, unknown> = {
       name: connectionName.trim(),
       is_global: connectionGlobal,
@@ -385,12 +410,13 @@
     if (editingConnection) {
       if (secret) body.api_key = secret;
       if (connectionBase.trim()) body.api_base = connectionBase.trim();
+      if (isVertexProvider && vertexPlace[0]) body.api_base = vertexPlace.join(",");
       body.api_version = connectionVersion.trim();
     } else {
       body.provider_id = selectedProvider.id;
       body.api_key = secret || "not-required";
       body.api_base = isVertexProvider
-        ? `${vertexProject.trim()},${vertexLocation.trim()}`
+        ? vertexPlace.join(",")
         : connectionBase.trim();
       body.api_version = connectionVersion.trim();
     }
@@ -453,6 +479,7 @@
     embeddingPrefixStyle = model?.embedding.prefix_style ?? "none";
     customQueryPrefix = "";
     customPassagePrefix = "";
+    modelActive = true;
     modelOpen = true;
   }
 
@@ -483,6 +510,7 @@
     if (!editingModel || editingModel.manual) {
       body.model_string = modelString.trim();
     }
+    if (!editingModel) body.is_active = modelActive;
     if (modelKind === "embedding") {
       body.default_dimensions = optionalNumber(embeddingDimensions);
       body.supports_mrl = embeddingMrl;
@@ -532,7 +560,11 @@
         },
       );
       modelOpen = false;
-      notice = editingModel ? "Model updated." : "Custom model added.";
+      notice = editingModel
+        ? "Model updated."
+        : modelActive
+          ? `${modelName.trim()} was added and can be used now.`
+          : `${modelName.trim()} was added. Activate it before you use it.`;
       await loadDashboard({ preserveSelection: true });
     } catch (reason) {
       error =
@@ -664,7 +696,7 @@
   }
 
   function clearModelFilters(): void {
-    modelQuery = "";
+    searchModels("");
     modelType = "all";
     modelState = "all";
   }
@@ -911,7 +943,7 @@
                             size="sm"
                             onclick={() => openConnectionDialog(connection)}
                           >
-                            Edit label
+                            Edit or replace key
                           </Button>
                         {/if}
                         {#if connection.permissions.delete}
@@ -930,7 +962,7 @@
               {:else}
                 <EmptyState
                   title="No connection configured"
-                  description="Add a personal connection, or—if you are an administrator—a shared connection for this provider."
+                  description="Add a connection of your own. An administrator can also add one that everybody shares."
                   icon="shield"
                 >
                   {#snippet actions()}
@@ -974,7 +1006,7 @@
                   value={modelQuery}
                   placeholder="Search model or capability…"
                   label="Search models"
-                  oninput={(value) => (modelQuery = value)}
+                  oninput={searchModels}
                 />
                 <label>
                   Type
@@ -1183,6 +1215,7 @@
   size="lg"
 >
   <form
+    id="endpoint-form"
     class="dialog-form"
     onsubmit={(event) => {
       event.preventDefault();
@@ -1224,7 +1257,7 @@
     <Button variant="quiet" onclick={() => (endpointOpen = false)} disabled={formPending}>
       Cancel
     </Button>
-    <Button onclick={() => void createEndpoint()} disabled={formPending}>
+    <Button type="submit" form="endpoint-form" disabled={formPending}>
       {formPending ? "Adding…" : "Add endpoint"}
     </Button>
   {/snippet}
@@ -1242,6 +1275,7 @@
   size="lg"
 >
   <form
+    id="connection-form"
     class="dialog-form"
     onsubmit={(event) => {
       event.preventDefault();
@@ -1257,11 +1291,11 @@
       <div class="field-pair">
         <label>
           Google Cloud project
-          <input bind:value={vertexProject} required={!editingConnection} placeholder="project-id" />
+          <input bind:value={vertexProject} required={!editingConnection} placeholder={editingConnection ? "Leave blank to keep" : "project-id"} />
         </label>
         <label>
           Location
-          <input bind:value={vertexLocation} required={!editingConnection} placeholder="us-central1" />
+          <input bind:value={vertexLocation} required={!editingConnection} placeholder={editingConnection ? "Leave blank to keep" : "us-central1"} />
         </label>
       </div>
       <label>
@@ -1317,7 +1351,7 @@
     <Button variant="quiet" onclick={() => (connectionOpen = false)} disabled={formPending}>
       Cancel
     </Button>
-    <Button onclick={() => void saveConnection()} disabled={formPending}>
+    <Button type="submit" form="connection-form" disabled={formPending}>
       {formPending ? "Saving…" : editingConnection ? "Save changes" : "Add connection"}
     </Button>
   {/snippet}
@@ -1333,6 +1367,7 @@
   size="lg"
 >
   <form
+    id="model-form"
     class="dialog-form"
     onsubmit={(event) => {
       event.preventDefault();
@@ -1473,12 +1508,21 @@
         </label>
       {/if}
     {/if}
+    {#if !editingModel}
+      <label class="check-field">
+        <input type="checkbox" bind:checked={modelActive} />
+        <span>
+          <strong>Use it right away</strong>
+          <small>Otherwise it stays in the list until somebody activates it.</small>
+        </span>
+      </label>
+    {/if}
   </form>
   {#snippet footer()}
     <Button variant="quiet" onclick={() => (modelOpen = false)} disabled={formPending}>
       Cancel
     </Button>
-    <Button onclick={() => void saveModel()} disabled={formPending}>
+    <Button type="submit" form="model-form" disabled={formPending}>
       {formPending ? "Saving…" : editingModel ? "Save model" : "Add model"}
     </Button>
   {/snippet}
