@@ -112,6 +112,10 @@ _ADVICE = {
     ),
     "export-unavailable": "This installation cannot make files of that format.",
     "pdf-not-made": "The PDF file could not be made from this document." + _EDIT,
+    "pdf-text-missing": (
+        "Part of the text did not fit on the pages of the PDF. Export to Word, EPUB "
+        "or HTML."
+    ),
 }
 # Codes of the separate exporters, and the reason that each one stands for.
 _SAME_AS = {
@@ -120,6 +124,7 @@ _SAME_AS = {
     "document-export-pdf-image-invalid": "image-invalid",
     "document-export-pdf-image-size": "image-too-large",
     "document-export-pdf-image-unavailable": "image-missing",
+    "document-export-pdf-text-missing": "pdf-text-missing",
     "document-export-pdf-unavailable": "export-unavailable",
     "document-export-template-unavailable": "export-unavailable",
     "review-export-stale": "review-coverage-export-stale",
@@ -141,6 +146,10 @@ _TARGET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")
 
 # What a finished export says about parts it could not set.
 _WARNINGS = {
+    "character-not-printed": (
+        "The fonts of the PDF have no sign for some characters, which are empty "
+        "boxes now."
+    ),
     "equation-not-converted": (
         "Some equations could not be converted and keep their LaTeX source. "
         "Correct them in the document, then export again."
@@ -148,6 +157,10 @@ _WARNINGS = {
     "equation-not-drawn": (
         "A PDF made here shows equations as LaTeX source. Export to Word, EPUB or "
         "HTML for set equations."
+    ),
+    "image-left-out": (
+        "Some images are missing or cannot be read. The file has their descriptions "
+        "in their place."
     ),
 }
 

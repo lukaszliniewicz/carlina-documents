@@ -2255,11 +2255,12 @@ def export_document(
             runner = getattr(_get_client(int(doc.user_id)).context, "run_managed_process", None)
             if not callable(runner):
                 raise RuntimeError("document-export-pdf-unavailable")
+            problems = Counter({"equation-not-drawn": count_equations(soup)})
             output_path.write_bytes(render_pdf_export(
                 str(soup), metadata=metadata, run_managed_process=runner,
-                start_h2_on_new_page=start_h2_on_new_page,
+                start_h2_on_new_page=start_h2_on_new_page, problems=problems,
             ))
-            warnings = export_warnings({"equation-not-drawn": count_equations(soup)})
+            warnings = export_warnings(problems)
             return {
                 "kind": "file_download", "output_path": str(output_path),
                 "download_name": f"{safe_name}.pdf", "mimetype": "application/pdf",
@@ -3209,6 +3210,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                         body_content, metadata=project_metadata,
                         run_managed_process=runner,
                         start_h2_on_new_page=start_h2_on_new_page,
+                        problems=problems,
                     ))
                     problems["equation-not-drawn"] += count_equations(
                         BeautifulSoup(body_content, "html.parser")
@@ -3450,6 +3452,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                             str(soup), metadata=document_metadata,
                             run_managed_process=runner,
                             start_h2_on_new_page=start_h2_on_new_page,
+                            problems=problems,
                         ))
                         filename_in_zip = f"{doc_safe_name}.pdf"
                         counter = 1

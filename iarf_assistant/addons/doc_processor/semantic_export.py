@@ -533,8 +533,11 @@ def export_semantic_document(
             )
         except ImportError:
             raise SemanticExportError("semantic-export-pdf-unavailable") from None
-        except OSError, RuntimeError, subprocess.SubprocessError, ValueError:
-            raise SemanticExportError("semantic-export-pdf-conversion-failed") from None
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            code = "semantic-export-pdf-conversion-failed"
+            if str(error) == "document-export-pdf-text-missing":
+                code = str(error)
+            raise SemanticExportError(code) from None
         return ExportedSemanticArtifact(
             SemanticExportArtifact(
                 format="pdf",

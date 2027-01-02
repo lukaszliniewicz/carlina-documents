@@ -467,8 +467,11 @@ def diagnose_mermaid_diagrams(soup: BeautifulSoup | Tag) -> tuple[str, ...]:
     return tuple(codes)
 
 
-def materialize_mermaid(figure: Tag) -> str:
-    """Validate one figure and return its safe, deterministic Mermaid source."""
+def materialize_mermaid(figure: Tag, *, document_checked: bool = False) -> str:
+    """Validate one figure and return its safe, deterministic Mermaid source.
+
+    A caller that has diagnosed the whole document need not have it read again.
+    """
 
     if not isinstance(figure, Tag):
         raise TypeError("figure must be a BeautifulSoup tag")
@@ -477,7 +480,7 @@ def materialize_mermaid(figure: Tag) -> str:
     if diagram is None or local_codes:
         raise ValueError(local_codes[0] if local_codes else "diagram-template-invalid")
 
-    root_tags = _walk_tags(_document_root(figure))
+    root_tags = [] if document_checked else _walk_tags(_document_root(figure))
     if sum(_has_class(tag, DIAGRAM_CLASS) for tag in root_tags) > MAX_DIAGRAMS:
         raise ValueError("diagram-limit")
     all_id_counts = Counter(
@@ -526,10 +529,12 @@ def _label_language(tag: Tag) -> str | None:
     return None
 
 
-def parse_validated_flowchart(figure: Tag) -> ParsedFlowchart:
+def parse_validated_flowchart(
+    figure: Tag, *, document_checked: bool = False
+) -> ParsedFlowchart:
     """Return a renderer-neutral DTO after validating the complete figure."""
 
-    materialize_mermaid(figure)
+    materialize_mermaid(figure, document_checked=document_checked)
     local_codes: list[str] = []
     diagram = _validate_figure(figure, local_codes.append)
     if diagram is None or local_codes:
