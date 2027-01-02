@@ -8,17 +8,8 @@ const source = readFileSync(
   "utf8",
 );
 
-test("owns the add-on viewport and lets the mounted app consume it", () => {
-  assert.match(
-    source,
-    /\.addon-application\s*\{[\s\S]*height:\s*calc\(100vh - var\(--shell-header-height\)\);[\s\S]*min-height:\s*0;/,
-  );
-  assert.match(
-    source,
-    /\.addon-target\s*\{[\s\S]*height:\s*100%;[\s\S]*min-height:\s*0;/,
-  );
-  assert.match(
-    source,
-    /@supports \(height:\s*100dvh\)[\s\S]*\.addon-application[\s\S]*height:\s*calc\(100dvh - var\(--shell-header-height\)\)/,
-  );
+test("lets the mounted app consume what the shell leaves of the screen", () => {
+  assert.match(source, /\.addon-application\s*\{[^}]*\bheight:\s*100%;[^}]*min-height:\s*0;/);
+  assert.match(source, /\.addon-target\s*\{[^}]*\bheight:\s*100%;[^}]*min-height:\s*0;/);
+  assert.doesNotMatch(source, /100d?vh/);
 });

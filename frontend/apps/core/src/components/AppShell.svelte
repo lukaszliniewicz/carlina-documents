@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack, type Component } from "svelte";
+  import { onMount, tick, untrack, type Component } from "svelte";
   import {
     createUiComponentService,
     createFrontendRouter,
@@ -60,6 +60,7 @@
   let Page = $state<Component<RoutePageProps> | null>(null);
   let routeError = $state("");
   let collapsed = $state(false);
+  let menuOpen = $state(false);
   let commandOpen = $state(false);
   let notificationsOpen = $state(false);
   let restartOpen = $state(false);
@@ -208,9 +209,18 @@
     const handleKeydown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        commandOpen = true;
+        openCommands();
+      } else if (event.key === "Escape" && menuOpen) {
+        event.preventDefault();
+        void closeMenu();
       }
     };
+    // A wider window shows the sidebar beside the page.
+    const narrow = window.matchMedia?.("(max-width: 64rem)");
+    const handleWidth = () => {
+      if (!narrow.matches) menuOpen = false;
+    };
+    narrow?.addEventListener("change", handleWidth);
     const handleOpenUiComponent = (event: Event) => {
       const detail = (
         event as CustomEvent<{
@@ -233,6 +243,7 @@
       router?.stop();
       router = null;
       window.removeEventListener("keydown", handleKeydown);
+      narrow?.removeEventListener("change", handleWidth);
       window.removeEventListener(
         "iarf:open-ui-component",
         handleOpenUiComponent,
@@ -268,7 +279,8 @@
       clientPaths: paths,
       onRouteChange(route) {
         currentRoute = route;
-        queueMicrotask(() => {
+        menuOpen = false;
+        void tick().then(() => {
           document.getElementById("main-content")?.focus();
         });
       },
@@ -285,6 +297,23 @@
     bootstrap = payload;
     installRouter(clientPathsFor(payload));
     return payload;
+  }
+
+  async function openMenu(): Promise<void> {
+    menuOpen = true;
+    await tick();
+    document.querySelector<HTMLElement>("#main-navigation .sidebar-close")?.focus();
+  }
+
+  async function closeMenu(): Promise<void> {
+    menuOpen = false;
+    await tick();
+    document.getElementById("shell-menu")?.focus();
+  }
+
+  function openCommands(): void {
+    menuOpen = false;
+    commandOpen = true;
   }
 
   function toggleSidebar() {
@@ -429,7 +458,7 @@
   }
 </script>
 
-<div class="app-shell" class:sidebar-collapsed={collapsed}>
+<div class="app-shell" class:sidebar-collapsed={collapsed} class:fills-screen={Boolean(addonMatch)}>
   <Sidebar
     navigation={bootstrap.navigation}
     product={bootstrap.product}
@@ -440,20 +469,34 @@
     homeHref={application.home_url}
     currentPath={currentRoute}
     {collapsed}
+    open={menuOpen}
+    onclose={() => void closeMenu()}
     buildId={bootstrap.build.core.id}
     onnavigate={activateNavigation}
     onnavigatehref={activateHref}
     ontoggle={toggleSidebar}
   />
 
-  <div class="shell-stage">
+  {#if menuOpen}
+    <button
+      class="menu-backdrop"
+      type="button"
+      tabindex="-1"
+      aria-hidden="true"
+      onclick={() => void closeMenu()}
+    ></button>
+  {/if}
+
+  <div class="shell-stage" inert={menuOpen}>
     <Header
       {activeItem}
       product={bootstrap.product}
       user={bootstrap.user}
       pickers={quickPickers}
       onpicker={(componentId) => void openComponent(componentId)}
-      oncommand={() => (commandOpen = true)}
+      oncommand={openCommands}
+      onmenu={() => void openMenu()}
+      {menuOpen}
       onnotifications={() => (notificationsOpen = true)}
       onrestart={openRestartDialog}
       {restartEnabled}
@@ -503,6 +546,7 @@
   <MobileNavigation
     navigation={bootstrap.navigation}
     currentPath={currentRoute}
+    inert={menuOpen}
     onnavigate={activateNavigation}
   />
 
@@ -576,6 +620,30 @@
   main {
     min-height: calc(100vh - var(--shell-header-height));
     outline: none;
+  }
+
+  /* An application gets the rest of the screen, whatever bars are above it. */
+  .fills-screen .shell-stage {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .fills-screen main {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  .menu-backdrop {
+    display: none;
+    position: fixed;
+    z-index: 38;
+    inset: 0;
+    border: 0;
+    background: color-mix(in srgb, var(--color-ink) 35%, transparent);
   }
 
   .route-message {
@@ -720,7 +788,20 @@
 
   @media (max-width: 64rem) {
     main {
-      padding-bottom: 3.75rem;
+      padding-bottom: var(--shell-bottom-height);
+    }
+
+    .fills-screen .shell-stage {
+      height: calc(100vh - var(--shell-bottom-height));
+      height: calc(100dvh - var(--shell-bottom-height));
+    }
+
+    .fills-screen main {
+      padding-bottom: 0;
+    }
+
+    .menu-backdrop {
+      display: block;
     }
   }
 

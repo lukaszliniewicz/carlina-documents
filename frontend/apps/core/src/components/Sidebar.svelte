@@ -8,9 +8,10 @@
     FrontendProductIdentity,
     FrontendUserSummary,
   } from "@carlina/sdk";
-  import { Icon, type IconName } from "@carlina/ui";
+  import { Icon, IconButton } from "@carlina/ui";
 
   import { isCurrentDestination } from "../lib/application-profile.ts";
+  import { navigationIcon } from "../lib/navigation-icon.ts";
 
   interface Props {
     navigation: FrontendNavigationItem[];
@@ -20,12 +21,15 @@
     chatEnabled: boolean;
     currentPath: string;
     collapsed: boolean;
+    /** On a small screen the sidebar is a menu, which has to be opened. */
+    open?: boolean;
     buildId: string | null;
     applicationLabel?: string;
     homeHref?: string;
     onnavigate: (item: FrontendNavigationItem, event: MouseEvent) => void;
     onnavigatehref: (href: string, event: MouseEvent) => void;
     ontoggle: () => void;
+    onclose?: () => void;
   }
 
   let {
@@ -35,14 +39,18 @@
     api,
     chatEnabled,
     currentPath,
-    collapsed,
+    collapsed: folded,
+    open = false,
     buildId,
     applicationLabel = "Workbench",
     homeHref = "/",
     onnavigate,
     onnavigatehref,
     ontoggle,
+    onclose = () => undefined,
   }: Props = $props();
+
+  const collapsed = $derived(folded && !open);
 
   let recentChats = $state<FrontendChatSummary[]>([]);
   let recentLoading = $state(false);
@@ -57,20 +65,6 @@
       .map((part) => part[0]?.toUpperCase())
       .join("") || "U",
   );
-
-  function iconName(value: string): IconName {
-    const supported: IconName[] = [
-      "activity",
-      "book",
-      "chat",
-      "logs",
-      "settings",
-      "workspaces",
-    ];
-    return supported.includes(value as IconName)
-      ? (value as IconName)
-      : "workspaces";
-  }
 
   function isActive(item: FrontendNavigationItem): boolean {
     return isCurrentDestination(item.href, currentPath);
@@ -105,7 +99,7 @@
   });
 </script>
 
-<aside class:collapsed aria-label="Main navigation">
+<aside id="main-navigation" class:collapsed class:open aria-label="Main navigation">
   <div class="brand">
     <a href={homeHref} aria-label={`${product.name} ${applicationLabel} home`}>
       <span class="brand__mark">{product.mark}</span>
@@ -114,6 +108,7 @@
         <small>{applicationLabel}</small>
       </span>
     </a>
+    <IconButton class="sidebar-close" icon="close" label="Close menu" onclick={onclose} />
   </div>
 
   <nav aria-label="Core destinations">
@@ -127,7 +122,7 @@
             title={collapsed ? item.label : undefined}
             onclick={(event) => onnavigate(item, event)}
           >
-            <Icon name={iconName(item.icon)} size={18} />
+            <Icon name={navigationIcon(item.icon)} size={18} />
             <span>{item.label}</span>
           </a>
         </li>
@@ -184,7 +179,7 @@
             title={collapsed ? item.label : undefined}
             onclick={(event) => onnavigate(item, event)}
           >
-            <Icon name={iconName(item.icon)} size={18} />
+            <Icon name={navigationIcon(item.icon)} size={18} />
             <span>{item.label}</span>
           </a>
         </li>
@@ -494,6 +489,10 @@
     color: var(--color-ink);
   }
 
+  aside :global(.sidebar-close) {
+    display: none;
+  }
+
   aside.collapsed {
     width: var(--shell-sidebar-rail-width);
   }
@@ -532,30 +531,24 @@
   }
 
   @media (max-width: 64rem) {
+    /* Hidden and not only moved away, so that Tab does not lead there. */
     aside,
     aside.collapsed {
       width: min(18rem, calc(100vw - 3rem));
+      visibility: hidden;
       transform: translateX(-100%);
+      transition: transform var(--shell-transition), visibility var(--shell-transition);
     }
 
-    .collapsed .brand {
-      justify-content: space-between;
+    /* Visible at once, because the focus goes there. */
+    aside.open {
+      visibility: visible;
+      transform: none;
+      transition: transform var(--shell-transition);
     }
 
-    .collapsed .brand__text,
-    .collapsed .nav-label,
-    .collapsed nav a span,
-    .collapsed .identity__copy,
-    .collapsed .build,
-    .collapsed .collapse-toggle span {
-      display: initial;
-    }
-
-    .collapsed nav a,
-    .collapsed .identity,
-    .collapsed .collapse-toggle {
-      justify-content: flex-start;
-      padding-inline: 0.68rem;
+    aside :global(.sidebar-close) {
+      display: inline-flex;
     }
 
     .collapse-toggle {

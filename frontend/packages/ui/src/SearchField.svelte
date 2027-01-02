@@ -1,13 +1,12 @@
 <script lang="ts">
+  import type { HTMLInputAttributes } from "svelte/elements";
+
   import Icon from "./Icon.svelte";
 
-  interface Props {
+  interface Props extends Omit<HTMLInputAttributes, "oninput" | "value"> {
     value?: string;
     label?: string;
-    placeholder?: string;
-    id?: string;
     oninput?: (value: string) => void;
-    onkeydown?: (event: KeyboardEvent) => void;
   }
 
   let {
@@ -16,7 +15,7 @@
     placeholder = "Search",
     id = "search-field",
     oninput = () => undefined,
-    onkeydown,
+    ...rest
   }: Props = $props();
 </script>
 
@@ -24,11 +23,11 @@
   <span class="sr-only">{label}</span>
   <Icon name="search" size={17} />
   <input
+    {...rest}
     {id}
     type="search"
     {value}
     {placeholder}
-    {onkeydown}
     oninput={(event) => oninput(event.currentTarget.value)}
   />
 </label>

@@ -119,7 +119,8 @@
 <style>
   .addon-application {
     position: relative;
-    height: calc(100vh - var(--shell-header-height));
+    /* The shell gives an add-on what the screen has left beside its bars. */
+    height: 100%;
     min-height: 0;
     background: var(--color-paper);
   }
@@ -128,12 +129,6 @@
     height: 100%;
     min-height: 0;
     visibility: hidden;
-  }
-
-  @supports (height: 100dvh) {
-    .addon-application {
-      height: calc(100dvh - var(--shell-header-height));
-    }
   }
 
   .addon-target.mounted {

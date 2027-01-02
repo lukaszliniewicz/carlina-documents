@@ -85,7 +85,7 @@
     } catch (err) {
       if (current === run) {
         status = "";
-        error = err instanceof Error ? err.message : "Failed to export project.";
+        error = err instanceof Error ? err.message : "The collection could not be exported.";
       }
     } finally {
       if (current === run) busy = false;
@@ -93,7 +93,7 @@
   }
 </script>
 
-<BaseModal {open} title="Export Project" size="small" on:close={() => dispatch("close")}>
+<BaseModal {open} title="Export collection" size="small" on:close={() => dispatch("close")}>
   <form class="dp-export-form" on:submit|preventDefault={submit}>
     <fieldset>
       <legend>Mode</legend>

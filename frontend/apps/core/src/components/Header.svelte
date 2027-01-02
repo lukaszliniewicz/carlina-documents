@@ -19,6 +19,8 @@
     oncommand: () => void;
     onnotifications: () => void;
     onrestart: () => void;
+    onmenu?: () => void;
+    menuOpen?: boolean;
     restartEnabled?: boolean;
     notificationsEnabled?: boolean;
   }
@@ -32,10 +34,13 @@
     oncommand,
     onnotifications,
     onrestart,
+    onmenu = () => undefined,
+    menuOpen = false,
     restartEnabled = true,
     notificationsEnabled = true,
   }: Props = $props();
   let pickerMenuOpen = $state(false);
+  const shortcut = /mac|iphone|ipad/i.test(navigator.platform) ? "\u2318K" : "Ctrl K";
 
   const initials = $derived(
     user.display_name
@@ -49,6 +54,15 @@
 
 <header>
   <div class="header-leading">
+    <IconButton
+      id="shell-menu"
+      class="menu-trigger"
+      icon="menu"
+      label="Open menu"
+      aria-controls="main-navigation"
+      aria-expanded={menuOpen}
+      onclick={onmenu}
+    />
     <div class="breadcrumb">
       <span>{product.short_name}</span>
       <span class="breadcrumb__rule" aria-hidden="true"></span>
@@ -92,10 +106,10 @@
         {/if}
       </div>
     {/if}
-    <button class="command-trigger" onclick={oncommand} title="Open command menu">
+    <button class="command-trigger" onclick={oncommand} title="Find documents, translations and pages">
       <Icon name="search" size={16} />
       <span>Find anything</span>
-      <kbd><span>⌘</span>K</kbd>
+      <kbd>{shortcut}</kbd>
     </button>
     {#if user.is_admin && restartEnabled}
       <button
@@ -298,16 +312,22 @@
   }
 
   kbd {
-    min-width: 2.25rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.08rem;
     border-left: 1px solid var(--color-rule);
     padding-left: 0.45rem;
     color: var(--color-ink-muted);
     font-family: inherit;
-    font-size: 0.61rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+
+  header :global(.menu-trigger) {
+    display: none;
+  }
+
+  @media (max-width: 64rem) {
+    header :global(.menu-trigger) {
+      display: inline-flex;
+    }
   }
 
   .avatar {
