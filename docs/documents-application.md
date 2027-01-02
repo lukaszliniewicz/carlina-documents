@@ -207,6 +207,12 @@ right-to-left languages from the right. HTML and PDF start from the same
 canonical HTML. Markdown has real footnotes, keeps superscripts and subscripts,
 draws flowcharts as Mermaid and embeds pictures as data at the end of the file.
 
+Equations written between `\\( \\)` or `\\[ \\]` become Word equations in DOCX and
+MathML with the LaTeX as `alttext` in EPUB and HTML. Markdown keeps the source,
+and so does PDF, which cannot draw it. An export job lists `warnings` for
+equations left as source (`equation-not-converted`, `equation-not-drawn`), and
+the EPUB quality report lists the former.
+
 ### Revising accepted image crops
 
 Completed PDFs offer **Adjust image crops** in the document actions menu. The

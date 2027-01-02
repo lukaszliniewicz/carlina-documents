@@ -718,7 +718,7 @@ def test_semantic_export_docx_uses_owned_runtime_and_skips_it_for_other_formats(
         argv, kwargs = calls[0]
         assert argv == [
             "pandoc",
-            "--from=html",
+            "--from=html+tex_math_single_backslash",
             "--to=docx",
             argv[3],
             "--output",

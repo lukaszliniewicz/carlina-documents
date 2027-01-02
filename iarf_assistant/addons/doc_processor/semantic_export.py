@@ -34,6 +34,7 @@ from carlina.core.semantic_export import (
 )
 
 from ...core.upload_paths import resolve_upload_reference, uploads_root
+from .math_export import PANDOC_MATH_HTML, embed_mathml
 from .note_marks import settle_note_marks
 from .semantic_document import serialize_semantic_html, validate_semantic_export
 
@@ -424,6 +425,7 @@ def _standalone_html(
     soup = BeautifulSoup(request.semantic_html, "html.parser")
     settle_note_marks(soup)
     normalize_export_note_roles(soup)
+    embed_mathml([soup])
     for image in soup.find_all("img"):
         ref = parse_opaque_resource_path(str(image.get("src") or "").strip())
         if ref is None:
@@ -620,7 +622,7 @@ def export_semantic_document(
                 result = executor(
                     [
                         "pandoc",
-                        "--from=html",
+                        f"--from={PANDOC_MATH_HTML}",
                         "--to=docx",
                         f"--reference-doc={docx_reference_path()}",
                         "--output",

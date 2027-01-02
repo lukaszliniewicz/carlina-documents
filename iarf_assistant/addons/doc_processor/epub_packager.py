@@ -8,6 +8,7 @@ import os
 import re
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib import import_module
@@ -79,6 +80,7 @@ from .metadata_service import (
     get_document_display_title,
     get_effective_identifier_entries,
 )
+from .math_export import embed_mathml, equations_as_source
 from .note_marks import settle_note_marks
 from .parsers.page_seam import serialize_nodes
 from .ruby import add_ruby_fallback_brackets, text_without_readings
@@ -100,10 +102,12 @@ EPUB_NS = "http://www.idpf.org/2007/ops"
 OPF_NS = "http://www.idpf.org/2007/opf"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 XML_NS = "http://www.w3.org/XML/1998/namespace"
+MATHML_NS = "http://www.w3.org/1998/Math/MathML"
 
 ET.register_namespace("", XHTML_NS)
 ET.register_namespace("epub", EPUB_NS)
 ET.register_namespace("dc", DC_NS)
+ET.register_namespace("m", MATHML_NS)
 
 CORE_IMAGE_MEDIA_TYPES = {
     "image/gif",
@@ -371,6 +375,8 @@ class EPUBPackager:
         self._resource_by_source: dict[str, dict] = {}
         self._resource_by_hash: dict[str, dict] = {}
         self._content_documents: list[dict] = []
+        # What the finished book could not set, by warning code.
+        self.problems: Counter[str] = Counter()
         self._toc_entries: list[dict] = []
         self._page_entries: list[dict] = []
         self._has_images = False
@@ -1579,7 +1585,9 @@ class EPUBPackager:
         if not isinstance(node, Tag):
             return
 
-        element = ET.SubElement(parent, f"{{{XHTML_NS}}}{node.name}")
+        math = node.name == "math" or str(parent.tag).startswith(f"{{{MATHML_NS}}}")
+        namespace = MATHML_NS if math else XHTML_NS
+        element = ET.SubElement(parent, f"{{{namespace}}}{node.name}")
         for raw_name, raw_value in node.attrs.items():
             value = (
                 " ".join(raw_value) if isinstance(raw_value, list) else str(raw_value)
@@ -1766,6 +1774,12 @@ class EPUBPackager:
         chunk_soups: list[BeautifulSoup] = []
         for chunk in raw_chunks:
             chunk_soups.append(BeautifulSoup(serialize_nodes(chunk), "html.parser"))
+        # One conversion for the whole book, before labels are read from it.
+        for target in embed_mathml(chunk_soups):
+            self.problems["equation-not-converted"] += 1
+            self._structure.issue(
+                "equation-not-converted", target, severity="warning"
+            )
 
         id_locations: dict[str, str] = {}
         for index, chunk_soup in enumerate(chunk_soups, start=1):
@@ -1835,7 +1849,9 @@ class EPUBPackager:
                 (
                     publication_heading_text(first_heading)
                     if self.options
-                    else text_without_readings(first_heading, " ", strip=True)
+                    else text_without_readings(
+                        equations_as_source(first_heading), " ", strip=True
+                    )
                 )
                 if first_heading
                 else current_unit_title
@@ -1846,7 +1862,9 @@ class EPUBPackager:
                 title = (
                     publication_heading_text(heading)
                     if self.options
-                    else text_without_readings(heading, " ", strip=True)
+                    else text_without_readings(
+                        equations_as_source(heading), " ", strip=True
+                    )
                 )
                 if title and not (
                     self.options
@@ -1955,6 +1973,7 @@ class EPUBPackager:
                     else "cover"
                     if chunk_soup.find("figure", class_="cover")
                     else "",
+                    "mathml": chunk_soup.find("math") is not None,
                 }
             )
             if (
@@ -2434,6 +2453,11 @@ class EPUBPackager:
                     "id": content_document["id"],
                     "href": content_document["href"],
                     "media-type": "application/xhtml+xml",
+                    **(
+                        {"properties": "mathml"}
+                        if content_document.get("mathml")
+                        else {}
+                    ),
                 },
             )
         for resource in self.resources:

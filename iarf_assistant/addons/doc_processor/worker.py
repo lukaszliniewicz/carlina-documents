@@ -8,6 +8,7 @@ import sqlite3
 import stat
 import tempfile
 import uuid
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import nullcontext
 from copy import deepcopy
@@ -28,7 +29,11 @@ if not __package__:
         parent.name for parent in reversed(Path(__file__).resolve().parents[:3])
     )
 
-from carlina.core.export_problems import ExportContentError, export_problem
+from carlina.core.export_problems import (
+    ExportContentError,
+    export_problem,
+    export_warnings,
+)
 from carlina.core.file_names import document_stem, safe_stem
 from carlina.core.windows_artifacts import WindowsArtifactDirectory
 
@@ -89,6 +94,7 @@ from .document_runs import (
     with_passive_models,
 )
 from .page_batch_response import PageBatchValidationError
+from .math_export import PANDOC_MATH_HTML, count_equations
 from .page_selection import keep_page_sides
 from .parsers.assembly_report import ASSEMBLY_REPORT_SETTING, finish_assembly_report
 from .parsers.text_layer import TEXT_LAYER_DIFFERENCES
@@ -1580,6 +1586,7 @@ def _mcp_export_result(
     output_path: Path,
     measured: tuple[int, str],
     quality: object,
+    warnings: object = None,
 ) -> dict[str, Any]:
     byte_length, sha256 = measured
     result = {
@@ -1599,6 +1606,8 @@ def _mcp_export_result(
         result["epub_review_hash"] = payload["epub_review_hash"]
     if quality is not None:
         result["quality"] = quality
+    if warnings:
+        result["warnings"] = warnings
     return result
 
 
@@ -1633,7 +1642,12 @@ def _published_mcp_export(
         finally:
             os.close(prepared[1])
     return _mcp_export_result(
-        payload, job_id, path, measured, status.get("export_quality")
+        payload,
+        job_id,
+        path,
+        measured,
+        status.get("export_quality"),
+        status.get("export_warnings"),
     )
 
 
@@ -1921,8 +1935,9 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
                 _render_text_document_export,
             )
 
+            problems: Counter[str] = Counter()
             content, media_type = _render_text_document_export(
-                document_snapshot, export_format
+                document_snapshot, export_format, problems
             )
             if (
                 not isinstance(content, str)
@@ -1936,6 +1951,7 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
                 "download_name": download_name,
                 "mimetype": media_type,
                 "user_id": user_id,
+                "warnings": export_warnings(problems),
             }
         else:
             render_payload = dict(payload)
@@ -1974,12 +1990,18 @@ def mcp_export_document(payload: dict, task_queue, job_id: str):
                 # Kept for a delivery that ends between publishing and recording.
                 "export_name": final_name,
                 "export_quality": rendered.get("quality"),
+                "export_warnings": rendered.get("warnings"),
             },
         )
         measured = _publish_mcp_export(operation_fd, stage_name, final_name)
         published = True
         return _mcp_export_result(
-            payload, job_id, final_path, measured, rendered.get("quality")
+            payload,
+            job_id,
+            final_path,
+            measured,
+            rendered.get("quality"),
+            rendered.get("warnings"),
         )
     finally:
         if not published and stage_name is not None:
@@ -2198,6 +2220,8 @@ def export_document(
             }
             if quality is not None:
                 result["quality"] = quality
+            if warnings := export_warnings(packager.problems):
+                result["warnings"] = warnings
             if epub_review_hash is not None:
                 result["epub_review_hash"] = epub_review_hash
             return result
@@ -2235,10 +2259,12 @@ def export_document(
                 str(soup), metadata=metadata, run_managed_process=runner,
                 start_h2_on_new_page=start_h2_on_new_page,
             ))
+            warnings = export_warnings({"equation-not-drawn": count_equations(soup)})
             return {
                 "kind": "file_download", "output_path": str(output_path),
                 "download_name": f"{safe_name}.pdf", "mimetype": "application/pdf",
                 "user_id": doc.user_id,
+                **({"warnings": warnings} if warnings else {}),
             }
         except Exception:
             if cleanup_failed_output:
@@ -2285,6 +2311,7 @@ def export_document(
                 doc.output_markdown or ""
             )
             uploads_dir = uploads_root()
+            problems = Counter()
             preprocessed_html = preprocess_html_for_docx(
                 raw_html,
                 doc_file_path=doc.file_path,
@@ -2292,6 +2319,7 @@ def export_document(
                 user_id=doc.user_id,
                 settings=doc.settings,
                 language=get_canonical_document_metadata(doc).get("language"),
+                problems=problems,
             )
 
             task_queue.set_status(
@@ -2340,7 +2368,7 @@ def export_document(
                 pypandoc.convert_text(
                     preprocessed_html,
                     to="docx",
-                    format="html",
+                    format=PANDOC_MATH_HTML,
                     outputfile=str(output_path),
                     extra_args=extra_args,
                 )
@@ -2371,6 +2399,11 @@ def export_document(
                 "download_name": output_filename,
                 "mimetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "user_id": doc.user_id,
+                **(
+                    {"warnings": found}
+                    if (found := export_warnings(problems))
+                    else {}
+                ),
             }
         except Exception:
             logger.exception("DOCX export failed for document %s", document_id)
@@ -3030,6 +3063,11 @@ def export_project(payload: dict, task_queue, job_id: str):
 
     safe_name = safe_stem(project.name, "project_export")
     export_mode = payload.get("mode", "concatenated")
+    problems: Counter[str] = Counter()
+
+    def warnings() -> dict[str, object]:
+        found = export_warnings(problems)
+        return {"warnings": found} if found else {}
 
     # 1. Concatenated Mode
     if export_mode == "concatenated":
@@ -3172,10 +3210,14 @@ def export_project(payload: dict, task_queue, job_id: str):
                         run_managed_process=runner,
                         start_h2_on_new_page=start_h2_on_new_page,
                     ))
+                    problems["equation-not-drawn"] += count_equations(
+                        BeautifulSoup(body_content, "html.parser")
+                    )
                     return {
                         "kind": "file_download", "output_path": str(output_path),
                         "download_name": f"{safe_name}.pdf", "mimetype": "application/pdf",
                         "user_id": project.user_id,
+                        **warnings(),
                     }
                 except Exception:
                     output_path.unlink(missing_ok=True)
@@ -3206,13 +3248,15 @@ def export_project(payload: dict, task_queue, job_id: str):
                         "message": "Building native EPUB 3 project archive...",
                     },
                 )
-                EPUBPackager(
+                packager = EPUBPackager(
                     virtual_document,
                     str(output_path),
                     image_mode=epub_image_mode,
                     include_source_toc=include_source_toc,
                     allowed_resource_roots=allowed_image_roots,
-                ).build()
+                )
+                packager.build()
+                problems.update(packager.problems)
                 is_valid_epub, validation_error = _validate_epub_file(str(output_path))
                 if not is_valid_epub:
                     raise RuntimeError(f"EPUB validation failed: {validation_error}")
@@ -3222,6 +3266,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                     "download_name": output_filename,
                     "mimetype": "application/epub+zip",
                     "user_id": project.user_id,
+                    **warnings(),
                 }
             except Exception:
                 output_path.unlink(missing_ok=True)
@@ -3242,6 +3287,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                 uploads_dir=uploads_root(),
                 allowed_resource_roots=allowed_image_roots,
                 language=language,
+                problems=problems,
             )
 
         temp_html_path = None
@@ -3280,7 +3326,7 @@ def export_project(payload: dict, task_queue, job_id: str):
             pypandoc.convert_file(
                 temp_html_path,
                 to=export_format,
-                format="html",
+                format=PANDOC_MATH_HTML,
                 outputfile=str(output_path),
                 extra_args=extra_args,
             )
@@ -3300,6 +3346,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                 "download_name": output_filename,
                 "mimetype": mimetype,
                 "user_id": project.user_id,
+                **warnings(),
             }
         except Exception:
             logger.exception(
@@ -3364,12 +3411,14 @@ def export_project(payload: dict, task_queue, job_id: str):
                             EPUBPackager,
                         )
 
-                        EPUBPackager(
+                        packager = EPUBPackager(
                             doc,
                             str(individual_path),
                             image_mode=epub_image_mode,
                             include_source_toc=include_source_toc,
-                        ).build()
+                        )
+                        packager.build()
+                        problems.update(packager.problems)
                         is_valid_epub, validation_error = _validate_epub_file(
                             str(individual_path)
                         )
@@ -3396,6 +3445,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                         runner = getattr(_get_client(int(doc.user_id)).context, "run_managed_process", None)
                         if not callable(runner):
                             raise RuntimeError("document-export-pdf-unavailable")
+                        problems["equation-not-drawn"] += count_equations(soup)
                         individual_path.write_bytes(render_pdf_export(
                             str(soup), metadata=document_metadata,
                             run_managed_process=runner,
@@ -3435,6 +3485,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                             user_id=doc.user_id,
                             settings=doc.settings,
                             language=document_metadata.get("language"),
+                            problems=problems,
                         )
 
                     temp_html_path = None
@@ -3476,7 +3527,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                         pypandoc.convert_file(
                             temp_html_path,
                             to=export_format,
-                            format="html",
+                            format=PANDOC_MATH_HTML,
                             outputfile=str(individual_path),
                             extra_args=extra_args,
                         )
@@ -3520,6 +3571,7 @@ def export_project(payload: dict, task_queue, job_id: str):
                 "download_name": f"{safe_name}.zip",
                 "mimetype": "application/zip",
                 "user_id": project.user_id,
+                **warnings(),
             }
 
         except Exception:

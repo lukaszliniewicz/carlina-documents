@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -13,6 +14,7 @@ from carlina.core.text_formats import flatten_ruby_for_text_formats
 from iarf_assistant.core.upload_paths import resolve_upload_reference
 
 from .epub_structure import epub_labels
+from .math_export import protect_unconvertible
 from .note_marks import settle_note_marks
 from .semantic_document import (
     canonicalize_document_html,
@@ -236,6 +238,7 @@ def preprocess_html_for_docx(
     user_id: int | None = None,
     settings: dict | None = None,
     language: str | None = None,
+    problems: Counter[str] | None = None,
 ) -> str:
     """
     Preprocesses rich HTML to optimize it for Pandoc conversion to DOCX.
@@ -555,6 +558,9 @@ def preprocess_html_for_docx(
         (soup.body or soup).append(remainder)
 
     validate_semantic_export(soup, export_name="DOCX export")
+    unconverted = protect_unconvertible(soup)
+    if problems is not None:
+        problems["equation-not-converted"] += unconverted
 
     # Canonical and owned-resource checks above apply to the source. Render the
     # restricted diagram only after the final semantic validation.

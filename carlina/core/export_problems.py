@@ -8,6 +8,7 @@ problem and the element, but never repeats a word of the document or a path.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 
@@ -138,6 +139,29 @@ _SAME_AS = {
 _TARGET_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")
 
 
+# What a finished export says about parts it could not set.
+_WARNINGS = {
+    "equation-not-converted": (
+        "Some equations could not be converted and keep their LaTeX source. "
+        "Correct them in the document, then export again."
+    ),
+    "equation-not-drawn": (
+        "A PDF made here shows equations as LaTeX source. Export to Word, EPUB or "
+        "HTML for set equations."
+    ),
+}
+
+
+def export_warnings(counts: Mapping[str, int]) -> list[dict[str, object]]:
+    """Return one warning with its count for each known code."""
+
+    return [
+        {"code": code, "count": count, "message": _WARNINGS[code]}
+        for code, count in sorted(counts.items())
+        if code in _WARNINGS and count > 0
+    ]
+
+
 def export_problem(error: BaseException) -> ExportProblem | None:
     """Name the reason of a failed export, if it is one of those listed here."""
 
@@ -174,5 +198,6 @@ __all__ = [
     "ExportProblem",
     "explained",
     "export_problem",
+    "export_warnings",
     "known_problem",
 ]

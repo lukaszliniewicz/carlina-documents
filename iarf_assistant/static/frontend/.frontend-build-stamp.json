@@ -4,7 +4,7 @@
     "run",
     "build:core"
   ],
-  "built_at": "2027-01-02T01:53:40.670044Z",
+  "built_at": "2027-01-02T02:08:29.568243Z",
   "frontend_api_version": "1.0",
   "lockfile_hash": "acccd6b5d4a2f2e7024d22a2dfdf0b8e62b364c556db661cdc9d036616e0cfe0",
   "output_paths": [
@@ -73,7 +73,7 @@
     "iarf_assistant/static/frontend/assets/run-layout.worker-tgSvOOEd.js"
   ],
   "schema_version": 1,
-  "source_hash": "ba6f28fae3a8bf997aabbe476fa1dce7f192a67253869ec87b5675a9a357ec40",
+  "source_hash": "3fb0ef349bc6d9be8798e5f800cbe07b66f1058e277e89080a6afe031b464390",
   "source_paths": [
     "frontend/apps/core/src",
     "frontend/apps/core/package.json",

@@ -42,6 +42,7 @@ from .epub_notes import (
 from .epub_notes import (
     owning_note_unit as _owning_unit,
 )
+from .math_export import equations_as_source
 from .note_arrangement import normalize_note_arrangement
 
 _HEADING = re.compile(r"h([1-6])\Z")
@@ -155,7 +156,7 @@ def _tokens(tag: Tag, attribute: str) -> set[str]:
 
 def publication_heading_text(heading: Tag) -> str:
     """Label a heading without reproducing its live citations or page markers."""
-    projected = deepcopy(heading)
+    projected = equations_as_source(deepcopy(heading))
     for marker in projected.find_all(
         lambda tag: (
             bool(_tokens(tag, "epub:type") & {"noteref", "pagebreak"})
